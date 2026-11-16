@@ -10559,7 +10559,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */,
-                Package (0x03)
+                Package (0x04)
                 {
                     Package (0x02)
                     {
@@ -10577,6 +10577,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     {
                         "device-id",
                         Zero
+                    },
+
+                    Package (0x02)
+                    {
+                        "cix,linlon-dpu-slave",
+                        One
                     }
                 },
 
@@ -10930,7 +10936,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */,
-                Package (0x03)
+                Package (0x04)
                 {
                     Package (0x02)
                     {
@@ -10947,6 +10953,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     Package (0x02)
                     {
                         "device-id",
+                        One
+                    },
+
+                    Package (0x02)
+                    {
+                        "cix,linlon-dpu-slave",
                         One
                     }
                 },
@@ -11301,7 +11313,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */,
-                Package (0x03)
+                Package (0x04)
                 {
                     Package (0x02)
                     {
@@ -11319,6 +11331,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     {
                         "device-id",
                         0x02
+                    },
+
+                    Package (0x02)
+                    {
+                        "cix,linlon-dpu-slave",
+                        One
                     }
                 },
 
@@ -11680,7 +11698,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */,
-                Package (0x03)
+                Package (0x04)
                 {
                     Package (0x02)
                     {
@@ -11698,6 +11716,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     {
                         "device-id",
                         0x03
+                    },
+
+                    Package (0x02)
+                    {
+                        "cix,linlon-dpu-slave",
+                        One
                     }
                 },
 
@@ -12051,7 +12075,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */,
-                Package (0x03)
+                Package (0x04)
                 {
                     Package (0x02)
                     {
@@ -12069,6 +12093,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     {
                         "device-id",
                         0x04
+                    },
+
+                    Package (0x02)
+                    {
+                        "cix,linlon-dpu-slave",
+                        One
                     }
                 },
 
@@ -12387,6 +12417,35 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     0x17,
                     DPU4,
                     "ip_reset"
+                }
+            })
+        }
+
+        Device (LNCL)
+        {
+            Name (_HID, "CIXH50C0")  // _HID: Hardware ID
+            Name (_UID, Zero)  // _UID: Unique ID
+            Method (_STA, 0, Serialized)  // _STA: Status
+            {
+                If (((((GETV (0x23) || GETV (0x24)) || GETV (0x25)) || GETV (
+                    0x26)) || GETV (0x27)))
+                {
+                    Return (0x0B)
+                }
+
+                Return (Zero)
+            }
+
+            Name (_DSD, Package (0x02)  // _DSD: Device-Specific Data
+            {
+                ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */,
+                Package (0x01)
+                {
+                    Package (0x02)
+                    {
+                        "cix,dpu-acpi-paths",
+                        "\\_SB.DPU0,\\_SB.DPU1,\\_SB.DPU2,\\_SB.DPU3,\\_SB.DPU4"
+                    }
                 }
             })
         }
@@ -13844,8 +13903,9 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     Package (0x02)
                     {
                         "dma-names",
-                        Package (0x01)
+                        Package (0x02)
                         {
+                            "tx",
                             "rx"
                         }
                     },

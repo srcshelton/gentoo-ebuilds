@@ -103,6 +103,21 @@ generators are build tools and are not embedded in the kernel image.
 | `IORT.aml` | `o6/1.2/iort/IORT.dat` and `o6/1.2/iort/build_iort_upgrade.py` | O6 1.2 full, optional | Generates an upgraded 1.2 IORT. HTTU mode marks SMMUv3 coherent access and advertises hardware access/dirty-table updates; MSI mode supplies valid ITS mappings for the Sky1 PCIe and platform SMMUs. |
 | `IORT.aml` | `o6n/1.2/iort/IORT.dat` and `o6n/1.2/iort/build_iort_upgrade.py` | O6N 1.2 full, optional | Generates the equivalent O6N IORT upgrade. The retained O6 and O6N inputs currently produce the same transformations. |
 
+The O6 and O6N firmware-1.2 full DSDTs describe one Linlon display cluster
+(`LNCL`, ACPI ID `CIXH50C0`). It is present when firmware enables any of
+DPU0–DPU4. The cluster owns KMS registration on kernels with the CIX Linlon
+cluster driver and 64-plane DRM support. The Panthor GPU can register
+independently. The Linlon driver skips paths for disabled DPUs. It can also
+skip enabled DPUs whose drivers have not finished probing when the cluster
+probes, so verify the reported member count against the enabled DPUs on a
+native boot.
+
+The same full DSDTs name the two existing I²S2 DMA descriptors `tx`, then
+`rx`, in descriptor order. I²S2 retains its firmware-1.2 disabled status.
+The O6N full DSDT also supplies the approximately 98 °C GPU-average
+critical trip from native O6N firmware 1.3.2, using the existing
+`\_SB.TZGT` sensor. O6 receives the same trip through `O6GCRT.aml`.
+
 ## Firmware settings and full replacements
 
 Radxa changes AML during ReadyToBoot. The SSDT-only profiles leave these
