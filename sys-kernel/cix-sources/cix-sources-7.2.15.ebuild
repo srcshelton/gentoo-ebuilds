@@ -444,6 +444,7 @@ src_prepare() {
 		"${FILESDIR}"/7.2.x/70180-drm-cix-dptx-propagate-reset-lookup-errors.patch
 		"${FILESDIR}"/7.2.x/70190-drm-cix-dptx-fix-aux-retry-accounting.patch
 		"${FILESDIR}"/7.2.x/70195-drm-cix-dptx-fix-mst-lock-leaks.patch
+		"${FILESDIR}"/7.2.x/70196-drm-cix-wait-for-acpi-dpu-components.patch
 		"${FILESDIR}"/7.2.x/70200-drm-panthor-declare-scmi-perf-softdep.patch
 		"${FILESDIR}"/7.2.x/70990-media-cix-import-and-integrate-mvx-vpu-driver.patch
 		"${FILESDIR}"/71050-cix-mvx-enable-jpeg-mjpeg-devices.patch

@@ -107,10 +107,10 @@ The O6 and O6N firmware-1.2 full DSDTs describe one Linlon display cluster
 (`LNCL`, ACPI ID `CIXH50C0`). It is present when firmware enables any of
 DPU0–DPU4. The cluster owns KMS registration on kernels with the CIX Linlon
 cluster driver and 64-plane DRM support. The Panthor GPU can register
-independently. The Linlon driver skips paths for disabled DPUs. It can also
-skip enabled DPUs whose drivers have not finished probing when the cluster
-probes, so verify the reported member count against the enabled DPUs on a
-native boot.
+independently. The Linlon driver waits for every present, enabled DPU and
+the required display-graph components before registering the card. A DPU
+that fails initialization prevents KMS registration for the cluster. The
+individual DPU probe reports the failure.
 
 The same full DSDTs name the two existing I²S2 DMA descriptors `tx`, then
 `rx`, in descriptor order. I²S2 retains its firmware-1.2 disabled status.
