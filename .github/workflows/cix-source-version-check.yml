@@ -34,3 +34,14 @@ jobs:
           .github/scripts/check-cix-source-versions.py \
             --upstream-json \
               "${RUNNER_TEMP}/cix-external-inputs/gentoo-sources/contents.json"
+
+  vendor-freshness:
+    name: Check CIX vendor patch freshness
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out overlay
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check maintained vendor patch directories
+        run: python3 .github/scripts/check-cix-vendor-freshness.py

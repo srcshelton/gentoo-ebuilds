@@ -258,6 +258,7 @@ jobs:
             .github/scripts/cix-build-changes.py \
             .github/scripts/test-cix-repo-checks.py
           python3 .github/scripts/test-cix-repo-checks.py
+          python3 .github/scripts/test-cix-vendor-freshness.py
           python3 .github/scripts/check-cix-patch-layout.py
           python3 .github/scripts/check-markdown-staleness.py
           python3 .github/scripts/cix-sources/test-patch-policy.py
