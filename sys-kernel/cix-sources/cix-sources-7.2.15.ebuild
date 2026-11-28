@@ -410,6 +410,7 @@ src_prepare() {
 		"${FILESDIR}"/7.2.x/30128-acpi-thermal-retain-downstream-improvements.patch
 		"${FILESDIR}"/7.2.x/30129-thermal-cix-add-safe-ipa-support.patch
 		"${FILESDIR}"/30130-acpi-scope-cix-scmi-sta-quirk.patch
+		"${FILESDIR}"/7.2.x/30131-clk-scmi-protect-sky1-critical-roots.patch
 		"${FILESDIR}"/7.2.x/30195-firmware-arm-scmi-use-rational-perf-frequency-conversion.patch
 		"${FILESDIR}"/7.2.x/30196-power-opp-accept-acpi-only-configurations.patch
 		"${FILESDIR}"/7.2.x/30200-pmdomain-read-provider-performance-state.patch
