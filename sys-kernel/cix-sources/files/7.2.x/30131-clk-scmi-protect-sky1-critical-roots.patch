@@ -1,12 +1,16 @@
 Register the Sky1 ACPI CPU and PCIe fabric clocks as critical when
-the firmware names match the binding IDs and the SCMI clock graph
-reports them as roots. CCF takes the enable reference before provider
-publication and retains it across balanced consumer operations.
+the firmware names match the binding IDs and CCF has no parent to
+unwind. CCF takes the enable reference before provider publication
+and retains it across balanced consumer operations.
 
-Critical-registration failure can release an ordinary parent. Keep
+A zero SCMI parent count establishes the CCF topology only. Firmware
+may own hidden dependencies, and the provider cannot tell whether
+possible-parent discovery completed. Report that limit and retain
 CLK_IGNORE_UNUSED for clocks reporting parents or a different name.
-If firmware owns state control, require a successful enabled-state
-read before taking the software reference.
+
+For firmware-owned state, keep CLK_IGNORE_UNUSED if a read-only
+state query is denied or unsupported. A confirmed off state, other
+query errors and failed enable operations still fail the probe.
 
 Exercise atomic enable, sleeping prepare, late orphan adoption,
 balanced consumers, failed registration and devres teardown in the
@@ -34,7 +38,7 @@ diff --git a/drivers/clk/clk-scmi.c b/drivers/clk/clk-scmi.c
  };
  
  #define to_scmi_clk(clk) container_of(clk, struct scmi_clk, hw)
-@@ -312,14 +313,66 @@ static int scmi_clk_set_duty_cycle(struct clk_hw *hw, struct clk_duty *duty)
+@@ -312,14 +313,74 @@ static int scmi_clk_set_duty_cycle(struct clk_hw *hw, struct clk_duty *duty)
  	return ret;
  }
  
@@ -64,8 +68,9 @@ diff --git a/drivers/clk/clk-scmi.c b/drivers/clk/clk-scmi.c
 +
 +	/*
 +	 * A failed critical registration can release an ordinary parent.
-+	 * Restrict this quirk to roots until the firmware parent topology
-+	 * and its lifetime rules have been validated.
++	 * Restrict this quirk to CCF roots. Zero parents gives CCF no
++	 * upstream clock to unwind, even if SCMI discovery was unavailable
++	 * or the firmware manages upstream dependencies itself.
 +	 */
 +	if (sclk->info->num_parents) {
 +		dev_warn(sclk->dev, "clock %s reports parents; keeping unused-clock protection only\n",
@@ -77,6 +82,11 @@ diff --git a/drivers/clk/clk-scmi.c b/drivers/clk/clk-scmi.c
 +	if (sclk->info->state_ctrl_forbidden) {
 +		ret = scmi_proto_clk_ops->state_get(sclk->ph, sclk->id,
 +						    &enabled, NOT_ATOMIC);
++		if (ret == -EOPNOTSUPP || ret == -EACCES) {
++			dev_warn(sclk->dev, "cannot query firmware-owned clock %s state (%d); keeping unused-clock protection only\n",
++				 expected, ret);
++			return 0;
++		}
 +		if (ret)
 +			return dev_err_probe(sclk->dev, ret,
 +					     "cannot read critical clock %s state\n",
@@ -87,6 +97,8 @@ diff --git a/drivers/clk/clk-scmi.c b/drivers/clk/clk-scmi.c
 +					     expected);
 +	}
 +
++	dev_info(sclk->dev, "registering clock %d (%s) as a critical CCF root; firmware parent discovery unverified\n",
++		 sclk->id, expected);
 +	*flags |= CLK_IS_CRITICAL;
 +	return 0;
 +}
@@ -104,7 +116,18 @@ diff --git a/drivers/clk/clk-scmi.c b/drivers/clk/clk-scmi.c
  		.num_parents = sclk->info->num_parents,
  		.ops = scmi_ops,
  		.name = sclk->info->name,
-@@ -535,6 +588,7 @@ static int scmi_clocks_probe(struct scmi_device *sdev)
+@@ -514,6 +575,10 @@ static int scmi_clocks_probe(struct scmi_device *sdev)
+ 		acpi_dev_hid_uid_match(ACPI_COMPANION(dev->parent),
+ 				       "CIXHA006", NULL);
+ 
++	if (is_cix_sky1 && count <= CLK_TREE_PCIE_NI700_CLK)
++		dev_warn(dev, "SCMI exposes %d clocks; expected critical IDs %d and %d may be absent\n",
++			 count, CLK_TREE_CPU_CLK_BC2, CLK_TREE_PCIE_NI700_CLK);
++
+ 	clk_data = devm_kzalloc(dev, struct_size(clk_data, hws, count),
+ 				GFP_KERNEL);
+ 	if (!clk_data)
+@@ -535,6 +600,7 @@ static int scmi_clocks_probe(struct scmi_device *sdev)
  	for (idx = 0; idx < count; idx++) {
  		struct scmi_clk *sclk = &sclks[idx];
  		const struct clk_ops *scmi_ops;
@@ -112,7 +135,7 @@ diff --git a/drivers/clk/clk-scmi.c b/drivers/clk/clk-scmi.c
  
  		sclk->info = scmi_proto_clk_ops->info_get(ph, idx);
  		if (!sclk->info) {
-@@ -548,7 +602,12 @@ static int scmi_clocks_probe(struct scmi_device *sdev)
+@@ -548,7 +614,12 @@ static int scmi_clocks_probe(struct scmi_device *sdev)
  		sclk->id = idx;
  		sclk->ph = ph;
  		sclk->dev = dev;
@@ -126,7 +149,7 @@ diff --git a/drivers/clk/clk-scmi.c b/drivers/clk/clk-scmi.c
  
  		/*
  		 * Note that the scmi_clk_ops_db is on the stack, not global,
-@@ -583,9 +642,9 @@ static int scmi_clocks_probe(struct scmi_device *sdev)
+@@ -583,9 +654,9 @@ static int scmi_clocks_probe(struct scmi_device *sdev)
  			}
  		}
  
