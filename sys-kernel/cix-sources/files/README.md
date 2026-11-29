@@ -18,7 +18,7 @@ Debian, Ubuntu, Radxa, or CIX kernel.
 
 | Kernel | Gentoo package | Gentoo patch set | CIX source |
 | --- | --- | --- | --- |
-| [Linux 6.18.65](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v6.18.65) | `cix-sources-6.18.65` | `6.18-74` base and extras | [`cix-linux-main` at `21ac2e7`](https://github.com/cixtech/cix-linux-main/commit/21ac2e7346a24c47f96e7bec91ca0e869c88c8ef) |
+| [Linux 6.18.65](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v6.18.65) | `cix-sources-6.18.65` | `6.18-74` base and extras | [`cix-linux-main` at `3d5f823`](https://github.com/cixtech/cix-linux-main/commit/3d5f8237c5a84629efb55c2c103806c00f94f161) |
 | [Linux 7.2.15](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v7.2.15) | `cix-sources-7.2.15` | `7.2-16` base, extras, and experimental | [`cix-linux-main` at `bc078a3`](https://github.com/cixtech/cix-linux-main/commit/bc078a383042a6c14b05c56e12390e422f893088) |
 
 Each ebuild is the authority for its exact patch order. The Linux 6.18-only

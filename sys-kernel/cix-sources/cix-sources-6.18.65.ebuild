@@ -27,8 +27,9 @@ detect_arch
 
 #ECLASS_DEBUG_OUTPUT="on"
 
-# Latest patches-6.18 change is 116c7cc9c3ec. The next commit is CI-only.
-EGIT_CIX_COMMIT="21ac2e7346a24c47f96e7bec91ca0e869c88c8ef"
+# 324be9a4 updates vendor patch context; 3d5f8237 adjusts the fixed-regulator
+# probe guard. The affected 00135, 00304 and 0033 patches remain intercepted.
+EGIT_CIX_COMMIT="3d5f8237c5a84629efb55c2c103806c00f94f161"
 
 DESCRIPTION="CIX sources including the Gentoo, CIX and audited overlay patchsets for the ${KV_MAJOR}.${KV_MINOR} kernel tree"
 HOMEPAGE="https://github.com/cixtech/cix-linux-main/
@@ -243,6 +244,7 @@ src_prepare() {
 				# Absorbed by 0013; the unreserved RSVL pool and its private
 				# coherent-memory export are deliberately not retained.
 				# The 00135 codec-only follow-up is handled with 0071.
+				# Its 6.18.65 context refresh does not alter that fix.
 				return
 				;;
 			0071-DPTSW-26459-ALSA-hda-realtek-suppress-auto-mic-on-CI.patch)
@@ -324,7 +326,8 @@ src_prepare() {
 			0033-regulator-add-acpi-support.patch)
 				# Quarantined as a family: the generic fwnode rewrite contains
 				# null dereferences, reference leaks, unchecked allocations and
-				# unsafe coupling/index handling.  Firmware retains rail state.
+				# unsafe coupling/index handling. Firmware retains rail state.
+				# The PRP0001 probe-guard change leaves those defects in place.
 				return
 				;;
 			00485-pinctrl-sky1-add-acpi-support.patch)
@@ -352,7 +355,8 @@ src_prepare() {
 				return
 				;;
 			00304-PCI-cadence-Add-support-for-High-Perf-Architecture-H.patch)
-				# Keep the Linux 6.18.65 probe error and driver-data handling.
+				# Keep the audited 6.18.65 probe error and driver-data handling
+				# with the local HPA backport, including after the context refresh.
 				eapply "${FILESDIR}"/6.18.x/00304-pci-cadence-add-hpa-host-support.patch || die
 				return
 				;;
