@@ -431,6 +431,8 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/30195-firmware-arm-scmi-use-rational-perf-frequency-conversion.patch
 		"${FILESDIR}"/6.18.x/30196-power-opp-accept-acpi-only-configurations.patch
 		"${FILESDIR}"/6.18.x/30200-pmdomain-read-provider-performance-state.patch
+		"${FILESDIR}"/6.18.x/30210-clk-cix-restore-audss-cru-context.patch
+		"${FILESDIR}"/6.18.x/30215-dmaengine-arm-dma350-handle-reset-failure-on-suspend.patch
 		"${FILESDIR}"/6.18.x/40042-platform-acpi-resolve-named-irq-resources.patch
 		# CIX-QUESTIONED-PATCH: stock-firmware log demotion; upgraded DSDTs remove the duplicate.
 		"${FILESDIR}"/6.18.x/40046-acpi-demote-cix-sky1-ecam-duplicate-reservations.patch
@@ -501,6 +503,7 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/72025-media-cix-coordinate-ddr-low-power-with-isp.patch
 		"${FILESDIR}"/6.18.x/73050-sound-soc-cix-harden-audio-paths.patch
 		"${FILESDIR}"/6.18.x/73060-sound-cix-declare-runtime-provider-dependencies.patch
+		"${FILESDIR}"/6.18.x/73066-sound-soc-cix-serialize-single-channel-stream-control.patch
 		"${FILESDIR}"/6.18.x/73070-alsa-hda-cix-configure-jack-polling.patch
 		"${FILESDIR}"/80000-pci-rtl8126-disable-unreadable-vpd-quietly.patch
 		"${FILESDIR}"/6.18.x/80010-rtw89-disable-hw-rfkill-polling-on-orion-o6.patch
