@@ -1,0 +1,335 @@
+Register the Sky1 ACPI CPU and PCIe fabric clocks as critical when
+the firmware names match the binding IDs and CCF has no parent to
+unwind. CCF takes the enable reference before provider publication
+and retains it across balanced consumer operations.
+
+A zero SCMI parent count establishes the CCF topology only. Firmware
+may own hidden dependencies, and the provider cannot tell whether
+possible-parent discovery completed. Report that limit and retain
+CLK_IGNORE_UNUSED for clocks reporting parents or a different name.
+
+For firmware-owned state, keep CLK_IGNORE_UNUSED if a read-only
+state query is denied or unsupported. A confirmed off state, other
+query errors and failed enable operations still fail the probe.
+
+Exercise atomic enable, sleeping prepare, late orphan adoption,
+balanced consumers, failed registration and devres teardown in the
+clock KUnit suite.
+
+Source: cixtech/cix-linux-main@7890ffaa13e0eb0d2e37f0f02d6399653910a074.
+
+diff --git a/drivers/clk/clk-scmi.c b/drivers/clk/clk-scmi.c
+--- a/drivers/clk/clk-scmi.c
++++ b/drivers/clk/clk-scmi.c
+@@ -17,6 +17,8 @@
+ #include <linux/module.h>
+ #include <linux/scmi_protocol.h>
+ 
++#include <dt-bindings/clock/cix,sky1.h>
++
+ #include "clk-scmi.h"
+ 
+ const struct scmi_clk_proto_ops *scmi_proto_clk_ops;
+@@ -288,14 +290,74 @@ static int scmi_clk_set_duty_cycle(struct clk_hw *hw, struct clk_duty *duty)
+ 	return ret;
+ }
+ 
++static int scmi_clk_sky1_flags(struct scmi_clk *sclk, unsigned long *flags)
++{
++	const char *expected;
++	bool enabled;
++	int ret;
++
++	*flags |= CLK_IGNORE_UNUSED;
++	switch (sclk->id) {
++	case CLK_TREE_CPU_CLK_BC2:
++		expected = "core10_clk";
++		break;
++	case CLK_TREE_PCIE_NI700_CLK:
++		expected = "pcie_ni700_clk";
++		break;
++	default:
++		return 0;
++	}
++
++	if (strcmp(sclk->info->name, expected)) {
++		dev_warn(sclk->dev, "clock %d is %s, expected %s; keeping unused-clock protection only\n",
++			 sclk->id, sclk->info->name, expected);
++		return 0;
++	}
++
++	/*
++	 * A failed critical registration can release an ordinary parent.
++	 * Restrict this quirk to CCF roots. Zero parents gives CCF no
++	 * upstream clock to unwind, even if SCMI discovery was unavailable
++	 * or the firmware manages upstream dependencies itself.
++	 */
++	if (sclk->info->num_parents) {
++		dev_warn(sclk->dev, "clock %s reports parents; keeping unused-clock protection only\n",
++			 expected);
++		return 0;
++	}
++
++	/* A read-only clock gets CCF counts but no enable operation. */
++	if (sclk->info->state_ctrl_forbidden) {
++		ret = scmi_proto_clk_ops->state_get(sclk->ph, sclk->id,
++						    &enabled, NOT_ATOMIC);
++		if (ret == -EOPNOTSUPP || ret == -EACCES) {
++			dev_warn(sclk->dev, "cannot query firmware-owned clock %s state (%d); keeping unused-clock protection only\n",
++				 expected, ret);
++			return 0;
++		}
++		if (ret)
++			return dev_err_probe(sclk->dev, ret,
++					     "cannot read critical clock %s state\n",
++					     expected);
++		if (!enabled)
++			return dev_err_probe(sclk->dev, -EACCES,
++					     "critical clock %s is off and state control is forbidden\n",
++					     expected);
++	}
++
++	dev_info(sclk->dev, "registering clock %d (%s) as a critical CCF root; firmware parent discovery unverified\n",
++		 sclk->id, expected);
++	*flags |= CLK_IS_CRITICAL;
++	return 0;
++}
++
+ static int scmi_clk_ops_init(struct device *dev, struct scmi_clk *sclk,
+-			     const struct clk_ops *scmi_ops)
++			     const struct clk_ops *scmi_ops, unsigned long flags)
+ {
+ 	int ret;
+ 
+ 	struct clk_init_data init = {
+-		.flags = CLK_GET_RATE_NOCACHE |
+-			 (sclk->ignore_unused ? CLK_IGNORE_UNUSED : 0),
++		.flags = CLK_GET_RATE_NOCACHE | flags,
+ 		.num_parents = sclk->info->num_parents,
+ 		.ops = scmi_ops,
+ 		.name = sclk->info->name,
+@@ -499,6 +561,10 @@ static int scmi_clocks_probe(struct scmi_device *sdev)
+ 		acpi_dev_hid_uid_match(ACPI_COMPANION(dev->parent),
+ 				       "CIXHA006", NULL);
+ 
++	if (is_cix_sky1 && count <= CLK_TREE_PCIE_NI700_CLK)
++		dev_warn(dev, "SCMI exposes %d clocks; expected critical IDs %d and %d may be absent\n",
++			 count, CLK_TREE_CPU_CLK_BC2, CLK_TREE_PCIE_NI700_CLK);
++
+ 	clk_data = devm_kzalloc(dev, struct_size(clk_data, hws, count),
+ 				GFP_KERNEL);
+ 	if (!clk_data)
+@@ -522,6 +588,7 @@ static int scmi_clocks_probe(struct scmi_device *sdev)
+ 	for (idx = 0; idx < count; idx++) {
+ 		struct scmi_clk *sclk = &sclks[idx];
+ 		const struct clk_ops *scmi_ops;
++		unsigned long flags = 0;
+ 
+ 		sclk->info = scmi_proto_clk_ops->info_get(ph, idx);
+ 		if (!sclk->info) {
+@@ -535,7 +602,12 @@ static int scmi_clocks_probe(struct scmi_device *sdev)
+ 		sclk->id = idx;
+ 		sclk->ph = ph;
+ 		sclk->dev = dev;
+-		sclk->ignore_unused = is_cix_sky1;
++
++		if (is_cix_sky1) {
++			err = scmi_clk_sky1_flags(sclk, &flags);
++			if (err)
++				return err;
++		}
+ 
+ 		/*
+ 		 * Note that the scmi_clk_ops_db is on the stack, not global,
+@@ -570,9 +642,9 @@ static int scmi_clocks_probe(struct scmi_device *sdev)
+ 			}
+ 		}
+ 
+-		err = scmi_clk_ops_init(dev, sclk, scmi_ops);
++		err = scmi_clk_ops_init(dev, sclk, scmi_ops, flags);
+ 		if (err) {
+-			dev_err(dev, "failed to register clock %d\n", idx);
++			dev_err(dev, "failed to register clock %d: %d\n", idx, err);
+ 			devm_kfree(dev, sclk->parent_data);
+ 			hws[idx] = NULL;
+ 			if (adev)
+diff --git a/drivers/clk/clk-scmi.h b/drivers/clk/clk-scmi.h
+--- a/drivers/clk/clk-scmi.h
++++ b/drivers/clk/clk-scmi.h
+@@ -33,7 +33,6 @@ struct scmi_clk {
+ 	const struct scmi_clock_info *info;
+ 	const struct scmi_protocol_handle *ph;
+ 	struct clk_parent_data *parent_data;
+-	bool ignore_unused;
+ };
+ 
+ #define to_scmi_clk(clk) container_of(clk, struct scmi_clk, hw)
+diff --git a/drivers/clk/clk_test.c b/drivers/clk/clk_test.c
+--- a/drivers/clk/clk_test.c
++++ b/drivers/clk/clk_test.c
+@@ -13,6 +13,7 @@
+ #include "clk.h"
+ 
+ #include <kunit/clk.h>
++#include <kunit/device.h>
+ #include <kunit/of.h>
+ #include <kunit/platform_device.h>
+ #include <kunit/test.h>
+@@ -3739,7 +3740,157 @@ static struct kunit_suite clk_hw_get_dev_of_node_test_suite = {
+ };
+ 
+ 
++struct clk_critical_test_clock {
++	struct clk_hw hw;
++	int start_error;
++	unsigned int starts;
++	unsigned int stops;
++};
++
++static int clk_critical_test_start(struct clk_hw *hw)
++{
++	struct clk_critical_test_clock *clock =
++		container_of(hw, struct clk_critical_test_clock, hw);
++
++	clock->starts++;
++	return clock->start_error;
++}
++
++static void clk_critical_test_stop(struct clk_hw *hw)
++{
++	struct clk_critical_test_clock *clock =
++		container_of(hw, struct clk_critical_test_clock, hw);
++
++	clock->stops++;
++}
++
++static const struct clk_ops clk_critical_test_prepare_ops = {
++	.prepare = clk_critical_test_start,
++	.unprepare = clk_critical_test_stop,
++};
++
++static const struct clk_ops clk_critical_test_enable_ops = {
++	.enable = clk_critical_test_start,
++	.disable = clk_critical_test_stop,
++};
++
++static const struct clk_ops * const clk_critical_test_modes[] = {
++	&clk_critical_test_prepare_ops,
++	&clk_critical_test_enable_ops,
++};
++
++static void clk_critical_test_mode_desc(const struct clk_ops * const *ops,
++					char *desc)
++{
++	strscpy(desc, (*ops)->enable ? "atomic_enable" : "sleeping_prepare",
++		KUNIT_PARAM_DESC_SIZE);
++}
++
++KUNIT_ARRAY_PARAM(clk_critical_mode, clk_critical_test_modes,
++		  clk_critical_test_mode_desc);
++
++static int clk_critical_test_register_root(struct device *dev,
++					  struct clk_critical_test_clock *clock,
++					  const struct clk_ops *ops,
++					  const char *name)
++{
++	const struct clk_init_data init = {
++		.name = name,
++		.ops = ops,
++		.flags = CLK_IS_CRITICAL | CLK_IGNORE_UNUSED,
++	};
++
++	clock->hw.init = &init;
++	return devm_clk_hw_register(dev, &clock->hw);
++}
++
++static void clk_critical_test_root_last(struct kunit *test)
++{
++	const struct clk_ops *ops = *(const struct clk_ops * const *)test->param_value;
++	struct clk_critical_test_clock *root;
++	struct clk_hw *child;
++	struct device *dev;
++
++	root = kunit_kzalloc(test, sizeof(*root), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, root);
++	child = kunit_kzalloc(test, sizeof(*child), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, child);
++
++	dev = kunit_device_register(test, "clk-critical-root-last");
++	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, dev);
++
++	child->init = CLK_HW_INIT_HW("clk-critical-child", &root->hw, &empty_clk_ops, 0);
++	KUNIT_ASSERT_EQ(test, 0, devm_clk_hw_register(dev, child));
++	KUNIT_EXPECT_NULL(test, clk_hw_get_parent(child));
++
++	KUNIT_ASSERT_EQ(test, 0, clk_critical_test_register_root(dev, root, ops,
++								"clk-critical-root"));
++	KUNIT_EXPECT_PTR_EQ(test, &root->hw, clk_hw_get_parent(child));
++	KUNIT_EXPECT_TRUE(test, clk_hw_is_prepared(&root->hw));
++	KUNIT_EXPECT_EQ(test, 1, root->starts);
++
++	KUNIT_ASSERT_EQ(test, 0, clk_prepare_enable(child->clk));
++	clk_disable_unprepare(child->clk);
++	KUNIT_ASSERT_EQ(test, 0, clk_prepare_enable(root->hw.clk));
++	clk_disable_unprepare(root->hw.clk);
++	KUNIT_EXPECT_EQ(test, 1, root->starts);
++	KUNIT_EXPECT_EQ(test, 0, root->stops);
++	KUNIT_EXPECT_TRUE(test, clk_hw_is_prepared(&root->hw));
++
++	kunit_device_unregister(test, dev);
++	KUNIT_EXPECT_EQ(test, 0, root->stops);
++}
++
++static void clk_critical_test_registration_failure(struct kunit *test)
++{
++	const struct clk_ops *ops = *(const struct clk_ops * const *)test->param_value;
++	struct clk_critical_test_clock *first, *second;
++	struct device *dev;
++
++	first = kunit_kzalloc(test, sizeof(*first), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, first);
++	second = kunit_kzalloc(test, sizeof(*second), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, second);
++	second->start_error = -EIO;
++
++	dev = kunit_device_register(test, "clk-critical-failed-provider");
++	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, dev);
++	KUNIT_ASSERT_EQ(test, 0, clk_critical_test_register_root(dev, first, ops,
++								"clk-critical-first"));
++	KUNIT_EXPECT_EQ(test, -EIO, clk_critical_test_register_root(dev, second, ops,
++								   "clk-critical-second"));
++	KUNIT_EXPECT_NULL(test, second->hw.core);
++	KUNIT_EXPECT_EQ(test, 1, second->starts);
++
++	/* Model release of the first clock's devres after a failed probe. */
++	kunit_device_unregister(test, dev);
++	KUNIT_EXPECT_EQ(test, 0, first->stops);
++	KUNIT_EXPECT_EQ(test, 0, second->stops);
++
++	/* A fresh registration of the same name has a fresh CCF reference. */
++	dev = kunit_device_register(test, "clk-critical-retry");
++	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, dev);
++	second->start_error = 0;
++	KUNIT_ASSERT_EQ(test, 0, clk_critical_test_register_root(dev, second, ops,
++								"clk-critical-second"));
++	KUNIT_EXPECT_EQ(test, 2, second->starts);
++	kunit_device_unregister(test, dev);
++	KUNIT_EXPECT_EQ(test, 0, second->stops);
++}
++
++static struct kunit_case clk_critical_test_cases[] = {
++	KUNIT_CASE_PARAM(clk_critical_test_root_last, clk_critical_mode_gen_params),
++	KUNIT_CASE_PARAM(clk_critical_test_registration_failure, clk_critical_mode_gen_params),
++	{}
++};
++
++static struct kunit_suite clk_critical_test_suite = {
++	.name = "clk-critical-test",
++	.test_cases = clk_critical_test_cases,
++};
++
+ kunit_test_suites(
++	&clk_critical_test_suite,
+ 	&clk_assigned_rates_suite,
+ 	&clk_assigned_sscs_suite,
+ 	&clk_hw_get_dev_of_node_test_suite,
