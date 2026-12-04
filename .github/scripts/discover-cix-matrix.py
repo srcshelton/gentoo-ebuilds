@@ -5,28 +5,19 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 from pathlib import Path
 
 
-EBUILD_PATTERN = re.compile(
-    r"^cix-sources-(\d+)\.(\d+)\.(\d+)(?:-r(\d+))?\.ebuild$"
-)
-REQUIRED_LINES = {"6.18", "7.2"}
+from cix_repo import MAINTAINED_LINES, UBUNTU_CONFIG_SEED_BY_LINE, release_ebuilds
+
+
 NPU_ABI_BY_LINE = {
     "6.18": "separate",
-    "7.2": "separate",
     "7.3": "separate",
 }
 UAPI_PREIMAGE_BOUNDARY_BY_LINE = {
     "6.18": "0001-mailbox-cix-add-audited-acpi-support.patch",
-    "7.2": "0001-mailbox-cix-add-audited-acpi-support.patch",
     "7.3": "0001-mailbox-cix-add-audited-acpi-support.patch",
-}
-UBUNTU_CONFIG_SEED_BY_LINE = {
-    "6.18": "6.17",
-    "7.2": "7.0",
-    "7.3": "7.0",
 }
 UBUNTU_CONFIG_ARTIFACT_BY_SEED = {
     "6.17": "cix-ubuntu-config-6.17",
@@ -88,87 +79,36 @@ def parse_args() -> argparse.Namespace:
 
 
 def select_ebuilds(package_dir: Path) -> list[dict[str, object]]:
-    selected: dict[str, dict[str, object]] = {}
-
-    for ebuild in package_dir.glob("cix-sources-*.ebuild"):
-        match = EBUILD_PATTERN.fullmatch(ebuild.name)
-        if not match:
-            if ebuild.name != "cix-sources-9999.ebuild":
-                raise SystemExit(f"Unrecognised cix-sources ebuild name: {ebuild}")
-            continue
-
-        major, minor, patch, revision = match.groups()
-        major_i = int(major)
-        minor_i = int(minor)
-        patch_i = int(patch)
-        revision_i = int(revision or 0)
-
-        if (major_i, minor_i) < (6, 18):
-            continue
-
-        line = f"{major_i}.{minor_i}"
+    ebuilds = release_ebuilds(package_dir)
+    selected = []
+    for line in MAINTAINED_LINES:
         if line not in NPU_ABI_BY_LINE:
-            raise SystemExit(
-                f"Linux {line} has no declared NPU ABI; add an explicit mapping "
-                "when onboarding the new kernel line"
-            )
+            raise SystemExit(f"Linux {line} has no declared NPU ABI")
         if line not in UAPI_PREIMAGE_BOUNDARY_BY_LINE:
-            raise SystemExit(
-                f"Linux {line} has no declared UAPI preimage boundary; add an "
-                "explicit boundary when onboarding the new kernel line"
-            )
+            raise SystemExit(f"Linux {line} has no declared UAPI preimage boundary")
         if line not in UBUNTU_CONFIG_SEED_BY_LINE:
-            raise SystemExit(
-                f"Linux {line} has no declared Ubuntu configuration seed; add "
-                "an explicit series mapping when onboarding the new "
-                "kernel line"
-            )
+            raise SystemExit(f"Linux {line} has no declared Ubuntu configuration seed")
 
-        ubuntu_config_seed = UBUNTU_CONFIG_SEED_BY_LINE[line]
-        try:
-            ubuntu_config_artifact = UBUNTU_CONFIG_ARTIFACT_BY_SEED[
-                ubuntu_config_seed
-            ]
-        except KeyError:
-            raise SystemExit(
-                f"Ubuntu configuration seed {ubuntu_config_seed} for Linux "
-                f"{line} has no artifact mapping"
-            ) from None
+        seed = UBUNTU_CONFIG_SEED_BY_LINE[line]
+        if seed not in UBUNTU_CONFIG_ARTIFACT_BY_SEED:
+            raise SystemExit(f"Ubuntu configuration seed {seed} for Linux {line} has no artifact mapping")
 
-        pv = f"{major_i}.{minor_i}.{patch_i}"
-        version = pv if revision_i == 0 else f"{pv}-r{revision_i}"
-        key = (major_i, minor_i, patch_i, revision_i)
-        candidate: dict[str, object] = {
-            "key": key,
+        (major, minor, patch, revision), ebuild = ebuilds[line]
+        pv = f"{major}.{minor}.{patch}"
+        selected.append({
             "line": line,
             "pv": pv,
-            "version": version,
-            "pr": "r0" if revision_i == 0 else f"r{revision_i}",
-            "deb_revision": revision_i + 1,
-            "deb_version": f"{pv}-{revision_i + 1}",
+            "version": pv if revision == 0 else f"{pv}-r{revision}",
+            "pr": f"r{revision}",
+            "deb_revision": revision + 1,
+            "deb_version": f"{pv}-{revision + 1}",
             "ebuild": ebuild.as_posix(),
             "npu_abi": NPU_ABI_BY_LINE[line],
             "uapi_preimage_boundary": UAPI_PREIMAGE_BOUNDARY_BY_LINE[line],
-            "ubuntu_config_seed": ubuntu_config_seed,
-            "ubuntu_config_artifact": ubuntu_config_artifact,
-        }
-        current = selected.get(line)
-        if current is None or key > current["key"]:
-            selected[line] = candidate
-
-    missing = REQUIRED_LINES - selected.keys()
-    if missing:
-        raise SystemExit(
-            "Missing required maintained cix-sources line(s): "
-            + ", ".join(sorted(missing))
-        )
-
-    result = []
-    for line in sorted(selected, key=lambda value: tuple(map(int, value.split(".")))):
-        entry = dict(selected[line])
-        del entry["key"]
-        result.append(entry)
-    return result
+            "ubuntu_config_seed": seed,
+            "ubuntu_config_artifact": UBUNTU_CONFIG_ARTIFACT_BY_SEED[seed],
+        })
+    return selected
 
 
 def expand_build_matrix(
@@ -204,10 +144,9 @@ def expand_build_matrix(
                     entry.update(flavour)
                     include.append(entry)
     if o6_ssdt_qualification:
-        candidates = [row for row in include if row["line"] in {"6.18", "7.3"}
-                      and row["board_package"] == "o6-acpi-fw1.2-arm64-64k"]
-        if {row["line"] for row in candidates} != {"6.18", "7.3"}:
-            raise SystemExit("O6 SSDT-only qualification requires the 6.18 and 7.3 candidates")
+        candidates = [row for row in include if row["board_package"] == "o6-acpi-fw1.2-arm64-64k"]
+        if {row["line"] for row in candidates} != set(MAINTAINED_LINES):
+            raise SystemExit("O6 SSDT-only qualification requires one variant per maintained line")
         for row in candidates:
             include.append(dict(row, board_package=row["board_package"] + "-ssdt",
                                 acpi_table_upgrade="ssdt", acpi_initramfs_profile="initramfs"))

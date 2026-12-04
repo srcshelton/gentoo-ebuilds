@@ -6,6 +6,43 @@ from pathlib import Path
 PACKAGE = Path('sys-kernel/cix-sources')
 REFERENCE = re.compile(r'\$\{FILESDIR\}["\']?/([^\s"\'\\]+\.patch)')
 VERSION = r'\d+\.\d+\.\d+(?:-r\d+)?'
+SOURCE_EBUILD = re.compile(r'^cix-sources-(\d+)\.(\d+)\.(\d+)(?:-r(\d+))?\.ebuild$')
+MAINTAINED_LINES = ("6.18", "7.3")
+RECOVERY_LINES = ("7.2",)
+UBUNTU_CONFIG_SEED_BY_LINE = {"6.18": "6.17", "7.3": "7.0"}
+
+
+def release_ebuilds(package_dir):
+    """Select the latest local ebuilds for the declared release and recovery lines."""
+    selected = {}
+    for ebuild in sorted(package_dir.glob("cix-sources-*.ebuild")):
+        match = SOURCE_EBUILD.fullmatch(ebuild.name)
+        if not match:
+            if ebuild.name != "cix-sources-9999.ebuild":
+                raise SystemExit(f"Unrecognised cix-sources ebuild name: {ebuild}")
+            continue
+
+        major, minor, patch, revision = map(int, (part or 0 for part in match.groups()))
+        if (major, minor) < (6, 18):
+            continue
+
+        line = f"{major}.{minor}"
+        if line not in MAINTAINED_LINES and line not in RECOVERY_LINES:
+            raise SystemExit(
+                f"Linux {line} has no declared release or recovery policy; "
+                "classify it explicitly when onboarding the kernel line"
+            )
+        key = (major, minor, patch, revision)
+        if line not in selected or key > selected[line][0]:
+            selected[line] = (key, ebuild)
+
+    missing = set(MAINTAINED_LINES) - selected.keys()
+    if missing:
+        raise SystemExit(
+            "Missing required maintained cix-sources line(s): "
+            + ", ".join(sorted(missing))
+        )
+    return selected
 
 
 def tracked(root):

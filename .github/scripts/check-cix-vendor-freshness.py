@@ -8,13 +8,10 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
-from importlib import import_module
 from pathlib import Path
 from time import sleep
 
-from cix_repo import PACKAGE
-
-select_ebuilds = import_module("discover-cix-matrix").select_ebuilds
+from cix_repo import MAINTAINED_LINES, PACKAGE, RECOVERY_LINES, release_ebuilds
 
 CIX_VENDOR = "https://github.com/cixtech/cix-linux-main"
 UPSTREAM_BRANCHES = {CIX_VENDOR: "main"}
@@ -240,12 +237,17 @@ class Snapshot:
 
 
 def check(package_dir):
-    entries = select_ebuilds(package_dir)
+    entries = release_ebuilds(package_dir)
     failed = False
     with tempfile.TemporaryDirectory(prefix="cix-vendor-freshness-") as scratch:
         snapshots = {}
-        for entry in entries:
-            kernel = Kernel(entry["line"], entry["version"], Path(entry["ebuild"]))
+        for line in (*MAINTAINED_LINES, *RECOVERY_LINES):
+            if line not in entries:
+                continue
+            (_, _, patch, revision), ebuild = entries[line]
+            version = f"{line}.{patch}" + (f"-r{revision}" if revision else "")
+            kernel = Kernel(line, version, ebuild)
+            recovery = line in RECOVERY_LINES
             try:
                 kernel.read_metadata()
                 if kernel.repository not in snapshots:
@@ -258,16 +260,27 @@ def check(package_dir):
                 if isinstance(snapshot, (GitError, OSError)):
                     raise snapshot
 
+                if recovery and not kernel.retired:
+                    raise Finding("INVALID RECOVERY POLICY", "expected a declared retired vendor directory")
                 snapshot.check(kernel)
-                status, detail = "CURRENT", "pin incorporates the required vendor changes"
+                if recovery:
+                    status, detail = "FROZEN", "pin matches the final retired vendor patch tree"
+                else:
+                    status, detail = "CURRENT", "pin incorporates the required vendor changes"
             except Finding as error:
-                failed = True
-                status, detail = error.status, str(error)
+                if recovery and kernel.retired and error.status == "OUTDATED":
+                    status = "FROZEN, BEHIND RETIRED TARGET"
+                    detail = "recovery pin predates or differs from the final retired vendor patch tree"
+                else:
+                    failed = True
+                    status, detail = error.status, str(error)
             except (GitError, OSError, UnicodeError) as error:
                 failed = True
                 status, detail = "UNVERIFIABLE", str(error)
 
-            if kernel.retired:
+            if recovery:
+                detail += " (retained for recovery)"
+            elif kernel.retired:
                 status += ", RETIRED"
                 detail += " (retired upstream and maintained downstream)"
             print(

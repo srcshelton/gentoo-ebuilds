@@ -39,23 +39,25 @@ class PackageTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.work = Path(self.directory.name)
 
-    def matrix(self):
+    def matrix(self, *, o6_ssdt_qualification=False):
         package = self.work / "ebuilds"
         package.mkdir()
-        for version in ("6.18.54", "7.2.8-r1"):
+        for version in ("6.18.54", "7.2.15", "7.3.7-r1"):
             (package / f"cix-sources-{version}.ebuild").touch()
-        return MATRIX.expand_build_matrix(MATRIX.select_ebuilds(package))
+        return MATRIX.expand_build_matrix(
+            MATRIX.select_ebuilds(package), o6_ssdt_qualification=o6_ssdt_qualification
+        )
 
     def test_revision_mapping(self):
         package = self.work / "ebuilds"
         package.mkdir()
         for suffix, expected in (("", 1), ("-r0", 1), ("-r1", 2), ("-r9", 10)):
-            for line in ("6.18.54", "7.2.8"):
+            for line in ("6.18.54", "7.3.7"):
                 (package / f"cix-sources-{line}{suffix}.ebuild").touch()
             selected = MATRIX.select_ebuilds(package)
             self.assertEqual({row["deb_revision"] for row in selected}, {expected})
             self.assertEqual({row["deb_version"] for row in selected},
-                             {f"6.18.54-{expected}", f"7.2.8-{expected}"})
+                             {f"6.18.54-{expected}", f"7.3.7-{expected}"})
             for ebuild in package.iterdir():
                 ebuild.unlink()
 
@@ -67,16 +69,15 @@ class PackageTests(unittest.TestCase):
         selected = MATRIX.select_ebuilds(package)
         defaults = MATRIX.expand_build_matrix(selected)["include"]
         rows = MATRIX.expand_build_matrix(selected, o6_ssdt_qualification=True)["include"]
-        self.assertEqual(len(defaults), 24)
-        self.assertEqual(rows[:24], defaults)
-        self.assertEqual(len({(row["pv"], row["board_package"]) for row in rows}), 26)
+        self.assertEqual(len(defaults), 16)
+        self.assertEqual(rows[:16], defaults)
+        self.assertEqual(len({(row["pv"], row["board_package"]) for row in rows}), 18)
         expected = [
             dict(row, board_package="o6-acpi-fw1.2-arm64-64k-ssdt",
                  acpi_table_upgrade="ssdt", acpi_initramfs_profile="initramfs")
-            for row in defaults if row["line"] in {"6.18", "7.3"}
-            and row["board_package"] == "o6-acpi-fw1.2-arm64-64k"
+            for row in defaults if row["board_package"] == "o6-acpi-fw1.2-arm64-64k"
         ]
-        self.assertEqual(rows[24:], expected)
+        self.assertEqual(rows[16:], expected)
 
     def test_flavours_and_firmware_names(self):
         rows = self.matrix()["include"]
@@ -195,6 +196,16 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(rebuilt, original)
             tree = installed / "usr/src" / fields["Package"]
             self.assertEqual(ASSEMBLE.run("make", "-s", "-C", tree).strip(), f"/* common {pv} */")
+
+    def test_qualification_artifacts_are_distinct(self):
+        matrix = self.matrix(o6_ssdt_qualification=True)
+        self.assemble(self.make_inputs(matrix), matrix)
+        output = self.work / "output"
+        self.assertEqual(len(list(output.glob("*.deb"))), 40)
+        self.assertEqual(len(list(output.glob("linux-image-*.deb"))), 18)
+        self.assertEqual(len(list(output.glob("linux-headers-*-ssdt_*.deb"))), 2)
+        self.assertEqual(len(list(output.glob("linux-image-*-ssdt_*.deb"))), 2)
+        self.assertFalse(any("7.2.15" in deb.name for deb in output.glob("*.deb")))
 
     def test_reject_different_userspace_payload(self):
         matrix = self.matrix()

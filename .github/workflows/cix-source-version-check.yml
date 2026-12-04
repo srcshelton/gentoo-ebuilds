@@ -43,5 +43,5 @@ jobs:
       - name: Check out overlay
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Check maintained vendor patch directories
+      - name: Check maintained vendor freshness and record the frozen recovery delta
         run: python3 .github/scripts/check-cix-vendor-freshness.py

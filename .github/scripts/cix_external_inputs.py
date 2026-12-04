@@ -9,6 +9,8 @@ import json
 import re
 from pathlib import Path
 
+from cix_repo import MAINTAINED_LINES, RECOVERY_LINES
+
 
 ACPICA_ASSET = re.compile(r"acpica-unix-([0-9]{8})\.tar\.gz")
 ACPICA_DOWNLOAD = re.compile(
@@ -18,7 +20,8 @@ ACPICA_DOWNLOAD = re.compile(
 GENTOO_EBUILD = re.compile(
     r"^gentoo-sources-(\d+)\.(\d+)\.(\d+)(?:-r(\d+))?\.ebuild$"
 )
-RELEVANT_GENTOO_LINES = {"6.18", "7.2", "7.3"}
+RELEVANT_GENTOO_LINES = {*MAINTAINED_LINES, *RECOVERY_LINES}
+# Compatibility metadata for retained artifacts, including recovery consumers.
 UBUNTU_SEEDS = {
     "6.17": ["6.18"],
     "7.0": ["7.2", "7.3"],

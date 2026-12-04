@@ -42,7 +42,7 @@ env:
 
 jobs:
   discover:
-    name: Select latest cix-sources ebuilds
+    name: Select maintained cix-sources ebuilds
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     outputs:
@@ -290,103 +290,6 @@ jobs:
             --work-dir "${external_input_test}/work"
           rm -rf "${external_input_test}"
 
-          matrix_json=$(mktemp)
-          trap 'rm -f "${matrix_json}"' EXIT
-          .github/scripts/discover-cix-matrix.py > "${matrix_json}"
-          python3 - "${matrix_json}" <<'PY'
-          import json
-          import sys
-
-          with open(sys.argv[1], encoding="utf-8") as matrix_file:
-              matrices = json.load(matrix_file)
-
-          versions = {
-              entry["line"]: entry["version"]
-              for entry in matrices["validation"]["include"]
-          }
-          expected_seeds = {
-              "6.18": "6.17",
-              "7.2": "7.0",
-          }
-          if "7.3" in versions:
-              expected_seeds["7.3"] = "7.0"
-          expected_artifacts = {
-              "6.17": "cix-ubuntu-config-6.17",
-              "7.0": "cix-ubuntu-config-7.0",
-          }
-          validation_seeds = {
-              entry["line"]: entry["ubuntu_config_seed"]
-              for entry in matrices["validation"]["include"]
-          }
-          if versions.keys() != expected_seeds.keys():
-              raise SystemExit(f"unexpected retained lines: {versions}")
-          if validation_seeds != expected_seeds:
-              raise SystemExit(
-                  f"unexpected Ubuntu config seed mapping: {validation_seeds}"
-              )
-
-          build = matrices["build"]["include"]
-          signatures = {
-              (
-                  entry["line"],
-                  entry["board_profile"],
-                  entry["firmware"],
-                  entry["config_flavour"],
-              )
-              for entry in build
-          }
-          expected_builds = len(expected_seeds) * 8
-          if len(build) != expected_builds or len(signatures) != expected_builds:
-              raise SystemExit("build matrix does not cover every board/profile/flavour")
-          if any(
-              entry["ubuntu_config_seed"] != expected_seeds[entry["line"]]
-              or entry["ubuntu_config_artifact"]
-              != expected_artifacts[entry["ubuntu_config_seed"]]
-              for entry in build
-          ):
-              raise SystemExit(
-                  "build matrix has an inconsistent Ubuntu config seed/artifact"
-              )
-
-          ubuntu_configs = matrices["ubuntu_config"]["include"]
-          expected_configs = [
-              {
-                  "seed": "6.17",
-                  "artifact": "cix-ubuntu-config-6.17",
-                  "consumers": "6.18",
-              },
-              {
-                  "seed": "7.0",
-                  "artifact": "cix-ubuntu-config-7.0",
-                  "consumers": "7.2,7.3" if "7.3" in versions else "7.2",
-              },
-          ]
-          if ubuntu_configs != expected_configs:
-              raise SystemExit(
-                  f"unexpected Ubuntu config export matrix: {ubuntu_configs}"
-              )
-          print("retained CIX source lines:", versions)
-          print("Ubuntu config seeds:", validation_seeds)
-          PY
-
-          upstream_versions=$(mktemp)
-          trap 'rm -f "${matrix_json}" "${upstream_versions}"' EXIT
-          python3 - "${upstream_versions}" <<'PY'
-          import json
-          import sys
-          from pathlib import Path
-
-          names = [
-              {"name": path.name.replace("cix-sources-", "gentoo-sources-")}
-              for path in Path("sys-kernel/cix-sources").glob(
-                  "cix-sources-*.ebuild"
-              )
-          ]
-          Path(sys.argv[1]).write_text(json.dumps(names), encoding="utf-8")
-          PY
-          .github/scripts/check-cix-source-versions.py \
-            --upstream-json "${upstream_versions}"
-
   external-inputs:
     name: Prepare last-known-good external workflow inputs
     runs-on: ubuntu-24.04-arm
@@ -631,7 +534,7 @@ jobs:
           set -euo pipefail
 
           case "${KERNEL_LINE}" in
-            7.2|7.3)
+            7.3)
               version=23.1.0-rc3
               sha256=85fda70d68d80d2c88408dbabc6fc98a5d1bbe722a1cabec6238d6b1de6d41a3
               ;;
@@ -691,7 +594,7 @@ jobs:
           fi
 
           expected_uapi=()
-          if [[ ${KERNEL_LINE} == 7.2 || ${KERNEL_LINE} == 7.3 ]]; then
+          if [[ ${KERNEL_LINE} == 7.3 ]]; then
             expected_uapi=(sys-kernel/cix-headers/files/7.1-cix-sof-topology-tokens.patch)
           fi
           .github/scripts/cix-sources/validate-cix-uapi.sh \
@@ -990,11 +893,8 @@ jobs:
           kernel_line = sys.argv[4]
           flavour = sys.argv[5]
           summary_path = Path(sys.argv[6])
-          expected_seed_by_line = {
-              "6.18": "6.17",
-              "7.2": "7.0",
-              "7.3": "7.0",
-          }
+          sys.path.insert(0, ".github/scripts")
+          from cix_repo import UBUNTU_CONFIG_SEED_BY_LINE as expected_seed_by_line
 
           if expected_seed_by_line.get(kernel_line) != expected_seed:
               raise SystemExit(

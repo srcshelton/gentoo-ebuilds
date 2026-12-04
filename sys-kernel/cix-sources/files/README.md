@@ -14,13 +14,17 @@ Debian, Ubuntu, Radxa, or CIX kernel.
 > **Warning:** Select the package matching the board and firmware family, and
 > keep a known-good kernel installed and available in the boot menu.
 
-## Supported kernels
+## Maintained kernels
 
 | Kernel | Gentoo package | Gentoo patch set | CIX source |
 | --- | --- | --- | --- |
 | [Linux 6.18.66](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v6.18.66) | `cix-sources-6.18.66` | `6.18-75` base and extras | [`cix-linux-main` at `3d5f823`](https://github.com/cixtech/cix-linux-main/commit/3d5f8237c5a84629efb55c2c103806c00f94f161) |
-| [Linux 7.2.15](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v7.2.15) | `cix-sources-7.2.15` | `7.2-16` base, extras, and experimental | [`cix-linux-main` at `bc078a3`](https://github.com/cixtech/cix-linux-main/commit/bc078a383042a6c14b05c56e12390e422f893088) |
 | [Linux 7.3.7](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v7.3.7) | `cix-sources-7.3.7` | `7.3-9` base, extras, and experimental | [`cix-linux-main` at `3d5f823`](https://github.com/cixtech/cix-linux-main/commit/3d5f8237c5a84629efb55c2c103806c00f94f161) |
+
+Linux 7.2.15 remains a frozen recovery reference. Its ebuild and published
+packages retain the original CIX `bc078a3` pin for `patches-7.1`. CIX retired
+that directory after its final `c50170a` snapshot. The freshness check reports
+the gap against that snapshot, and release CI builds Linux 6.18 and 7.3.
 
 Each ebuild is the authority for its exact patch order. The Linux 6.18-only
 PCIe and pinctrl files listed below backport support already present in Linux
@@ -29,10 +33,12 @@ PCIe and pinctrl files listed below backport support already present in Linux
 ## Choosing a pre-built package
 
 The [CIX kernel Debian package workflow](../../../.github/workflows/cix-kernel-debs.yml)
-builds ACPI kernels for every maintained line. Download the assembled
-`cix-kernel-debs` artifact, which contains every image and flavour-specific
-headers package, one common headers package per kernel, and one
-`linux-libc-dev` package per kernel. The `cix-kernel-build-*` artifacts are
+builds 16 official variants across Linux 6.18 and 7.3. The integration
+qualification push adds two O6 firmware 1.2, 64 KiB SSDT-only variants. The
+assembled `cix-kernel-debs` artifact contains 36 Debian packages on a
+normal build and 40 on the qualification push. Each variant has an image and
+flavour-specific headers. Each kernel also has common headers and a
+`linux-libc-dev` package. The `cix-kernel-build-*` artifacts are
 intermediate inputs to assembly, not the final installation bundle. After a
 successful assembled upload on a trusted run, GitHub removes those intermediate
 artifacts. They remain available for diagnosis if assembly fails, and on fork
@@ -47,6 +53,9 @@ linux-headers-6.18.66-cix-o6-acpi-fw1.2-arm64_6.18.66-1_arm64.deb
 linux-headers-6.18.66-cix-common_6.18.66-1_arm64.deb
 linux-libc-dev_6.18.66-1_arm64.deb
 ```
+
+Linux 6.18 uses the Ubuntu 6.17 configuration seed. Linux 7.3 uses the
+Ubuntu 7.0 seed also retained for Linux 7.2 recovery.
 
 The 64 KiB flavour ends in `arm64-64k`. Gentoo's absent revision or `-r0`
 maps to Debian revision `-1`; `-r1` maps to `-2`, and so on. The `acpi`
@@ -63,7 +72,7 @@ Choose every component deliberately:
 | Board | `o6`, `o6n` | Must match the physical board. |
 | Firmware | `fw1.2`, `fw1.3` | `fw1.2` targets stock Radxa 1.2.4. `fw1.3` targets stock Radxa 1.3.2. See the ACPI guide for the firmware settings required by full profiles and custom firmware considerations. |
 | Configuration | `arm64`, `arm64-64k` | Ubuntu-derived arm64 configuration with 4 KiB or 64 KiB pages, seeded from `generic` and `generic-64k` respectively. Use `arm64` unless a 64 KiB kernel is specifically required. |
-| Kernel | `6.18.66`, `7.2.15`, `7.3.7` | The maintained Linux version. |
+| Kernel | `6.18.66`, `7.3.7` | The maintained Linux version. |
 
 GitHub-built images embed the full ACPI upgrade for O6 and O6N firmware
 1.2 and O6 firmware 1.3. O6N firmware 1.3 uses SSDT-only. Local builds can
@@ -229,7 +238,8 @@ controls are already enabled.
 ## Included changes
 
 The table below names every non-Gentoo patch identity included by the default
-maintained configurations. “All” means Linux 6.18.66, 7.2.15 and 7.3.7.
+maintained configurations. “All” means Linux 6.18.66 and 7.3.7.
+Linux 7.2-specific entries describe the frozen recovery stack.
 Some CIX queue files are taken directly from the pinned CIX archive and
 therefore do not also exist as standalone files in this directory. The
 `vendor:` prefix identifies these archive inputs, rather than local files.
@@ -312,7 +322,7 @@ separate copies exist.
 | 7.3 clock and PCIe policy | `30131-clk-scmi-protect-sky1-critical-roots.patch`<br>`40095-pci-sky1-teardown-root-bus-and-link.patch` | Verify the two named SCMI roots before critical registration and stop Sky1 PCIe link training before releasing ECAM. |
 | 7.3 display and media | `70141-drm-cix-use-current-panel-orientation-helper.patch`<br>`70196-drm-cix-wait-for-acpi-dpu-components.patch`<br>`70198-drm-cix-sequence-dpu-clocks-and-recovery.patch`<br>`70199-drm-cix-enforce-trm-display-restrictions.patch`<br>`71170-cix-mvx-reject-unsafe-suspend-and-pm-faults.patch`<br>`72031-media-cix-use-current-rcu-free-head.patch` | Wait for ACPI DPU components, preserve display and VPU recovery ordering, and use current DRM and RCU APIs. |
 | 7.3 Sky1 foundation | `0005-clk-cix-add-audited-acpi-clkt-consumer.patch`<br>`0005a-soc-cix-add-audited-acpi-syscon.patch`<br>`0006-reset-cix-add-audited-acpi-system-support.patch`<br>`0022-sound-soc-add-cix-soc-support.patch` | Add the audited ACPI clock, syscon, reset and ASoC paths over the Linux 7.3 provider and audio APIs. Linux 7.3 includes the devm composite clock export. |
-| Experimental Kconfig | `10050-experimental-bpf-gate-struct-ops-on-kallsyms.patch`<br>`10070-experimental-kconfig-separate-expert-and-debug-policy.patch` | 7.2 and 7.3 with `experimental`: preserve the alternative scheduler restriction and the expert/debug policy. The 7.2 stack shares its default `10050` patch. |
+| Experimental Kconfig | `10050-experimental-bpf-gate-struct-ops-on-kallsyms.patch`<br>`10070-experimental-kconfig-separate-expert-and-debug-policy.patch` | Linux 7.3 supports `experimental` for the alternate scheduler, with the matching expert/debug and BPF dependency patches. The frozen 7.2 stack shares its default `10050` patch. |
 | ISP compatibility | `72030-media-cix-port-isp-to-linux-7.2.patch` | 7.2 and 7.3: updates the CIX ISP description-string helper for current kernel APIs. |
 | Quarantined MVX control | `71140-cix-mvx-add-rrc-dqp-session-controls.patch` | 7.2 only, **retained but not applied**: private RRC-DQP controls lack a qualified userspace ABI. |
 
@@ -407,15 +417,6 @@ when the source context differs.
 | `80000`-`89999` | networking and PCIe policy |
 | `90000`-`98999` | CIX SoC, board profiles, diagnostics, and platform hwmon |
 | `99000`-`99999` | temporary or explicitly experimental; none are currently retained |
-
-Linux 7.3.x integration must include the CIX IPBLOQ HDA `jackpoll_ms`
-functionality from patch `73070`. Port it against the effective 7.3.x driver
-source and qualify it before declaring that series ready.
-
-
-The Linux 7.3.x uplift must retain the ACPI DPU component matching from
-`70196-drm-cix-wait-for-acpi-dpu-components.patch` together with the existing
-Linlon and 64-plane patches.
 
 ## Further information
 

@@ -4,7 +4,7 @@ import argparse
 import re
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
-from cix_repo import PACKAGE, VERSION, Repository
+from cix_repo import MAINTAINED_LINES, PACKAGE, VERSION, Repository
 
 PATCH_NAME = re.compile(r'(?<![\w-])((?:vendor:)?[\w.+/-]+\.patch)\b')
 DEB_NAME = re.compile(r'\b(linux-(?:image|headers|libc-dev)[\w.+-]*_[\w.+~-]+_\w+\.deb)\b')
@@ -13,7 +13,7 @@ DEB_NAME = re.compile(r'\b(linux-(?:image|headers|libc-dev)[\w.+-]*_[\w.+~-]+_\w
 def check(repo):
     files = PACKAGE / 'files'
     latest = repo.latest()
-    current = {v for _, v, _ in latest.values()}
+    current = {v for line, (_, v, _) in latest.items() if line in MAINTAINED_LINES}
     pins = {values['EGIT_CIX_COMMIT'] for _, _, values in repo.ebuilds.values()}
     patch_names = {p.name for p in repo.paths if p.is_relative_to(files) and p.suffix == '.patch'}
     # Vendor case labels are archive inputs, not missing local patches.

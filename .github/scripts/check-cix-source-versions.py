@@ -11,12 +11,12 @@ import urllib.request
 from pathlib import Path
 
 from cix_external_inputs import RELEVANT_GENTOO_LINES, compact_gentoo_metadata
+from cix_repo import MAINTAINED_LINES, RECOVERY_LINES, release_ebuilds
 
 
 EBUILD_PATTERN = re.compile(
     r"^(?:cix|gentoo)-sources-(\d+)\.(\d+)\.(\d+)(?:-r(\d+))?\.ebuild$"
 )
-REQUIRED_LINES = ("6.18", "7.2")
 UPSTREAM_API = (
     "https://api.github.com/repos/gentoo/gentoo/contents/"
     "sys-kernel/gentoo-sources?ref=master"
@@ -83,7 +83,7 @@ def fetch_upstream() -> list[dict[str, object]]:
 def main() -> None:
     args = parse_args()
     local = select_versions(
-        [path.name for path in args.package_dir.glob("cix-sources-*.ebuild")],
+        [path.name for _, path in release_ebuilds(args.package_dir).values()],
         "cix-sources-",
     )
     if args.upstream_json:
@@ -95,24 +95,20 @@ def main() -> None:
         "gentoo-sources-",
     )
 
-    missing_local = set(REQUIRED_LINES) - local.keys()
-    if missing_local:
-        raise SystemExit(
-            "missing maintained lines: "
-            f"local={sorted(missing_local)}"
-        )
-
-    maintained_lines = sorted(local, key=lambda line: tuple(map(int, line.split("."))))
     mismatches = [
         (line, local[line], upstream[line])
-        for line in maintained_lines
+        for line in MAINTAINED_LINES
         if line in upstream and version_key(local[line]) < version_key(upstream[line])
     ]
-    for line in maintained_lines:
+    for line in MAINTAINED_LINES:
         if line in upstream:
             print(f"Linux {line}: cix-sources {local[line]}, Gentoo {upstream[line]}")
         else:
             print(f"Linux {line}: cix-sources {local[line]}, upstream absent; locally maintained")
+    for line in RECOVERY_LINES:
+        if line in local:
+            counterpart = f"Gentoo {upstream[line]}" if line in upstream else "upstream absent"
+            print(f"Linux {line}: cix-sources {local[line]}, {counterpart}; frozen recovery reference")
     if mismatches:
         for line, local_version, upstream_version in mismatches:
             print(

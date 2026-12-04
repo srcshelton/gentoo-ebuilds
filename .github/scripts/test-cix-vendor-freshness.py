@@ -217,26 +217,44 @@ class FreshnessTests(unittest.TestCase):
         self.ebuild("6.18.10-r2", ACTIVE, "ignored")
         self.ebuild("6.18.10-r10", ACTIVE, self.head)
         self.ebuild("7.2.15", RETIRED, self.initial)
+        with self.assertRaisesRegex(SystemExit, "Missing required .*7.3"):
+            self.run_check()
+
+        self.ebuild("7.3.7", "patches-7.3", self.head)
         real_clone = freshness.clone
         with patch.object(freshness, "clone", side_effect=lambda _, scratch: real_clone(str(self.vendor), scratch)) as clone:
             result, output = self.run_check()
-            self.assertEqual(result, 1)
+            self.assertEqual(result, 0)
             self.assertEqual(clone.call_count, 1)
-            self.assertEqual(len(output.splitlines()), 2)
+            self.assertEqual(len(output.splitlines()), 3)
             self.assertIn(f"Linux 6.18 (6.18.10-r10) {VENDOR} branch=main directory={ACTIVE} "
                           f"pin={self.head} target={self.active}: CURRENT", output)
-            self.assertIn(f"directory={RETIRED} pin={self.initial} target={self.final}: OUTDATED, RETIRED", output)
+            self.assertIn("Linux 7.3 (7.3.7)", output)
+            self.assertIn(f"directory={RETIRED} pin={self.initial} target={self.final}: "
+                          "FROZEN, BEHIND RETIRED TARGET", output)
+
+            self.ebuild("6.18.10-r10", ACTIVE, self.initial)
+            result, output = self.run_check()
+            self.assertEqual(result, 1)
+            self.assertIn("OUTDATED", output)
+            self.assertIn("FROZEN, BEHIND RETIRED TARGET", output)
+            self.ebuild("6.18.10-r10", ACTIVE, self.head)
 
             self.ebuild("7.2.15", RETIRED, self.final)
             result, output = self.run_check()
             self.assertEqual(result, 0)
-            self.assertIn("CURRENT, RETIRED", output)
+            self.assertIn(f"directory={RETIRED} pin={self.final} target={self.final}: FROZEN", output)
+            recovery = next(line for line in output.splitlines() if "Linux 7.2" in line)
+            self.assertNotIn("CURRENT", recovery)
 
-            self.ebuild("7.3.7", "patches-7.3", self.head)
+            self.ebuild("7.2.15", RETIRED, "a" * 40)
             result, output = self.run_check()
-            self.assertEqual(result, 0)
-            self.assertIn("Linux 7.3 (7.3.7)", output)
-            self.assertEqual(len(output.splitlines()), 3)
+            self.assertEqual(result, 1)
+            self.assertIn("INVALID PIN", output)
+            self.ebuild("7.2.15", ACTIVE, self.head)
+            result, output = self.run_check()
+            self.assertEqual(result, 1)
+            self.assertIn("INVALID RECOVERY POLICY", output)
 
             self.ebuild("7.4.1", "patches-7.4", self.head)
             with self.assertRaisesRegex(SystemExit, "Linux 7.4.*onboarding"):
@@ -244,6 +262,7 @@ class FreshnessTests(unittest.TestCase):
 
     def test_live_retry_and_exhaustion(self):
         self.ebuild("6.18.62", ACTIVE, self.head)
+        self.ebuild("7.3.7", "patches-7.3", self.head)
         self.ebuild("7.2.15", RETIRED, self.final)
         real_git = freshness.git
         attempts = []
@@ -270,7 +289,7 @@ class FreshnessTests(unittest.TestCase):
             self.assertEqual(result, 1)
             self.assertEqual(remote.call_count, 3)
             self.assertEqual(sleep.call_count, 2)
-            self.assertEqual(output.count("UNVERIFIABLE"), 2)
+            self.assertEqual(output.count("UNVERIFIABLE"), 3)
             self.assertIn("live clone failed after 3 attempts", output)
             self.assertNotIn("CURRENT", output)
 
