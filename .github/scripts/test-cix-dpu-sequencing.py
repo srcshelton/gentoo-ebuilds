@@ -278,6 +278,8 @@ int main(void)
 
 ATOMIC_STUBS = r"""
 #include <assert.h>
+#include <errno.h>
+#include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
 #define drm_atomic_state drm_atomic_commit
@@ -292,8 +294,11 @@ struct drm_crtc_state { bool active, self_refresh_active, modeset; };
 /* No live state or event in these stubs: only the transaction owns snapshots. */
 struct drm_crtc { int index; };
 struct linlondp_dev;
-struct funcs { void (*close_gop)(struct linlondp_dev *); };
-struct linlondp_dev { int irq, *dev; bool reset_pending, enabled_by_gop; struct funcs *funcs; };
+struct funcs { int (*close_gop)(struct linlondp_dev *); };
+typedef uint32_t u32;
+#define __iomem
+struct dp_dev { u32 *gcu_addr; };
+struct linlondp_dev { struct dp_dev *chip_data; u32 *reg_base; int irq, *dev; bool reset_pending, enabled_by_gop; struct funcs *funcs; };
 struct pipe { struct linlondp_dev *mdev; int *pxlclk; };
 struct linlondp_crtc { struct drm_crtc base; struct pipe *master; bool prepared, pm_ref; };
 struct linlondp_kms_dev {
@@ -316,6 +321,25 @@ struct drm_atomic_commit {
     for ((i) = 0; (i) < 2; (i)++) \
         if (((c) = (s)->crtcs[i].crtc) && ((n) = (s)->crtcs[i].new))
 
+/* Distinct mock offsets expose writes made after an unacknowledged update. */
+enum { GCU_CONFIG_VALID0 = 1, LPU0_LAYER0 = 4, LPU0_LAYER2 = 8, CU0 = 12,
+       CU0_SCALER0 = 16, CU0_SCALER1 = 20, CU0_MERGER = 24, DOU0_IPS = 28,
+       DOU0_BS = 32, BLK_CONTROL = 1, CU_INPUT_ID0 = 2, CU_INPUT_ID1 = 3, IPS_INPUT_ID0 = 2 };
+static int valid_writes, stuck_phase, writes, irq_depth;
+#define dp_wait_cond(cond, a, b, c) ((cond) ? 0 : -ETIMEDOUT)
+static u32 linlondp_read32(const u32 *base, unsigned int reg)
+{
+    assert(reg == GCU_CONFIG_VALID0);
+    return valid_writes == stuck_phase;
+}
+static void linlondp_write32(u32 *base, unsigned int reg, u32 value)
+{
+    if (reg == GCU_CONFIG_VALID0) {
+        assert(value == 1);
+        valid_writes++;
+    }
+    writes++;
+}
 static int wait_mask, reset_count, hw_done;
 static struct drm_crtc_commit commits[2];
 static void linlondp_crtc_flush_and_wait_for_flip_done(struct linlondp_crtc *crtc,
@@ -328,8 +352,8 @@ static void linlondp_crtc_flush_and_wait_for_flip_done(struct linlondp_crtc *crt
 static void drm_atomic_helper_commit_hw_done(struct drm_atomic_commit *s) { hw_done++; }
 static int pm_runtime_resume_and_get(int *refs) { ++*refs; return 0; }
 static void pm_runtime_put(int *refs) { assert(*refs > 0); --*refs; }
-static void disable_irq(int irq) { }
-static void enable_irq(int irq) { }
+static void disable_irq(int irq) { assert(irq_depth++ == 0); }
+static void enable_irq(int irq) { assert(--irq_depth == 0); }
 static void clk_disable_unprepare(int *refs) { assert(*refs > 0); --*refs; }
 static int linlondp_dev_reset(struct linlondp_dev *m) { reset_count++; m->reset_pending = false; return 0; }
 """
@@ -389,6 +413,26 @@ int main(void)
     assert(!linlondp_kms_recover(&state) && reset_count == 1);
     pm_runtime_put(&pm_refs);
     assert(pm_refs == 0);
+    /* Refuse a busy firmware transaction and either unacknowledged disable phase. */
+    struct funcs ops = { .close_gop = dp_close_gop };
+    struct dp_dev dp = { 0 };
+    devices[0].funcs = &ops;
+    devices[0].chip_data = &dp;
+    devices[0].enabled_by_gop = true;
+    for (stuck_phase = 0; stuck_phase <= 2; stuck_phase++) {
+        valid_writes = writes = 0;
+        assert(linlondp_kms_recover(&state) == BIT(0));
+        assert(valid_writes == stuck_phase && writes == ((int[]){0, 8, 12})[stuck_phase]);
+        assert(devices[0].enabled_by_gop && devices[0].reset_pending && kms.recovery_failed);
+        assert(reset_count == 1 && kms.reset_seq == 1 && irq_depth == 0 && pm_refs == 1);
+        pm_runtime_put(&pm_refs);
+    }
+    valid_writes = writes = 0;
+    assert(linlondp_kms_recover(&state) == BIT(0));
+    assert(valid_writes == 2 && !devices[0].enabled_by_gop && !kms.recovery_failed);
+    assert(reset_count == 2 && kms.reset_seq == 2 && irq_depth == 0);
+    pm_runtime_put(&pm_refs);
+    assert(!pm_refs);
     puts("PASS: disjoint flip waits, late faults, self-refresh and cluster reset ownership");
 }
 """
@@ -414,7 +458,9 @@ def main():
         functions += "\n".join(function(source, name) for name in names)
     args.work_dir.mkdir(parents=True, exist_ok=True)
     kms = (root / "linlon-dp/linlondp_kms.c").read_text()
-    atomic = function(kms, "linlondp_kms_atomic_commit_hw_done") + function(kms, "linlondp_kms_recover")
+    component = (root / "linlon-dp/hw/dp_component.c").read_text()
+    gop = function(component, "dp_wait_flip_done") + function(component, "dp_close_gop")
+    atomic = gop + function(kms, "linlondp_kms_atomic_commit_hw_done") + function(kms, "linlondp_kms_recover")
     for fixed in (0, 1):
         for name, code in (("sequencing", STUBS + functions + TESTS),
                            ("commit", ATOMIC_STUBS + atomic + ATOMIC_TESTS)):

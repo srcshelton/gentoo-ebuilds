@@ -1,0 +1,103 @@
+drm: cix: wait for GOP configuration updates before DPU reset
+
+A pending GCU_CONFIG_VALID0 update means the firmware scanout state has
+not finished latching. Wait before touching that state and after each
+of the two disable phases. On timeout keep the GOP ownership marker
+and pending fault, restore the IRQ, and skip the destructive reset.
+
+diff --git a/drivers/gpu/drm/cix/linlon-dp/hw/dp_component.c b/drivers/gpu/drm/cix/linlon-dp/hw/dp_component.c
+--- a/drivers/gpu/drm/cix/linlon-dp/hw/dp_component.c
++++ b/drivers/gpu/drm/cix/linlon-dp/hw/dp_component.c
+@@ -1651,7 +1651,7 @@ void dp_dump(struct linlondp_dev *mdev, struct seq_file *sf)
+ 	dp_gcu_dump(dp, sf);
+ }
+ 
+-static void dp_wait_flip_done(struct linlondp_dev *mdev)
++static int dp_wait_flip_done(struct linlondp_dev *mdev)
+ {
+ 	struct dp_dev *dp = mdev->chip_data;
+ 	int ret;
+@@ -1660,14 +1660,19 @@ static void dp_wait_flip_done(struct linlondp_dev *mdev)
+ 			     0x1) == 0x0),
+ 			   50, 1000, 10000);
+ 	if (ret)
+-		dev_err(mdev->dev, "%s timeout\n", __func__);
++		dev_err_ratelimited(mdev->dev, "%s timeout\n", __func__);
++	return ret;
+ }
+ 
+-void dp_close_gop(struct linlondp_dev *mdev)
++int dp_close_gop(struct linlondp_dev *mdev)
+ {
+ 	u32 __iomem *base = mdev->reg_base;
++	int ret;
+ 
+-	dev_info(mdev->dev, "%s enter\n", __func__);
++	/* Firmware or an earlier attempt may still have an update in flight. */
++	ret = dp_wait_flip_done(mdev);
++	if (ret)
++		return ret;
+ 
+ 	/* disable needs two phase, firstly do first phase */
+ 	linlondp_write32(base, LPU0_LAYER0 + BLK_CONTROL,
+@@ -1684,7 +1689,9 @@ void dp_close_gop(struct linlondp_dev *mdev)
+ 			 0); // disable cu0_merger
+ 	linlondp_write32(base, GCU_CONFIG_VALID0, 1); // config valid
+ 
+-	dp_wait_flip_done(mdev);
++	ret = dp_wait_flip_done(mdev);
++	if (ret)
++		return ret;
+ 
+ 	/* do second phase */
+ 	linlondp_write32(base, DOU0_IPS + IPS_INPUT_ID0,
+@@ -1693,7 +1700,7 @@ void dp_close_gop(struct linlondp_dev *mdev)
+ 	linlondp_write32(base, DOU0_BS + BLK_CONTROL, 0); // disable dou0_bs
+ 	linlondp_write32(base, GCU_CONFIG_VALID0, 1); //config valid
+ 
+-	dp_wait_flip_done(mdev);
++	return dp_wait_flip_done(mdev);
+ }
+ 
+ bool dp_gop_mode_changed(struct linlondp_dev *mdev, struct drm_display_mode *mode)
+diff --git a/drivers/gpu/drm/cix/linlon-dp/hw/dp_dev.h b/drivers/gpu/drm/cix/linlon-dp/hw/dp_dev.h
+--- a/drivers/gpu/drm/cix/linlon-dp/hw/dp_dev.h
++++ b/drivers/gpu/drm/cix/linlon-dp/hw/dp_dev.h
+@@ -55,7 +55,7 @@ void dp_read_block_header(u32 __iomem *reg, struct block_header *blk);
+ 
+ void dp_dump(struct linlondp_dev *mdev, struct seq_file *sf);
+ 
+-void dp_close_gop(struct linlondp_dev *mdev);
++int dp_close_gop(struct linlondp_dev *mdev);
+ 
+ bool dp_gop_mode_changed(struct linlondp_dev *mdev, struct drm_display_mode *mode);
+ 
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_dev.h b/drivers/gpu/drm/cix/linlon-dp/linlondp_dev.h
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_dev.h
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_dev.h
+@@ -155,7 +155,7 @@ struct linlondp_dev_funcs {
+ 		      u32 active_pipes);
+ 
+ 	/** @close_gop: close dpu if gop is enabled */
+-	void (*close_gop)(struct linlondp_dev *mdev);
++	int (*close_gop)(struct linlondp_dev *mdev);
+ 
+ 	/** @gop_mode_changed: test if gop mode changed */
+ 	bool (*gop_mode_changed)(struct linlondp_dev *mdev,
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c b/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c
+@@ -356,7 +356,12 @@ static unsigned long linlondp_kms_recover(struct drm_atomic_state *state)
+ 		refs |= BIT(i);
+ 		disable_irq(mdev->irq);
+ 		if (mdev->enabled_by_gop) {
+-			mdev->funcs->close_gop(mdev);
++			err = mdev->funcs->close_gop(mdev);
++			if (err) {
++				WRITE_ONCE(mdev->reset_pending, true);
++				enable_irq(mdev->irq);
++				continue;
++			}
+ 			WRITE_ONCE(mdev->enabled_by_gop, 0);
+ 		}
+ 		err = linlondp_dev_reset(mdev);
