@@ -261,7 +261,7 @@ class FreshnessTests(unittest.TestCase):
                 args = (*args[:-2], str(self.vendor), args[-1])
             return real_git(directory, *args, **kwargs)
 
-        with patch.object(freshness.time, "sleep") as sleep:
+        with patch.object(freshness, "sleep") as sleep:
             with patch.object(freshness, "git", side_effect=first_attempt_times_out):
                 result, output = self.run_check()
             self.assertEqual(result, 0)

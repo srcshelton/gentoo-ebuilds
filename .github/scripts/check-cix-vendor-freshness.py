@@ -7,10 +7,10 @@ import re
 import shutil
 import subprocess
 import tempfile
-import time
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
+from time import sleep
 
 from cix_repo import PACKAGE
 
@@ -152,7 +152,7 @@ def clone(repository, scratch):
             if attempt == 3:
                 raise GitError(f"live clone failed after {attempt} attempts: {error}") from error
             print(f"{repository}: live clone attempt {attempt} failed ({error}); retrying", flush=True)
-            time.sleep(attempt)
+            sleep(attempt)
 
 
 class Snapshot:
