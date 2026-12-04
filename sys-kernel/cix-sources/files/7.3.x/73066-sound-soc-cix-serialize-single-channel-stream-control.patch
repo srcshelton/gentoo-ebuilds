@@ -1,0 +1,144 @@
+ASoC: cix: serialize single-channel I2S stream control
+
+Playback and capture have separate PCM locks. One direction can start
+while the other is disabling their shared transceiver, leaving an
+active direction with its clock or common enable turned off.
+
+Serialize the shared register sequences and active flags. Hold the
+same lock through prepare so an opposite-direction STOP cannot gate
+the clock during FIFO reset. Keep TX active while its FIFO drains
+outside the shared lock.
+
+diff --git a/sound/soc/cix/cdns_i2s_sc.c b/sound/soc/cix/cdns_i2s_sc.c
+--- a/sound/soc/cix/cdns_i2s_sc.c
++++ b/sound/soc/cix/cdns_i2s_sc.c
+@@ -11,6 +11,7 @@
+ #include <linux/mfd/syscon.h>
+ #include <linux/regmap.h>
+ #include <linux/reset.h>
++#include <linux/spinlock.h>
+ #include <sound/dmaengine_pcm.h>
+ #include <sound/pcm_params.h>
+ #include <sound/soc.h>
+@@ -181,6 +182,9 @@ struct cdns_i2s_sc_priv {
+ 	bool is_master_mode;
+ 	bool is_tdm_mode;
+ 
++	/* Protects stream state and shared transceiver register sequences. */
++	spinlock_t stream_lock;
++
+ 	/*
+ 	 * NOTE:
+ 	 * I2S_CTRL_FDX[I2S_FTX_EN] = 1 && I2S_CTRL[I2S_EN] = 1 to enable transmitter
+@@ -337,6 +341,24 @@ static void cdns_i2s_sc_rxtx_common_config(struct cdns_i2s_sc_priv *i2s_sc_priv,
+ 	}
+ }
+ 
++static void cdns_i2s_sc_tx_drain(struct cdns_i2s_sc_priv *i2s_sc_priv)
++{
++	unsigned int attempt;
++	u32 fifo_level = 0;
++
++	/* Drain TX FIFO to avoid residue data in full-duplex mode */
++	for (attempt = 0; attempt < 16; attempt++) {
++		regmap_read(i2s_sc_priv->regmap, I2S_FIFO_LEVEL, &fifo_level);
++		if (!fifo_level)
++			break;
++		udelay(125);
++	}
++	if (fifo_level)
++		dev_warn(i2s_sc_priv->dev, "tx fifo drain timeout\n");
++	else
++		udelay(250); /* Generate underrun to clear internal state */
++}
++
+ static void cdns_i2s_sc_tx_config(struct cdns_i2s_sc_priv *i2s_sc_priv, bool on)
+ {
+ 	u32 irq_mask = I2S_CTRL_I2S_MASK;
+@@ -357,21 +379,6 @@ static void cdns_i2s_sc_tx_config(struct cdns_i2s_sc_priv *i2s_sc_priv, bool on)
+ 
+ 		i2s_sc_priv->tx_start = true;
+ 	} else {
+-		unsigned int attempt;
+-		u32 fifo_level = 0;
+-
+-		/* Drain TX FIFO to avoid residue data in full-duplex mode */
+-		for (attempt = 0; attempt < 16; attempt++) {
+-			regmap_read(i2s_sc_priv->regmap, I2S_FIFO_LEVEL, &fifo_level);
+-			if (!fifo_level)
+-				break;
+-			udelay(125);
+-		}
+-		if (fifo_level)
+-			dev_warn(i2s_sc_priv->dev, "tx fifo drain timeout\n");
+-		else
+-			udelay(250); /* Generate underrun to clear internal state */
+-
+ 		i2s_sc_priv->tx_start = false;
+ 
+ 		regmap_update_bits(i2s_sc_priv->regmap, I2S_CTRL_FDX,
+@@ -589,6 +596,9 @@ static int cdns_i2s_sc_prepare(struct snd_pcm_substream *substream,
+ {
+ 	struct cdns_i2s_sc_priv *i2s_sc_priv = snd_soc_dai_get_drvdata(cpu_dai);
+ 
++	/* Keep the peer's STOP from gating the clock during FIFO reset. */
++	guard(spinlock_irqsave)(&i2s_sc_priv->stream_lock);
++
+ 	/* Transceiver clock enable */
+ 	regmap_update_bits(i2s_sc_priv->regmap, I2S_CTRL, I2S_CTRL_I2S_STB, 0);
+ 
+@@ -761,28 +771,38 @@ static int cdns_i2s_sc_trigger(struct snd_pcm_substream *substream,
+ 			       int cmd, struct snd_soc_dai *cpu_dai)
+ {
+ 	struct cdns_i2s_sc_priv *i2s_sc_priv = snd_soc_dai_get_drvdata(cpu_dai);
++	bool playback = substream->stream == SNDRV_PCM_STREAM_PLAYBACK;
++	bool on;
+ 
+ 	switch (cmd) {
+ 	case SNDRV_PCM_TRIGGER_START:
+ 	case SNDRV_PCM_TRIGGER_RESUME:
+ 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+-		if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+-			cdns_i2s_sc_tx_config(i2s_sc_priv, true);
+-		else
+-			cdns_i2s_sc_rx_config(i2s_sc_priv, true);
++		on = true;
+ 		break;
+ 	case SNDRV_PCM_TRIGGER_STOP:
+ 	case SNDRV_PCM_TRIGGER_SUSPEND:
+ 	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
+-		if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+-			cdns_i2s_sc_tx_config(i2s_sc_priv, false);
+-		else
+-			cdns_i2s_sc_rx_config(i2s_sc_priv, false);
++		on = false;
+ 		break;
+ 	default:
+ 		return -EINVAL;
+ 	}
+ 
++	/*
++	 * The PCM stream lock serializes TX triggers. Leave TX marked active
++	 * during the drain so RX STOP keeps the shared transceiver running.
++	 */
++	if (playback && !on)
++		cdns_i2s_sc_tx_drain(i2s_sc_priv);
++
++	guard(spinlock_irqsave)(&i2s_sc_priv->stream_lock);
++
++	if (playback)
++		cdns_i2s_sc_tx_config(i2s_sc_priv, on);
++	else
++		cdns_i2s_sc_rx_config(i2s_sc_priv, on);
++
+ 	return 0;
+ }
+ 
+@@ -987,6 +1007,7 @@ static int cdns_i2s_sc_probe(struct platform_device *pdev)
+ 	if (!i2s_sc_priv)
+ 		return -ENOMEM;
+ 
++	spin_lock_init(&i2s_sc_priv->stream_lock);
+ 	platform_set_drvdata(pdev, i2s_sc_priv);
+ 
+ 	base = devm_platform_get_and_ioremap_resource(pdev, 0, &res);

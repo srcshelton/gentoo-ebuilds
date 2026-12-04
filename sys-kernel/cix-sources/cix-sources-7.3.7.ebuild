@@ -149,6 +149,7 @@ src_prepare() {
 				# Add audited ACPI clock and syscon support over upstream Sky1 DT.
 				eapply "${FILESDIR}"/7.3.x/0005-clk-cix-add-audited-acpi-clkt-consumer.patch || die
 				eapply "${FILESDIR}"/7.3.x/0005a-soc-cix-add-audited-acpi-syscon.patch || die
+				eapply "${FILESDIR}"/7.3.x/0005b-clk-cix-retain-audited-audss-acpi-support.patch || die
 				return
 				;;
 			00053-clk-cix-add-acpi-support-to-sky1-audss-clock-control.patch|\
@@ -159,6 +160,7 @@ src_prepare() {
 			00061-reset-sky1-add-acpi-support.patch)
 				# Add audited ACPI system/FCH reset support over the upstream provider.
 				eapply "${FILESDIR}"/7.3.x/0006-reset-cix-add-audited-acpi-system-support.patch || die
+				eapply "${FILESDIR}"/7.3.x/0006a-reset-cix-retain-audited-audss-acpi-support.patch || die
 				return
 				;;
 			00062-reset-cix-add-acpi-support-to-sky1-audss-reset-drive.patch)
@@ -438,9 +440,12 @@ src_prepare() {
 		"${FILESDIR}"/30128-acpi-thermal-retain-downstream-improvements.patch
 		"${FILESDIR}"/7.3.x/30129-thermal-cix-add-safe-ipa-support.patch
 		"${FILESDIR}"/30130-acpi-scope-cix-scmi-sta-quirk.patch
+		"${FILESDIR}"/7.3.x/30131-clk-scmi-protect-sky1-critical-roots.patch
 		"${FILESDIR}"/30195-firmware-arm-scmi-use-rational-perf-frequency-conversion.patch
 		"${FILESDIR}"/30196-power-opp-accept-acpi-only-configurations.patch
 		"${FILESDIR}"/30200-pmdomain-read-provider-performance-state.patch
+		"${FILESDIR}"/7.3.x/30210-clk-cix-restore-audss-cru-context.patch
+		"${FILESDIR}"/7.3.x/30215-dmaengine-arm-dma350-handle-reset-failure-on-suspend.patch
 		"${FILESDIR}"/40042-platform-acpi-resolve-named-irq-resources.patch
 		# CIX-QUESTIONED-PATCH: stock-firmware log demotion; upgraded DSDTs remove the duplicate.
 		"${FILESDIR}"/7.3.x/40046-acpi-demote-cix-sky1-ecam-duplicate-reservations.patch
@@ -449,6 +454,7 @@ src_prepare() {
 		"${FILESDIR}"/7.3.x/40056-soc-cix-add-safe-bus-performance-domain-driver.patch
 		"${FILESDIR}"/7.3.x/40070-soc-cix-arbitrate-acpi-pcie-models.patch
 		"${FILESDIR}"/40093-pci-cix-enable-root-port-io-window-assignment.patch
+		"${FILESDIR}"/7.3.x/40095-pci-sky1-teardown-root-bus-and-link.patch
 		"${FILESDIR}"/50030-net-bridge-warn-for-missing-netfilter-on-first-device.patch
 		"${FILESDIR}"/50060-watchdog-sbsa-gwdt-use-cix-sky1-refresh-value.patch
 		"${FILESDIR}"/7.3.x/50130-spi-cadence-add-audited-cix-acpi-support.patch
@@ -466,12 +472,16 @@ src_prepare() {
 		"${FILESDIR}"/7.3.x/70130-drm-cix-retain-safe-display-improvements.patch
 		"${FILESDIR}"/70135-drm-cix-remove-unsafe-engineering-interfaces.patch
 		"${FILESDIR}"/7.3.x/70140-drm-cix-fix-gcc15-clang21-w1-findings.patch
+		"${FILESDIR}"/7.3.x/70141-drm-cix-use-current-panel-orientation-helper.patch
 		"${FILESDIR}"/7.3.x/70150-drm-support-up-to-64-planes.patch
 		"${FILESDIR}"/70160-drm-cix-dptx-fix-audio-eld-and-shutdown.patch
 		"${FILESDIR}"/70170-drm-cix-linlon-propagate-aclk-errors.patch
 		"${FILESDIR}"/70180-drm-cix-dptx-propagate-reset-lookup-errors.patch
 		"${FILESDIR}"/70190-drm-cix-dptx-fix-aux-retry-accounting.patch
 		"${FILESDIR}"/70195-drm-cix-dptx-fix-mst-lock-leaks.patch
+		"${FILESDIR}"/7.3.x/70196-drm-cix-wait-for-acpi-dpu-components.patch
+		"${FILESDIR}"/7.3.x/70198-drm-cix-sequence-dpu-clocks-and-recovery.patch
+		"${FILESDIR}"/7.3.x/70199-drm-cix-enforce-trm-display-restrictions.patch
 		"${FILESDIR}"/7.3.x/70200-drm-panthor-declare-scmi-perf-softdep.patch
 		"${FILESDIR}"/7.3.x/70990-media-cix-import-and-integrate-mvx-vpu-driver.patch
 		"${FILESDIR}"/71050-cix-mvx-enable-jpeg-mjpeg-devices.patch
@@ -487,6 +497,7 @@ src_prepare() {
 		# "${FILESDIR}"/7.2.x/71140-cix-mvx-add-rrc-dqp-session-controls.patch
 		"${FILESDIR}"/71150-cix-mvx-fix-single-planar-dmabuf-capture.patch
 		"${FILESDIR}"/71160-cix-mvx-harden-fault-and-lifecycle-recovery.patch
+		"${FILESDIR}"/7.3.x/71170-cix-mvx-reject-unsafe-suspend-and-pm-faults.patch
 		"${FILESDIR}"/7.3.x/71500-misc-armchina-npu-import-sky1-driver.patch
 		"${FILESDIR}"/71510-misc-armchina-npu-harden-raw-register-io.patch
 		"${FILESDIR}"/71520-misc-armchina-npu-restrict-to-cix-sky1-v3.patch
@@ -517,8 +528,10 @@ src_prepare() {
 		"${FILESDIR}"/72022-media-cix-handle-subdevice-probe-deferral.patch
 		"${FILESDIR}"/7.3.x/72025-media-cix-coordinate-ddr-low-power-with-isp.patch
 		"${FILESDIR}"/72030-media-cix-port-isp-to-linux-7.2.patch
+		"${FILESDIR}"/7.3.x/72031-media-cix-use-current-rcu-free-head.patch
 		"${FILESDIR}"/73050-sound-soc-cix-harden-audio-paths.patch
 		"${FILESDIR}"/7.3.x/73060-sound-cix-declare-runtime-provider-dependencies.patch
+		"${FILESDIR}"/7.3.x/73066-sound-soc-cix-serialize-single-channel-stream-control.patch
 		"${FILESDIR}"/73070-alsa-hda-cix-configure-jack-polling.patch
 		"${FILESDIR}"/80000-pci-rtl8126-disable-unreadable-vpd-quietly.patch
 		"${FILESDIR}"/7.3.x/80010-rtw89-disable-hw-rfkill-polling-on-orion-o6.patch
