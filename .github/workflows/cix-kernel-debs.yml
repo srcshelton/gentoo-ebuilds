@@ -225,6 +225,7 @@ jobs:
               raise SystemExit("Manifest retains the removed Sky1 archive")
           PY
 
+          bash -n .github/scripts/cix-sources/qualify-usb-arm64.sh
           bash -n \
             .github/scripts/fetch-ubuntu-configs.sh \
             .github/scripts/restore-cix-external-inputs.sh \
@@ -240,6 +241,7 @@ jobs:
             .github/scripts/restore-cix-external-inputs.sh \
             .github/scripts/validate-cix-configs.sh \
             .github/scripts/cix-headers/validate-cix-headers.sh \
+            .github/scripts/cix-sources/qualify-usb-arm64.sh \
             .github/scripts/cix-sources/create-patched-kernel.sh \
             .github/scripts/cix-sources/validate-cix-uapi.sh
           python3 -m py_compile \
