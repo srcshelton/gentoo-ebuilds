@@ -443,6 +443,7 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/40056-soc-cix-add-safe-bus-performance-domain-driver.patch
 		"${FILESDIR}"/6.18.x/40070-soc-cix-arbitrate-acpi-pcie-models.patch
 		"${FILESDIR}"/6.18.x/40093-pci-cix-enable-root-port-io-window-assignment.patch
+		"${FILESDIR}"/6.18.x/40095-pci-sky1-teardown-root-bus-and-link.patch
 		"${FILESDIR}"/6.18.x/50030-net-bridge-warn-for-missing-netfilter-on-first-device.patch
 		"${FILESDIR}"/6.18.x/50060-watchdog-sbsa-gwdt-use-cix-sky1-refresh-value.patch
 		"${FILESDIR}"/6.18.x/50130-spi-cadence-add-audited-cix-acpi-support.patch
@@ -467,6 +468,8 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/70190-drm-cix-dptx-fix-aux-retry-accounting.patch
 		"${FILESDIR}"/6.18.x/70195-drm-cix-dptx-fix-mst-lock-leaks.patch
 		"${FILESDIR}"/6.18.x/70196-drm-cix-wait-for-acpi-dpu-components.patch
+		"${FILESDIR}"/6.18.x/70198-drm-cix-sequence-dpu-clocks-and-recovery.patch
+		"${FILESDIR}"/6.18.x/70199-drm-cix-enforce-trm-display-restrictions.patch
 		"${FILESDIR}"/6.18.x/70200-drm-panthor-declare-scmi-perf-softdep.patch
 		"${FILESDIR}"/6.18.x/70990-media-cix-import-and-integrate-mvx-vpu-driver.patch
 		"${FILESDIR}"/71050-cix-mvx-enable-jpeg-mjpeg-devices.patch
@@ -477,6 +480,7 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/71130-cix-mvx-remove-unsafe-kernel-buffer-dump.patch
 		"${FILESDIR}"/6.18.x/71150-cix-mvx-fix-single-planar-dmabuf-capture.patch
 		"${FILESDIR}"/6.18.x/71160-cix-mvx-harden-fault-and-lifecycle-recovery.patch
+		"${FILESDIR}"/6.18.x/71170-cix-mvx-reject-unsafe-suspend-and-pm-faults.patch
 		"${FILESDIR}"/6.18.x/71500-misc-armchina-npu-import-sky1-driver.patch
 		"${FILESDIR}"/71510-misc-armchina-npu-harden-raw-register-io.patch
 		"${FILESDIR}"/71520-misc-armchina-npu-restrict-to-cix-sky1-v3.patch
