@@ -38,6 +38,7 @@ typedef uint64_t u64;
 #define READ_ONCE(x) (x)
 #define WRITE_ONCE(x, v) ((x) = (v))
 #define WARN_ON(x) (x)
+#define WARN_ON_ONCE(x) (x)
 #define WARN(...) ((void)0)
 #define IS_ENABLED(x) (x)
 #define max(a, b) ((a) > (b) ? (a) : (b))
@@ -153,7 +154,7 @@ int main(void)
     struct dp_dev hw = { gcu, adu };
     struct funcs funcs = { dp_change_opmode, dp_wait_for_idle, hw_ok,
         dpu_sw_reset, hw_ok, hw_ok };
-    struct linlondp_dev dev = { .chip_data = &hw, .funcs = &funcs,
+    struct linlondp_dev dev = { .chip_data = &hw, .dev = &hw, .funcs = &funcs,
         .aclk = &clocks[0], .n_pipelines = 2 };
     struct linlondp_pipeline pipe[2] = {
         { &dev, &clocks[1], 0, false }, { &dev, &clocks[2], 1, false } };
