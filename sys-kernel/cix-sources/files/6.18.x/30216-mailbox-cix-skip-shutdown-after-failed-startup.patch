@@ -1,0 +1,38 @@
+mailbox: cix: release only successfully started channels
+
+On 6.18, __mbox_bind_client() invokes the provider shutdown callback on
+startup failure. Preserve the IRQ owner and mask state when request_irq()
+fails or startup has already freed the IRQ. Newer mailbox cores avoid
+calling shutdown on this path (upstream 4f176444dcc9).
+
+diff --git a/drivers/mailbox/cix-mailbox.c b/drivers/mailbox/cix-mailbox.c
+--- a/drivers/mailbox/cix-mailbox.c
++++ b/drivers/mailbox/cix-mailbox.c
+@@ -86,6 +86,7 @@ enum cix_mbox_chan_type {
+ };
+ 
+ struct cix_mbox_con_priv {
++	bool started;
+ 	enum cix_mbox_chan_type type;
+ 	struct mbox_chan	*chan;
+ 	int index;
+@@ -506,6 +507,7 @@ static int cix_mbox_startup(struct mbox_chan *chan)
+ 		ret = -EINVAL;
+ 		goto failed;
+ 	}
++	cp->started = true;
+ 	return 0;
+ 
+ failed:
+@@ -520,6 +522,11 @@ static void cix_mbox_shutdown(struct mbox_chan *chan)
+ 	int index = cp->index;
+ 	u32 val;
+ 
++	/* The 6.18 core also calls shutdown after a failed startup. */
++	if (!cp->started)
++		return;
++	cp->started = false;
++
+ 	switch (cp->type) {
+ 	case CIX_MBOX_TYPE_DB:
+ 	case CIX_MBOX_TYPE_REG:

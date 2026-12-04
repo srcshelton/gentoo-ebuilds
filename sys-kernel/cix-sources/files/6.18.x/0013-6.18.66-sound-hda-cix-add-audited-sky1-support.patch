@@ -1,7 +1,7 @@
-diff --git a/MAINTAINERS b/MAINTAINERS
---- a/MAINTAINERS
-+++ b/MAINTAINERS
-@@ -2596,6 +2596,7 @@ F:	drivers/mailbox/cix-mailbox.c
+diff -ruN a/MAINTAINERS b/MAINTAINERS
+--- a/MAINTAINERS	2000-01-01 00:00:00.000000000 +0000
++++ b/MAINTAINERS	2000-01-01 00:00:00.000000000 +0000
+@@ -2596,6 +2596,7 @@
  F:	drivers/remoteproc/cix_dsp_rproc.c
  F:	drivers/soc/cix/
  F:	include/linux/soc/cix/cix_hifi5.h
@@ -9,10 +9,10 @@ diff --git a/MAINTAINERS b/MAINTAINERS
  K:	\bcix\b
  
  ARM/CLKDEV SUPPORT
-diff --git a/include/sound/hdaudio.h b/include/sound/hdaudio.h
---- a/include/sound/hdaudio.h
-+++ b/include/sound/hdaudio.h
-@@ -382,6 +382,9 @@ struct hdac_bus {
+diff -ruN a/include/sound/hdaudio.h b/include/sound/hdaudio.h
+--- a/include/sound/hdaudio.h	2000-01-01 00:00:00.000000000 +0000
++++ b/include/sound/hdaudio.h	2000-01-01 00:00:00.000000000 +0000
+@@ -382,6 +382,9 @@
  
  	/* factor used to derive STRIPE control value */
  	unsigned int sdo_limit;
@@ -22,10 +22,10 @@ diff --git a/include/sound/hdaudio.h b/include/sound/hdaudio.h
  };
  
  int snd_hdac_bus_init(struct hdac_bus *bus, struct device *dev,
-diff --git a/sound/core/Kconfig b/sound/core/Kconfig
---- a/sound/core/Kconfig
-+++ b/sound/core/Kconfig
-@@ -260,7 +260,7 @@ config SND_VMASTER
+diff -ruN a/sound/core/Kconfig b/sound/core/Kconfig
+--- a/sound/core/Kconfig	2000-01-01 00:00:00.000000000 +0000
++++ b/sound/core/Kconfig	2000-01-01 00:00:00.000000000 +0000
+@@ -260,7 +260,7 @@
  
  config SND_DMA_SGBUF
  	def_bool y
@@ -34,10 +34,10 @@ diff --git a/sound/core/Kconfig b/sound/core/Kconfig
  
  config SND_CTL_LED
  	tristate
-diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269.c
---- a/sound/hda/codecs/realtek/alc269.c
-+++ b/sound/hda/codecs/realtek/alc269.c
-@@ -4054,6 +4054,12 @@ enum {
+diff -ruN a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269.c
+--- a/sound/hda/codecs/realtek/alc269.c	2000-01-01 00:00:00.000000000 +0000
++++ b/sound/hda/codecs/realtek/alc269.c	2000-01-01 00:00:00.000000000 +0000
+@@ -4054,6 +4054,12 @@
  	ALC256_FIXUP_VAIO_RPL_MIC_NO_PRESENCE,
  	ALC245_FIXUP_ACER_MICMUTE_LED,
  	ALC245_FIXUP_CS35L41_I2C_2_MUTE_MICMUTE_LED,
@@ -50,7 +50,7 @@ diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269
  };
  
  /* A special fixup for Lenovo C940 and Yoga Duet 7;
-@@ -6683,6 +6689,141 @@ static const struct hda_fixup alc269_fixups[] = {
+@@ -6683,6 +6689,141 @@
  		.v.func = alc245_fixup_cs35l41_mute_micmute,
  		.chained = true,
  		.chain_id = ALC287_FIXUP_CS35L41_I2C_2,
@@ -192,7 +192,7 @@ diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269
  	}
  };
  
-@@ -8032,6 +8173,9 @@ static const struct hda_model_fixup alc269_fixup_models[] = {
+@@ -8032,6 +8173,9 @@
  	{.id = ALC285_FIXUP_HP_GPIO_AMP_INIT, .name = "alc285-hp-amp-init"},
  	{.id = ALC236_FIXUP_LENOVO_INV_DMIC, .name = "alc236-fixup-lenovo-inv-mic"},
  	{.id = ALC2XX_FIXUP_HEADSET_MIC, .name = "alc2xx-fixup-headset-mic"},
@@ -202,10 +202,10 @@ diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269
  	{}
  };
  #define ALC225_STANDARD_PINS \
-diff --git a/sound/hda/controllers/Kconfig b/sound/hda/controllers/Kconfig
---- a/sound/hda/controllers/Kconfig
-+++ b/sound/hda/controllers/Kconfig
-@@ -30,6 +30,22 @@ config SND_HDA_TEGRA
+diff -ruN a/sound/hda/controllers/Kconfig b/sound/hda/controllers/Kconfig
+--- a/sound/hda/controllers/Kconfig	2000-01-01 00:00:00.000000000 +0000
++++ b/sound/hda/controllers/Kconfig	2000-01-01 00:00:00.000000000 +0000
+@@ -30,6 +30,22 @@
  	  To compile this driver as a module, choose M here: the module
  	  will be called snd-hda-tegra.
  
@@ -228,9 +228,9 @@ diff --git a/sound/hda/controllers/Kconfig b/sound/hda/controllers/Kconfig
  config SND_HDA_ACPI
  	tristate "HD Audio ACPI"
  	depends on ACPI
-diff --git a/sound/hda/controllers/Makefile b/sound/hda/controllers/Makefile
---- a/sound/hda/controllers/Makefile
-+++ b/sound/hda/controllers/Makefile
+diff -ruN a/sound/hda/controllers/Makefile b/sound/hda/controllers/Makefile
+--- a/sound/hda/controllers/Makefile	2000-01-01 00:00:00.000000000 +0000
++++ b/sound/hda/controllers/Makefile	2000-01-01 00:00:00.000000000 +0000
 @@ -1,6 +1,7 @@
  # SPDX-License-Identifier: GPL-2.0
  snd-hda-intel-y := intel.o
@@ -239,17 +239,15 @@ diff --git a/sound/hda/controllers/Makefile b/sound/hda/controllers/Makefile
  snd-hda-acpi-y := acpi.o
  
  subdir-ccflags-y += -I$(src)/../common
-@@ -10,4 +11,5 @@ CFLAGS_intel.o := -I$(src)
+@@ -10,4 +11,5 @@
  
  obj-$(CONFIG_SND_HDA_INTEL) += snd-hda-intel.o
  obj-$(CONFIG_SND_HDA_TEGRA) += snd-hda-tegra.o
 +obj-$(CONFIG_SND_HDA_CIX_IPBLOQ) += snd-hda-cix-ipbloq.o
  obj-$(CONFIG_SND_HDA_ACPI) += snd-hda-acpi.o
-diff --git a/sound/hda/controllers/cix-ipbloq.c b/sound/hda/controllers/cix-ipbloq.c
-new file mode 100644
-index 0000000..8a350e0
---- /dev/null
-+++ b/sound/hda/controllers/cix-ipbloq.c
+diff -ruN a/sound/hda/controllers/cix-ipbloq.c b/sound/hda/controllers/cix-ipbloq.c
+--- a/sound/hda/controllers/cix-ipbloq.c	1970-01-01 00:00:00.000000000 +0000
++++ b/sound/hda/controllers/cix-ipbloq.c	2000-01-01 00:00:00.000000000 +0000
 @@ -0,0 +1,716 @@
 +// SPDX-License-Identifier: GPL-2.0
 +// Copyright 2025 Cix Technology Group Co., Ltd.
@@ -967,10 +965,10 @@ index 0000000..8a350e0
 +MODULE_LICENSE("GPL");
 +MODULE_DESCRIPTION("CIX IPBLOQ HDA bus driver");
 +MODULE_AUTHOR("Joakim Zhang <joakim.zhang@cixtech.com>");
-diff --git a/sound/hda/core/bus.c b/sound/hda/core/bus.c
---- a/sound/hda/core/bus.c
-+++ b/sound/hda/core/bus.c
-@@ -47,6 +47,7 @@ int snd_hdac_bus_init(struct hdac_bus *bus, struct device *dev,
+diff -ruN a/sound/hda/core/bus.c b/sound/hda/core/bus.c
+--- a/sound/hda/core/bus.c	2000-01-01 00:00:00.000000000 +0000
++++ b/sound/hda/core/bus.c	2000-01-01 00:00:00.000000000 +0000
+@@ -47,6 +47,7 @@
  	INIT_LIST_HEAD(&bus->hlink_list);
  	init_waitqueue_head(&bus->rirb_wq);
  	bus->irq = -1;
@@ -978,10 +976,10 @@ diff --git a/sound/hda/core/bus.c b/sound/hda/core/bus.c
  
  	/*
  	 * Default value of '8' is as per the HD audio specification (Rev 1.0a).
-diff --git a/sound/hda/core/controller.c b/sound/hda/core/controller.c
---- a/sound/hda/core/controller.c
-+++ b/sound/hda/core/controller.c
-@@ -48,8 +48,8 @@ void snd_hdac_bus_init_cmd_io(struct hdac_bus *bus)
+diff -ruN a/sound/hda/core/controller.c b/sound/hda/core/controller.c
+--- a/sound/hda/core/controller.c	2000-01-01 00:00:00.000000000 +0000
++++ b/sound/hda/core/controller.c	2000-01-01 00:00:00.000000000 +0000
+@@ -48,8 +48,8 @@
  	/* CORB set up */
  	bus->corb.addr = bus->rb.addr;
  	bus->corb.buf = (__le32 *)bus->rb.area;
@@ -992,7 +990,7 @@ diff --git a/sound/hda/core/controller.c b/sound/hda/core/controller.c
  
  	/* set the corb size to 256 entries (ULI requires explicitly) */
  	snd_hdac_chip_writeb(bus, CORBSIZE, 0x02);
-@@ -70,8 +70,8 @@ void snd_hdac_bus_init_cmd_io(struct hdac_bus *bus)
+@@ -70,8 +70,8 @@
  	bus->rirb.buf = (__le32 *)(bus->rb.area + 2048);
  	bus->rirb.wp = bus->rirb.rp = 0;
  	memset(bus->rirb.cmds, 0, sizeof(bus->rirb.cmds));
@@ -1003,7 +1001,7 @@ diff --git a/sound/hda/core/controller.c b/sound/hda/core/controller.c
  
  	/* set the rirb size to 256 entries (ULI requires explicitly) */
  	snd_hdac_chip_writeb(bus, RIRBSIZE, 0x02);
-@@ -633,8 +633,10 @@ bool snd_hdac_bus_init_chip(struct hdac_bus *bus, bool full_reset)
+@@ -633,8 +633,10 @@
  
  	/* program the position buffer */
  	if (bus->use_posbuf && bus->posbuf.addr) {
@@ -1016,10 +1014,10 @@ diff --git a/sound/hda/core/controller.c b/sound/hda/core/controller.c
  	}
  
  	bus->chip_init = true;
-diff --git a/sound/hda/core/stream.c b/sound/hda/core/stream.c
---- a/sound/hda/core/stream.c
-+++ b/sound/hda/core/stream.c
-@@ -288,16 +288,16 @@ int snd_hdac_stream_setup(struct hdac_stream *azx_dev, bool code_loading)
+diff -ruN a/sound/hda/core/stream.c b/sound/hda/core/stream.c
+--- a/sound/hda/core/stream.c	2000-01-01 00:00:00.000000000 +0000
++++ b/sound/hda/core/stream.c	2000-01-01 00:00:00.000000000 +0000
+@@ -288,16 +288,16 @@
  
  	/* program the BDL address */
  	/* lower BDL address */
@@ -1039,7 +1037,7 @@ diff --git a/sound/hda/core/stream.c b/sound/hda/core/stream.c
  	}
  
  	/* set the interrupt enable bits in the descriptor control register */
-@@ -464,8 +464,8 @@ static int setup_bdle(struct hdac_bus *bus,
+@@ -464,8 +464,8 @@
  
  		addr = snd_sgbuf_get_addr(dmab, ofs);
  		/* program the address field of the BDL entry */

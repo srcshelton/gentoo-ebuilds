@@ -18,7 +18,7 @@ Debian, Ubuntu, Radxa, or CIX kernel.
 
 | Kernel | Gentoo package | Gentoo patch set | CIX source |
 | --- | --- | --- | --- |
-| [Linux 6.18.65](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v6.18.65) | `cix-sources-6.18.65` | `6.18-74` base and extras | [`cix-linux-main` at `3d5f823`](https://github.com/cixtech/cix-linux-main/commit/3d5f8237c5a84629efb55c2c103806c00f94f161) |
+| [Linux 6.18.66](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v6.18.66) | `cix-sources-6.18.66` | `6.18-75` base and extras | [`cix-linux-main` at `3d5f823`](https://github.com/cixtech/cix-linux-main/commit/3d5f8237c5a84629efb55c2c103806c00f94f161) |
 | [Linux 7.2.15](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v7.2.15) | `cix-sources-7.2.15` | `7.2-16` base, extras, and experimental | [`cix-linux-main` at `bc078a3`](https://github.com/cixtech/cix-linux-main/commit/bc078a383042a6c14b05c56e12390e422f893088) |
 
 Each ebuild is the authority for its exact patch order. The Linux 6.18-only
@@ -41,10 +41,10 @@ Package filenames follow Debian's `<package>_<version>_<architecture>.deb`
 convention, for example:
 
 ```text
-linux-image-6.18.65-cix-o6-acpi-fw1.2-arm64_6.18.65-1_arm64.deb
-linux-headers-6.18.65-cix-o6-acpi-fw1.2-arm64_6.18.65-1_arm64.deb
-linux-headers-6.18.65-cix-common_6.18.65-1_arm64.deb
-linux-libc-dev_6.18.65-1_arm64.deb
+linux-image-6.18.66-cix-o6-acpi-fw1.2-arm64_6.18.66-1_arm64.deb
+linux-headers-6.18.66-cix-o6-acpi-fw1.2-arm64_6.18.66-1_arm64.deb
+linux-headers-6.18.66-cix-common_6.18.66-1_arm64.deb
+linux-libc-dev_6.18.66-1_arm64.deb
 ```
 
 The 64 KiB flavour ends in `arm64-64k`. Gentoo's absent revision or `-r0`
@@ -62,7 +62,7 @@ Choose every component deliberately:
 | Board | `o6`, `o6n` | Must match the physical board. |
 | Firmware | `fw1.2`, `fw1.3` | `fw1.2` targets stock Radxa 1.2.4. `fw1.3` targets stock Radxa 1.3.2. See the ACPI guide for the firmware settings required by full profiles and custom firmware considerations. |
 | Configuration | `arm64`, `arm64-64k` | Ubuntu-derived arm64 configuration with 4 KiB or 64 KiB pages, seeded from `generic` and `generic-64k` respectively. Use `arm64` unless a 64 KiB kernel is specifically required. |
-| Kernel | `6.18.65`, `7.2.15` | The maintained Linux version. |
+| Kernel | `6.18.66`, `7.2.15` | The maintained Linux version. |
 
 GitHub-built images embed the full ACPI upgrade for O6 and O6N firmware
 1.2 and O6 firmware 1.3. O6N firmware 1.3 uses SSDT-only. Local builds can
@@ -82,15 +82,15 @@ firmware family, page-size configuration, and kernel version. For example,
 install an O6 firmware-1.2 kernel with 4 KiB pages:
 
 ```sh
-sudo apt install ./linux-image-6.18.65-cix-o6-acpi-fw1.2-arm64_6.18.65-1_arm64.deb
+sudo apt install ./linux-image-6.18.66-cix-o6-acpi-fw1.2-arm64_6.18.66-1_arm64.deb
 ```
 
 For external modules, also install the matching flavour headers and their
 common package, whose dependency is pinned to the exact package version:
 
 ```sh
-sudo apt install ./linux-headers-6.18.65-cix-common_6.18.65-1_arm64.deb \
-  ./linux-headers-6.18.65-cix-o6-acpi-fw1.2-arm64_6.18.65-1_arm64.deb
+sudo apt install ./linux-headers-6.18.66-cix-common_6.18.66-1_arm64.deb \
+  ./linux-headers-6.18.66-cix-o6-acpi-fw1.2-arm64_6.18.66-1_arm64.deb
 ```
 
 Do not use a wildcard that installs every board and firmware variant. The
@@ -228,7 +228,7 @@ controls are already enabled.
 ## Included changes
 
 The table below names every non-Gentoo patch identity included by the default
-maintained configurations. “All” means Linux 6.18.65 and 7.2.15.
+maintained configurations. “All” means Linux 6.18.66 and 7.2.15.
 Some CIX queue files are taken directly from the pinned CIX archive and
 therefore do not also exist as standalone files in this directory. The
 `vendor:` prefix identifies these archive inputs, rather than local files.
@@ -240,14 +240,15 @@ CIX-specific:
 
 | Line | Stable point-update files | Other Gentoo patch files | Effect |
 | --- | --- | --- | --- |
-| 6.18.65 | `1000_linux-6.18.1.patch` through `1064_linux-6.18.65.patch` | `1510_fs-enable-link-security-restrictions-by-default.patch`<br>`1700_sparc-address-warray-bound-warnings.patch`<br>`1710_x86-cpu-amd-avoid-printing-reset-reasons-on-Xen-domU.patch`<br>`1730_parisc-Disable-prctl.patch`<br>`2000_BT-Check-key-sizes-only-if-Secure-Simple-Pairing-enabled.patch`<br>`2050_sctp-sendmsg-slept-free-fix.patch`<br>`2901_permit-menuconfig-sorting.patch`<br>`2920_sign-file-patch-for-libressl.patch`<br>`2990_libbpf-v2-workaround-Wmaybe-uninitialized-false-pos.patch`<br>`2991_libbpf_add_WERROR_option.patch`<br>`3000_Support-printing-firmware-info.patch`<br>`4567_distro-Gentoo-Kconfig.patch` | Updates Linux 6.18.0 to 6.18.65 and applies the pinned Gentoo defaults and compatibility fixes. The updated Gentoo Kconfig patch makes the former local ARM64 dependency workaround unnecessary. |
+| 6.18.66 | `1000_linux-6.18.1.patch` through `1065_linux-6.18.66.patch` | `1510_fs-enable-link-security-restrictions-by-default.patch`<br>`1700_sparc-address-warray-bound-warnings.patch`<br>`1710_x86-cpu-amd-avoid-printing-reset-reasons-on-Xen-domU.patch`<br>`1730_parisc-Disable-prctl.patch`<br>`2000_BT-Check-key-sizes-only-if-Secure-Simple-Pairing-enabled.patch`<br>`2050_sctp-sendmsg-slept-free-fix.patch`<br>`2901_permit-menuconfig-sorting.patch`<br>`2920_sign-file-patch-for-libressl.patch`<br>`2990_libbpf-v2-workaround-Wmaybe-uninitialized-false-pos.patch`<br>`2991_libbpf_add_WERROR_option.patch`<br>`3000_Support-printing-firmware-info.patch`<br>`4567_distro-Gentoo-Kconfig.patch` | Updates Linux 6.18.0 to 6.18.66 and applies the pinned Gentoo defaults and compatibility fixes. The updated Gentoo Kconfig patch makes the former local ARM64 dependency workaround unnecessary. |
 | 7.2.15 | `1000_linux-7.2.1.patch` through `1006_linux-7.2.15.patch` | `1510_fs-enable-link-security-restrictions-by-default.patch`<br>`1700_sparc-address-warray-bound-warnings.patch`<br>`1710_x86-tools-vdso2c.patch`<br>`1730_parisc-Disable-prctl.patch`<br>`2000_BT-Check-key-sizes-only-if-Secure-Simple-Pairing-enabled.patch`<br>`2400_mt7921_fix-arr-indx-oob-in-mt7921-load-clc.patch`<br>`2901_permit-menuconfig-sorting.patch`<br>`2902_Replace-CONST-CAST-with-const-cast.patch`<br>`2990_libbpf-v2-workaround-Wmaybe-uninitialized-false-pos.patch`<br>`2991_libbpf_add_WERROR_option.patch`<br>`3000_Support-printing-firmware-info.patch`<br>`4567_distro-Gentoo-Kconfig.patch` | Updates Linux 7.2.0 to 7.2.15 and applies the pinned Gentoo security, build, and configuration fixes. |
 
 | Subsystem | Patch files | Lines | What this provides |
 | --- | --- | --- | --- |
 | ACPI mailbox and SCMI | `0001-mailbox-cix-add-audited-acpi-support.patch`<br>`0002-acpi-cix-resolve-legacy-graph-references.patch`<br>`0003-firmware-arm-scmi-add-audited-acpi-support.patch`<br>`vendor:0058-firmware-arm_scmi-mailbox-set-max_rx_timeout_ms-to-3.patch`<br>`vendor:2003-firmware-arm_scmi-add-backward-complibility-to-old-f.patch`<br>`vendor:2004-acpi-add-backward-complibility-to-old-firmware-with-.patch`<br>`30030-scmi-demote-unsupported-fastchannel-fallback.patch`<br>`30130-acpi-scope-cix-scmi-sta-quirk.patch`<br>`30195-firmware-arm-scmi-use-rational-perf-frequency-conversion.patch` | All | Makes firmware-managed clocks, sensors, performance domains, and media graph links work through ACPI; confines compatibility for released CIX graph tuples to the ACPI graph path; fixes ownership and errors; retains narrow old-firmware compatibility; and preserves accurate performance/frequency conversion. |
 | Clocks and resets | `0004-clk-scmi-add-audited-acpi-publication.patch`<br>`0005-clk-cix-add-audited-sky1-support.patch`<br>`0006-reset-cix-add-audited-sky1-support.patch`<br>`0018-clk-clkdev-increase-clkdev-MAX_CON_ID-from-16-to-32.patch`<br>`0018-clk-clkdev-accept-long-identifiers.patch`<br>`linux-clk-composite-export-devm-pdata-helper.patch` | Core files and composite-helper backport: all; the two `0018` forms apply to 6.18/7.2 respectively | Publishes SCMI clocks to ACPI consumers and supplies the Sky1 clock and reset controllers, including longer firmware clock names. The accepted upstream composite-clock export lets the audio clock controller remain modular. Retryable clock-provider deferral is handled without a false invalid-CLKT error, overlapping reset/syscon resources are matched by exact CIX provider identity rather than address alone, and intentionally overlapping child register windows are mapped without claiming exclusive ownership. |
-| Critical Sky1 ACPI clocks | `30131-clk-scmi-protect-sky1-critical-roots.patch` | 6.18.65 and 7.2.15 | Takes a provider-owned CCF reference for the matching CPU and PCIe fabric clocks when CCF has no parent to unwind. Firmware ancestry remains unverified. The unused-clock policy covers the full Sky1 ACPI provider and remains the fallback when firmware owns gate control and denies the state query or lacks support for it. |
+| CIX mailbox startup | `30216-mailbox-cix-skip-shutdown-after-failed-startup.patch` | On 6.18.66, only a successfully started channel can mask or release its IRQ. |
+| Critical Sky1 ACPI clocks | `30131-clk-scmi-protect-sky1-critical-roots.patch` | 6.18.66 and 7.2.15 | Takes a provider-owned CCF reference for the matching CPU and PCIe fabric clocks when CCF has no parent to unwind. Firmware ancestry remains unverified. The unused-clock policy covers the full Sky1 ACPI provider and remains the fallback when firmware owns gate control and denies the state query or lacks support for it. |
 | ACPI resources and power domains | `0007-soc-cix-harden-acpi-resource-lookup-driver.patch`<br>`0008-pmdomain-add-audited-acpi-scmi-support.patch`<br>`30196-power-opp-accept-acpi-only-configurations.patch`<br>`30200-pmdomain-read-provider-performance-state.patch`<br>`40042-platform-acpi-resolve-named-irq-resources.patch` | All | Lets ACPI devices resolve clock/reset dependencies, named interrupts, and SCMI power/performance domains safely. An attached consumer now holds the modular SCMI performance provider until it detaches, so unloading the provider cannot invalidate live NPU, GPU, VPU, or bus-domain callbacks. ACPI-only OPP consumers no longer report the expected absence of Device Tree interconnect paths as an error; DT-enabled kernels still report real lookup failures. The GPU's current frequency is derived from the performance level actually reported by SCMI firmware and its advertised OPP table, rather than a clock cache which is not updated by performance-domain requests. |
 | Bus performance domains | `30200-pmdomain-read-provider-performance-state.patch`<br>`40056-soc-cix-add-safe-bus-performance-domain-driver.patch` | All | Exposes the CI-700 and multimedia-fabric SCMI performance domains supplied by the matching ACPI table-upgrade profile. The driver validates every advertised frequency/SCMI-level pair and provides a standard devfreq interface. Its default userspace governor preserves the firmware-selected state until a frequency is requested; configured performance or powersave governors can select the validated maximum or minimum. The first policy request captures the actual provider state, each asynchronous firmware transition is read back with a bounded wait, and module removal restores the captured state. Automatic load scaling is unavailable because these domains do not expose a utilization counter. |
 | ACPI table-upgrade controls | `30125-acpi-table-upgrade-add-disable-and-exclude-options.patch` | All | Adds recovery and diagnostic options to disable all table upgrades or skip individual AML files, and logs ACPI header identities without cosmetic left-padding. |
@@ -285,9 +286,10 @@ separate copies exist.
 | Area | Additional patch files | Scope and purpose |
 | --- | --- | --- |
 | 6.18.65 patch contexts | `0003-6.18.65-firmware-arm-scmi-add-audited-acpi-support.patch`<br>`0011-6.18.65-drm-panthor-add-sky1-acpi-support.patch`<br>`0013-6.18.65-sound-hda-cix-add-audited-sky1-support.patch`<br>`10000-6.18.65-arm64-stub-fdt.patch`<br>`10010-6.18.65-arm64-stub-fdt-enable-kexec-file.patch`<br>`30030-6.18.65-scmi-demote-unsupported-fastchannel-fallback.patch`<br>`30125-6.18.65-acpi-table-upgrade-add-disable-and-exclude-options.patch`<br>`30129-6.18.65-thermal-cix-add-safe-ipa-support.patch`<br>`80070-6.18.65-pci-disable-aspm-for-sky1-smmu-faulting-endpoints.patch`<br>`80080-6.18.65-iommu-arm-smmu-v3-fix-duplicate-stream-cleanup.patch`<br>`90098-6.18.65-pstore-ramoops-parse-firmware-node-properties.patch` | Context refresh for the stable uplift. The Panthor reset locking and SMMUv3 table-publication ordering come from stable. |
-| Cadence HPA | `00304-pci-cadence-add-hpa-host-support.patch` | 6.18.65: retains the vendor HPA backport and stable Cadence probe error handling. |
+| 6.18.66 patch contexts | `0011-6.18.66-drm-panthor-add-sky1-acpi-support.patch`<br>`0013-6.18.66-sound-hda-cix-add-audited-sky1-support.patch`<br>`0071-6.18.66-alsa-hda-realtek-fix-cix-board-verb-order.patch`<br>`10000-6.18.66-arm64-stub-fdt.patch`<br>`10010-6.18.66-arm64-stub-fdt-enable-kexec-file.patch`<br>`80025-6.18.66-cadence-macb-add-sky1-firmware-matches.patch`<br>`linux-6.18.66-cifs-fix-softdep-declarations.patch` | Adapted to the 6.18.66 stable source. The SMMUv3 duplicate-stream cleanup is included upstream. |
+| Cadence HPA | `00304-pci-cadence-add-hpa-host-support.patch` | 6.18.66: retains the vendor HPA backport and stable Cadence probe error handling. |
 | SCMI lifetime | `0003-6.18.57-firmware-arm-scmi-add-audited-acpi-support.patch` | 6.18: preserves firmware-node ownership and mailbox transport lifetime fixes introduced with 6.18.57. |
-| 6.18.65 audio | `0022-sound-soc-cix-retain-platform-base.patch`<br>`0071-alsa-hda-realtek-fix-cix-board-verb-order.patch` | Retains the audited ASoC base and scopes the Realtek verb ordering change to the ORAPI 6P codec. |
+| 6.18.66 audio | `0022-sound-soc-cix-retain-platform-base.patch`<br>`0071-alsa-hda-realtek-fix-cix-board-verb-order.patch` | Retains the audited ASoC base and scopes the Realtek verb ordering change to the ORAPI 6P codec. |
 | HDA uplift | `0013-6.18.61-sound-hda-cix-add-audited-sky1-support.patch` | 6.18.61 onward: updated Sky1 HDA integration context; the unqualified `0013` filename is retained for 6.18.60. |
 | ACPI thermal | `30128-6.18.58-acpi-thermal-retain-downstream-improvements.patch` | 6.18: preserves ACPI thermal sensor labels and safe shared hwmon teardown introduced with 6.18.58. |
 | CIFS module dependencies | `linux-cifs-fix-softdep-declarations.patch`<br>`linux-6.18.61-cifs-fix-softdep-declarations.patch` | Separate 6.18 and 7.2 line-specific patches use valid `pre:` soft dependency syntax. The 6.18.61 variant supersedes the 6.18.60 context. |
@@ -295,8 +297,8 @@ separate copies exist.
 | xHCI stream context | `60050-usb-xhci-plat-add-acpi-cadence-stream-context-opt-in.patch` | Both lines: allows an explicit ACPI controller opt-in to an existing Cadence workaround; full ACPI profiles opt in through the supplemental SSDT. |
 | Display error handling | `70170-drm-cix-linlon-propagate-aclk-errors.patch`<br>`70180-drm-cix-dptx-propagate-reset-lookup-errors.patch`<br>`70190-drm-cix-dptx-fix-aux-retry-accounting.patch` | Both lines: fail safely on display-clock and reset-provider errors, and count/retry DisplayPort AUX failures correctly. |
 | NPU command memory | `71700-misc-armchina-npu-keep-v3-tcbs-in-asid0.patch`<br>`71710-misc-armchina-npu-recover-closing-command-pools.patch` | Both lines: keep V3 task-control blocks in ASID 0 and recover abandoned shared command pools when all competing clients are closing. |
-| AUDSS and DMA350 power management | `30210-clk-cix-restore-audss-cru-context.patch`<br>`30215-dmaengine-arm-dma350-handle-reset-failure-on-suspend.patch` | Linux 6.18.65 restores the saved AUDSS software reset and AP interrupt gates after the clocks. DMA350 propagates reset failure during runtime suspend and balances its clock at final teardown. |
-| Single-channel I2S duplex control | `73066-sound-soc-cix-serialize-single-channel-stream-control.patch` | Linux 6.18.65 serializes capture and playback changes to the shared transceiver and keeps it enabled during the playback FIFO drain. |
+| AUDSS and DMA350 power management | `30210-clk-cix-restore-audss-cru-context.patch`<br>`30215-dmaengine-arm-dma350-handle-reset-failure-on-suspend.patch` | Linux 6.18.66 restores the saved AUDSS software reset and AP interrupt gates after the clocks. DMA350 propagates reset failure during runtime suspend and balances its clock at final teardown. |
+| Single-channel I2S duplex control | `73066-sound-soc-cix-serialize-single-channel-stream-control.patch` | Linux 6.18.66 serializes capture and playback changes to the shared transceiver and keeps it enabled during the playback FIFO drain. |
 | Audio power management | `73070-alsa-hda-cix-configure-jack-polling.patch` | Both lines: makes CIX HDA jack polling configurable, retaining the 1000 ms default; disabling it can prevent jack-change detection. |
 | SMMUv3 ownership | `80080-iommu-arm-smmu-v3-fix-duplicate-stream-cleanup.patch` | Both lines: upstream-derived cleanup avoids erasing never-inserted duplicate Stream ID nodes. It does **not** establish safe PCIe-switch SMMU operation. |
 | Platform dependencies | `90045-cix-close-platform-driver-dependencies.patch`<br>`90060-arm64-cix-model-orion-acpi-infrastructure.patch` | Both lines: closes mandatory provider and module dependencies and configures early ACPI mailbox, SCMI, pinctrl and wake infrastructure. |

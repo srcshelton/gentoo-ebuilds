@@ -62,15 +62,15 @@ BDEPEND="
 
 PATCHES=(
 	"${FILESDIR}"/6.18.x/linux-clk-composite-export-devm-pdata-helper.patch
-	"${FILESDIR}"/6.18.x/linux-6.18.61-cifs-fix-softdep-declarations.patch
+	"${FILESDIR}"/6.18.x/linux-6.18.66-cifs-fix-softdep-declarations.patch
 	"${FILESDIR}"/linux-rtc-efi-restore-verified-wakeup-alarm.patch
 )
 
 # Applied explicitly between vendor replacements and the post-vendor series.
 # Do not use kernel-2's PATCHES variable, which would apply them a second time.
 CIX_CORE_PATCHES=(
-	"${FILESDIR}"/6.18.x/10000-6.18.65-arm64-stub-fdt.patch
-	"${FILESDIR}"/6.18.x/10010-6.18.65-arm64-stub-fdt-enable-kexec-file.patch
+	"${FILESDIR}"/6.18.x/10000-6.18.66-arm64-stub-fdt.patch
+	"${FILESDIR}"/6.18.x/10010-6.18.66-arm64-stub-fdt-enable-kexec-file.patch
 	"${FILESDIR}"/10020-lld-timer-of-table-end-warning.patch
 	"${FILESDIR}"/6.18.x/10050-bpf-gate-struct-ops-on-kallsyms.patch
 	"${FILESDIR}"/6.18.x/10070-kconfig-separate-expert-and-debug-policy.patch
@@ -250,7 +250,7 @@ src_prepare() {
 			0071-DPTSW-26459-ALSA-hda-realtek-suppress-auto-mic-on-CI.patch)
 				# Keep the no-auto-mic topology and adapt the ORAPI 6P
 				# codec verb ordering fix to the audited HDA source.
-				eapply "${FILESDIR}"/6.18.x/0071-alsa-hda-realtek-fix-cix-board-verb-order.patch || die
+				eapply "${FILESDIR}"/6.18.x/0071-6.18.66-alsa-hda-realtek-fix-cix-board-verb-order.patch || die
 				return
 				;;
 			0009-remoteproc-add-cix-dsp-remoteproc-driver.patch)
@@ -432,6 +432,9 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/30195-firmware-arm-scmi-use-rational-perf-frequency-conversion.patch
 		"${FILESDIR}"/6.18.x/30196-power-opp-accept-acpi-only-configurations.patch
 		"${FILESDIR}"/6.18.x/30200-pmdomain-read-provider-performance-state.patch
+		"${FILESDIR}"/6.18.x/30210-clk-cix-restore-audss-cru-context.patch
+		"${FILESDIR}"/6.18.x/30215-dmaengine-arm-dma350-handle-reset-failure-on-suspend.patch
+		"${FILESDIR}"/6.18.x/30216-mailbox-cix-skip-shutdown-after-failed-startup.patch
 		"${FILESDIR}"/6.18.x/40042-platform-acpi-resolve-named-irq-resources.patch
 		# CIX-QUESTIONED-PATCH: stock-firmware log demotion; upgraded DSDTs remove the duplicate.
 		"${FILESDIR}"/6.18.x/40046-acpi-demote-cix-sky1-ecam-duplicate-reservations.patch
@@ -503,12 +506,13 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/72025-media-cix-coordinate-ddr-low-power-with-isp.patch
 		"${FILESDIR}"/6.18.x/73050-sound-soc-cix-harden-audio-paths.patch
 		"${FILESDIR}"/6.18.x/73060-sound-cix-declare-runtime-provider-dependencies.patch
+		"${FILESDIR}"/6.18.x/73066-sound-soc-cix-serialize-single-channel-stream-control.patch
 		"${FILESDIR}"/6.18.x/73070-alsa-hda-cix-configure-jack-polling.patch
 		"${FILESDIR}"/80000-pci-rtl8126-disable-unreadable-vpd-quietly.patch
 		"${FILESDIR}"/6.18.x/80010-rtw89-disable-hw-rfkill-polling-on-orion-o6.patch
 		"${FILESDIR}"/80015-bluetooth-btrtl-return-register-read-error.patch
 		"${FILESDIR}"/6.18.x/80020-rtw89-check-acpi-dsm-before-evaluating.patch
-		"${FILESDIR}"/6.18.x/80025-cadence-macb-add-sky1-firmware-matches.patch
+		"${FILESDIR}"/6.18.x/80025-6.18.66-cadence-macb-add-sky1-firmware-matches.patch
 		"${FILESDIR}"/6.18.x/80030-net-realtek-import-r8126-driver.patch
 		# CIX-QUESTIONED-PATCH: comment this entry to omit the CPU-affinity policy.
 		"${FILESDIR}"/80031-net-realtek-r8126-prefer-performance-core-irqs.patch
@@ -516,7 +520,6 @@ src_prepare() {
 		"${FILESDIR}"/80033-net-realtek-r8126-remove-unused-tail-pointer-reader.patch
 		"${FILESDIR}"/80035-net-realtek-r8126-demote-routine-reset-message.patch
 		"${FILESDIR}"/6.18.x/80070-6.18.65-pci-disable-aspm-for-sky1-smmu-faulting-endpoints.patch
-		"${FILESDIR}"/6.18.x/80080-6.18.65-iommu-arm-smmu-v3-fix-duplicate-stream-cleanup.patch
 		"${FILESDIR}"/6.18.x/90040-hwmon-cix-add-safe-acpi-fan-control.patch
 		"${FILESDIR}"/6.18.x/90045-cix-close-platform-driver-dependencies.patch
 	)
