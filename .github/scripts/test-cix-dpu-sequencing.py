@@ -276,6 +276,123 @@ int main(void)
 }
 """
 
+ATOMIC_STUBS = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdio.h>
+#define drm_atomic_state drm_atomic_commit
+#define BIT(i) (1UL << (i))
+#define READ_ONCE(x) (x)
+#define WRITE_ONCE(x, v) ((x) = (v))
+#define IS_ENABLED(x) (x)
+#define dev_err_ratelimited(...) ((void)0)
+struct completion { bool done; };
+struct drm_crtc_commit { struct completion flip_done; };
+struct drm_crtc_state { bool active, self_refresh_active, modeset; };
+/* No live state or event in these stubs: only the transaction owns snapshots. */
+struct drm_crtc { int index; };
+struct linlondp_dev;
+struct funcs { void (*close_gop)(struct linlondp_dev *); };
+struct linlondp_dev { int irq, *dev; bool reset_pending, enabled_by_gop; struct funcs *funcs; };
+struct pipe { struct linlondp_dev *mdev; int *pxlclk; };
+struct linlondp_crtc { struct drm_crtc base; struct pipe *master; bool prepared, pm_ref; };
+struct linlondp_kms_dev {
+    struct linlondp_crtc crtcs[2]; struct linlondp_dev *hw_mdevs[2];
+    int n_crtcs, n_hw_mdevs, reset_seq; bool recovery_failed;
+};
+struct drm_atomic_commit {
+    struct linlondp_kms_dev *dev;
+    struct entry {
+        struct drm_crtc *crtc; struct drm_crtc_state *old, *new;
+        struct drm_crtc_commit *commit;
+    } crtcs[2];
+};
+#define to_kdev(dev) (dev)
+#define to_kcrtc(crtc) ((struct linlondp_crtc *)(crtc))
+#define drm_atomic_get_old_crtc_state(s,c) ((s)->crtcs[(c)->index].old)
+#define drm_atomic_get_new_crtc_state(s,c) ((s)->crtcs[(c)->index].new)
+#define drm_atomic_crtc_needs_modeset(s) ((s)->modeset)
+#define for_each_new_crtc_in_state(s,c,n,i) \
+    for ((i) = 0; (i) < 2; (i)++) \
+        if (((c) = (s)->crtcs[i].crtc) && ((n) = (s)->crtcs[i].new))
+
+static int wait_mask, reset_count, hw_done;
+static struct drm_crtc_commit commits[2];
+static void linlondp_crtc_flush_and_wait_for_flip_done(struct linlondp_crtc *crtc,
+                                                       struct completion *flip, bool disable)
+{
+    int i = crtc->base.index;
+    assert(!disable && !hw_done && flip == &commits[i].flip_done);
+    wait_mask |= BIT(i);
+}
+static void drm_atomic_helper_commit_hw_done(struct drm_atomic_commit *s) { hw_done++; }
+static int pm_runtime_resume_and_get(int *refs) { ++*refs; return 0; }
+static void pm_runtime_put(int *refs) { assert(*refs > 0); --*refs; }
+static void disable_irq(int irq) { }
+static void enable_irq(int irq) { }
+static void clk_disable_unprepare(int *refs) { assert(*refs > 0); --*refs; }
+static int linlondp_dev_reset(struct linlondp_dev *m) { reset_count++; m->reset_pending = false; return 0; }
+"""
+
+ATOMIC_TESTS = r"""
+int main(void)
+{
+    int pm_refs = 1, clock_refs = 1;
+    struct linlondp_dev devices[2] = { { .dev = &pm_refs }, { 0 } };
+    struct pipe pipes[2] = { { &devices[0], &clock_refs }, { &devices[1], NULL } };
+    struct linlondp_kms_dev kms = {
+        .n_crtcs = 2, .n_hw_mdevs = 2, .hw_mdevs = { &devices[0], &devices[1] },
+        .crtcs = { { {0}, &pipes[0], true, true }, { {1}, &pipes[1], false, false } }
+    };
+    struct drm_crtc_state old[2] = { { .active = true }, { .active = true } };
+    struct drm_crtc_state new[2] = { { .active = true, .modeset = true },
+                                     { .active = true, .modeset = true } };
+    struct entry entries[2] = { { &kms.crtcs[0].base, &old[0], &new[0], &commits[0] },
+                                { &kms.crtcs[1].base, &old[1], &new[1], &commits[1] } };
+    struct drm_atomic_commit state = { .dev = &kms };
+
+    /* Two disjoint tails. A fault after check in either must survive both. */
+    devices[0].reset_pending = true;
+    for (int i = 0; i < 2; i++) {
+        state.crtcs[i] = entries[i];
+        assert(!linlondp_kms_recover(&state));
+        assert(!reset_count && devices[0].reset_pending && pm_refs == 1);
+        hw_done = wait_mask = 0;
+        linlondp_kms_atomic_commit_hw_done(&state);
+        assert(hw_done == 1 && wait_mask == BIT(i));
+        state.crtcs[i] = (struct entry){0};
+    }
+    state.crtcs[0] = entries[0];
+    state.crtcs[1] = entries[1];
+    /* A helper commit can be absent (e.g. an unsynchronised cursor update). */
+    state.crtcs[0].commit = NULL;
+    new[1].active = false;
+    wait_mask = hw_done = 0;
+    linlondp_kms_atomic_commit_hw_done(&state);
+    assert(hw_done == 1 && !wait_mask);
+    new[1].active = true;
+
+    new[1].modeset = false;
+    assert(!linlondp_kms_recover(&state) && !reset_count);
+    new[1].modeset = true;
+    new[1].self_refresh_active = true;
+    assert(!linlondp_kms_recover(&state) && !reset_count);
+    old[1].active = false;
+    old[1].self_refresh_active = true;
+    new[1].self_refresh_active = false;
+    assert(!linlondp_kms_recover(&state) && !reset_count);
+    /* Only a full disable exits self refresh with the transmitter quiesced. */
+    new[1].active = false;
+    assert(linlondp_kms_recover(&state) == BIT(0));
+    assert(reset_count == 1 && kms.reset_seq == 1 && !devices[0].reset_pending);
+    assert(!kms.crtcs[0].prepared && !kms.crtcs[0].pm_ref && pm_refs == 1);
+    assert(!linlondp_kms_recover(&state) && reset_count == 1);
+    pm_runtime_put(&pm_refs);
+    assert(pm_refs == 0);
+    puts("PASS: disjoint flip waits, late faults, self-refresh and cluster reset ownership");
+}
+"""
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -296,12 +413,18 @@ def main():
         source = (root / filename).read_text()
         functions += "\n".join(function(source, name) for name in names)
     args.work_dir.mkdir(parents=True, exist_ok=True)
+    kms = (root / "linlon-dp/linlondp_kms.c").read_text()
+    atomic = function(kms, "linlondp_kms_atomic_commit_hw_done") + function(kms, "linlondp_kms_recover")
     for fixed in (0, 1):
-        source = args.work_dir / f"sequencing-fixed-{fixed}.c"
-        binary = source.with_suffix("")
-        source.write_text(f"#define CONFIG_DRM_LINLONDP_CLOCK_FIXED {fixed}\n" + STUBS + functions + TESTS)
-        subprocess.run([args.cc, "-std=gnu11", "-Wall", "-Werror", "-Wno-unused-function", str(source), "-o", str(binary)], check=True)
-        subprocess.run([str(binary.resolve())], check=True)
+        for name, code in (("sequencing", STUBS + functions + TESTS),
+                           ("commit", ATOMIC_STUBS + atomic + ATOMIC_TESTS)):
+            source = args.work_dir / f"{name}-fixed-{fixed}.c"
+            binary = source.with_suffix("")
+            source.write_text(f"#define CONFIG_DRM_LINLONDP_CLOCK_FIXED {fixed}\n" + code)
+            subprocess.run([args.cc, "-std=gnu11", "-Wall", "-Werror", "-Wno-unused-function",
+                            str(source), "-o", str(binary)], check=True)
+            subprocess.run([str(binary.resolve())], check=True)
+
 
 
 if __name__ == "__main__":

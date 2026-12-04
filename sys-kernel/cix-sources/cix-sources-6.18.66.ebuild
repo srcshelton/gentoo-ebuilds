@@ -472,6 +472,7 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/70198-drm-cix-sequence-dpu-clocks-and-recovery.patch
 		"${FILESDIR}"/6.18.x/70199-drm-cix-enforce-trm-display-restrictions.patch
 		"${FILESDIR}"/6.18.x/70200-drm-panthor-declare-scmi-perf-softdep.patch
+		"${FILESDIR}"/6.18.x/70201-drm-cix-scope-recovery-to-atomic-commit.patch
 		"${FILESDIR}"/6.18.x/70990-media-cix-import-and-integrate-mvx-vpu-driver.patch
 		"${FILESDIR}"/71050-cix-mvx-enable-jpeg-mjpeg-devices.patch
 		"${FILESDIR}"/71060-cix-mvx-port-sky1p-reset-sequencing.patch
