@@ -1,0 +1,225 @@
+diff --git a/drivers/mfd/syscon.c b/drivers/mfd/syscon.c
+--- a/drivers/mfd/syscon.c
++++ b/drivers/mfd/syscon.c
+@@ -10,6 +10,11 @@
+ 
+ #include <linux/cleanup.h>
+ #include <linux/clk.h>
++#include <linux/device/bus.h>
++#include <linux/io.h>
++#include <linux/limits.h>
++#include <linux/platform_device.h>
++#include <linux/property.h>
+ #include <linux/err.h>
+ #include <linux/hwspinlock.h>
+ #include <linux/list.h>
+@@ -360,3 +365,88 @@ struct regmap *syscon_regmap_lookup_by_phandle_optional(struct device_node *np,
+ 	return regmap;
+ }
+ EXPORT_SYMBOL_GPL(syscon_regmap_lookup_by_phandle_optional);
++
++struct regmap *device_syscon_regmap_lookup_by_property(struct device *dev,
++						       const char *property)
++{
++	struct fwnode_handle *fwnode;
++	struct device *syscon_dev;
++	struct regmap *regmap;
++	int ret;
++
++	fwnode = fwnode_find_reference(dev_fwnode(dev), property, 0);
++	if (IS_ERR(fwnode))
++		return ERR_CAST(fwnode);
++
++	syscon_dev = bus_find_device_by_fwnode(&platform_bus_type, fwnode);
++	fwnode_handle_put(fwnode);
++	if (!syscon_dev)
++		return ERR_PTR(-EPROBE_DEFER);
++
++	if (dev == syscon_dev) {
++		regmap = dev_get_regmap(syscon_dev, NULL);
++		if (!regmap)
++			regmap = ERR_PTR(-EPROBE_DEFER);
++		goto out_put_device;
++	}
++
++	/* Serialize the borrowed regmap and managed link against unbind. */
++	device_lock(syscon_dev);
++	if (!device_is_bound(syscon_dev)) {
++		ret = -EPROBE_DEFER;
++	} else if (!device_link_add(dev, syscon_dev,
++				    DL_FLAG_AUTOPROBE_CONSUMER)) {
++		ret = -EINVAL;
++	} else {
++		ret = 0;
++	}
++
++	regmap = ret ? ERR_PTR(ret) : dev_get_regmap(syscon_dev, NULL);
++	if (!regmap)
++		regmap = ERR_PTR(-EPROBE_DEFER);
++	device_unlock(syscon_dev);
++
++out_put_device:
++	put_device(syscon_dev);
++
++	return regmap;
++}
++EXPORT_SYMBOL_GPL(device_syscon_regmap_lookup_by_property);
++
++struct regmap *devm_syscon_register(struct platform_device *pdev,
++				    const char *name)
++{
++	struct device *dev = &pdev->dev;
++	struct regmap_config syscon_config = syscon_regmap_config;
++	struct regmap *regmap;
++	struct resource *res;
++	resource_size_t size;
++	void __iomem *base;
++
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	if (!res)
++		return ERR_PTR(-ENOENT);
++
++	size = resource_size(res);
++	if (size < syscon_config.reg_stride ||
++	    size - syscon_config.reg_stride > U32_MAX)
++		return ERR_PTR(dev_err_probe(dev, -EINVAL,
++					     "invalid register range %pR\n", res));
++
++	base = devm_ioremap(dev, res->start, size);
++	if (!base)
++		return ERR_PTR(-ENOMEM);
++
++	syscon_config.max_register = size - syscon_config.reg_stride;
++	if (!syscon_config.max_register)
++		syscon_config.max_register_is_0 = true;
++	syscon_config.name = name;
++
++	regmap = devm_regmap_init_mmio(dev, base, &syscon_config);
++	if (IS_ERR(regmap))
++		return dev_err_cast_probe(dev, regmap,
++					  "failed to register regmap\n");
++
++	return regmap;
++}
++EXPORT_SYMBOL_GPL(devm_syscon_register);
+diff --git a/drivers/soc/Kconfig b/drivers/soc/Kconfig
+--- a/drivers/soc/Kconfig
++++ b/drivers/soc/Kconfig
+@@ -32,4 +32,6 @@ source "drivers/soc/versatile/Kconfig"
+ source "drivers/soc/vt8500/Kconfig"
+ source "drivers/soc/xilinx/Kconfig"
+ 
++source "drivers/soc/cix/Kconfig"
++
+ endmenu
+diff --git a/drivers/soc/Makefile b/drivers/soc/Makefile
+--- a/drivers/soc/Makefile
++++ b/drivers/soc/Makefile
+@@ -37,3 +37,4 @@ obj-$(CONFIG_ARCH_U8500)	+= ux500/
+ obj-y				+= versatile/
+ obj-y				+= vt8500/
+ obj-y				+= xilinx/
++obj-y				+= cix/
+diff --git a/drivers/soc/cix/Kconfig b/drivers/soc/cix/Kconfig
+new file mode 100644
+--- /dev/null
++++ b/drivers/soc/cix/Kconfig
+@@ -0,0 +1,12 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++config CIX_SKY1_SYSCON
++	bool "CIX Sky1 ACPI syscon support"
++	depends on ACPI
++	depends on ARCH_CIX || COMPILE_TEST
++	select MFD_SYSCON
++	help
++	  Register the CIXHA018 register block as a syscon provider for Sky1
++	  devices described by ACPI firmware. Other CIX platform drivers use
++	  this provider for shared reset and clock-control registers. Enable
++	  this on ACPI-based Sky1 systems.
+diff --git a/drivers/soc/cix/Makefile b/drivers/soc/cix/Makefile
+new file mode 100644
+--- /dev/null
++++ b/drivers/soc/cix/Makefile
+@@ -0,0 +1,3 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++obj-$(CONFIG_CIX_SKY1_SYSCON) += cix-sky1-syscon.o
+diff --git a/drivers/soc/cix/cix-sky1-syscon.c b/drivers/soc/cix/cix-sky1-syscon.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/soc/cix/cix-sky1-syscon.c
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: GPL-2.0-only
++
++#include <linux/acpi.h>
++#include <linux/mfd/syscon.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++
++static int cix_sky1_syscon_probe(struct platform_device *pdev)
++{
++	return PTR_ERR_OR_ZERO(devm_syscon_register(pdev, NULL));
++}
++
++static const struct acpi_device_id cix_sky1_syscon_ids[] = {
++	{ "CIXHA018" },
++	{ }
++};
++MODULE_DEVICE_TABLE(acpi, cix_sky1_syscon_ids);
++
++static struct platform_driver cix_sky1_syscon_driver = {
++	.driver = {
++		.name = "cix-sky1-syscon",
++		.acpi_match_table = cix_sky1_syscon_ids,
++	},
++	.probe = cix_sky1_syscon_probe,
++};
++module_platform_driver(cix_sky1_syscon_driver);
++
++MODULE_DESCRIPTION("CIX Sky1 ACPI syscon driver");
++MODULE_LICENSE("GPL");
+diff --git a/include/linux/mfd/syscon.h b/include/linux/mfd/syscon.h
+--- a/include/linux/mfd/syscon.h
++++ b/include/linux/mfd/syscon.h
+@@ -14,7 +14,9 @@
+ #include <linux/err.h>
+ #include <linux/errno.h>
+ 
++struct device;
+ struct device_node;
++struct platform_device;
+ 
+ #ifdef CONFIG_MFD_SYSCON
+ struct regmap *device_node_to_regmap(struct device_node *np);
+@@ -30,6 +32,10 @@ struct regmap *syscon_regmap_lookup_by_phandle_optional(struct device_node *np,
+ 							const char *property);
+ int of_syscon_register_regmap(struct device_node *np,
+ 			      struct regmap *regmap);
++struct regmap *device_syscon_regmap_lookup_by_property(struct device *dev,
++						       const char *property);
++struct regmap *devm_syscon_register(struct platform_device *pdev,
++				    const char *name);
+ #else
+ static inline struct regmap *device_node_to_regmap(struct device_node *np)
+ {
+@@ -75,6 +81,19 @@ static inline int of_syscon_register_regmap(struct device_node *np,
+ 	return -EOPNOTSUPP;
+ }
+ 
++static inline struct regmap *
++device_syscon_regmap_lookup_by_property(struct device *dev,
++					const char *property)
++{
++	return ERR_PTR(-EOPNOTSUPP);
++}
++
++static inline struct regmap *
++devm_syscon_register(struct platform_device *pdev, const char *name)
++{
++	return ERR_PTR(-EOPNOTSUPP);
++}
++
+ #endif
+ 
+ #endif /* __LINUX_MFD_SYSCON_H__ */
