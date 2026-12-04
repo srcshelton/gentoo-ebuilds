@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import runpy
 import struct
 import sys
 from pathlib import Path
@@ -295,6 +296,10 @@ def main() -> int:
 
     data = bytearray(args.input.read_bytes())
     validate_header(data)
+    validate_mappings = runpy.run_path(
+        str(Path(__file__).resolve().parents[3] / "sky1_smmu.py")
+    )["validate_iort"]
+    validate_mappings(data, "1.2")
 
     changed = 0
     if args.httu:
@@ -306,6 +311,7 @@ def main() -> int:
 
     bump_oem_revision(data)
     update_checksum(data)
+    validate_mappings(data, "1.2")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(data)
     return 0
