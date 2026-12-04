@@ -1,0 +1,29 @@
+Stop and remove the Sky1 root bus before releasing its ECAM mapping so bound
+endpoints cannot use freed configuration space. Stop link training on both
+remove and failed host setup. The controller remains Root Port only.
+
+diff --git a/drivers/pci/controller/cadence/pci-sky1.c b/drivers/pci/controller/cadence/pci-sky1.c
+--- a/drivers/pci/controller/cadence/pci-sky1.c
++++ b/drivers/pci/controller/cadence/pci-sky1.c
+@@ -204,6 +204,7 @@ static int sky1_pcie_probe(struct platform_device *pdev)
+ 
+ 	ret = cdns_pcie_hpa_host_setup(rc);
+ 	if (ret < 0) {
++		cdns_pcie_stop_link(cdns_pcie);
+ 		pci_ecam_free(pcie->cfg);
+ 		return ret;
+ 	}
+@@ -220,7 +221,13 @@ MODULE_DEVICE_TABLE(of, of_sky1_pcie_match);
+ static void sky1_pcie_remove(struct platform_device *pdev)
+ {
+ 	struct sky1_pcie *pcie = platform_get_drvdata(pdev);
++	struct pci_host_bridge *bridge = pci_host_bridge_from_priv(pcie->cdns_pcie_rc);
+ 
++	pci_lock_rescan_remove();
++	pci_stop_root_bus(bridge->bus);
++	pci_remove_root_bus(bridge->bus);
++	pci_unlock_rescan_remove();
++	cdns_pcie_stop_link(pcie->cdns_pcie);
+ 	pci_ecam_free(pcie->cfg);
+ }
+ 
