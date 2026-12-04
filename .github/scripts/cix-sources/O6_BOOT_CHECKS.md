@@ -1,143 +1,87 @@
-# Normal O6 boot qualification
+# O6 normal boot qualification
 
-Use a stock Radxa Orion O6 running BIOS 1.2.4 in ACPI mode. Use the CI run,
-source commit and SHA-256 of the exact 64 KiB flavour. Match its unpacked
-Image, config, modules and any external boot initrd. The two qualification
-flavours end in `-cix-o6-acpi-fw1.2-arm64-64k-ssdt`. They embed the eleven
-supplemental tables from `o6/1.2/initramfs.list`. The production flavours
-end in `-cix-o6-acpi-fw1.2-arm64-64k` and embed the full profile.
+Use the O6 ACPI 64 KiB image from the verified CI run and source commit on
+stock Radxa BIOS 1.2.4. Record the package digest and extract its Image,
+config, modules and required boot initrd. Preserve the default boot entry.
+At the board, check the known-good Image hash, matching modules, actual
+GRUB title, independent serial input and capture from firmware onwards,
+and human-controlled recovery. Record the root GPT PARTUUID from the
+known-good installation. Select the candidate manually once.
 
-The full profile requires matching native SCMI and fan settings and stable
-firmware NVS allocation for the intended boots. A stock native reference
-boot had SCMS=1, ECFM=0,
-GNVA=0xfffe0000 and GNVL=0x4d. A reserved Linux interval covers the 77
-bytes. On an already native boot, capture a second sample with
-`sudo python3 .github/scripts/cix-sources/capture-o6-boot.py --native`.
-Retain the JSON privately, record cold/warm boot and firmware settings,
-and review the EFI descriptor type and range if available. The DSDT and
-board SSDT hashes allow direct comparison with the independently disassembled
-reference. A missing memory-map type or a sample from an overridden boot
-leaves that part unresolved.
+The separately named `-cix-o6-acpi-fw1.2-arm64-64k-ssdt` qualification
+images embed eleven supplemental tables from `o6/1.2/initramfs.list`.
+Production `-cix-o6-acpi-fw1.2-arm64-64k` images embed full replacements.
+The full profile needs matching native SCMI and fan settings and stable
+firmware NVS allocation across the intended boots. Stock reference values
+are SCMS=1, ECFM=0, GNVA=0xfffe0000 and GNVL=0x4d. To obtain another
+sample on an already native stock boot, use `capture-o6-boot.py --native`
+with privileges to read the boot log, firmware tables and memory map. For
+comparison, pass `--previous-boot-id` and `--reference-aml` with the private
+reference UUID and directory containing `DSDT.aml` and `ORIONO6.aml`.
+Retain the JSON privately, record warm/cold boot and settings, and review
+the EFI memory type covering all 77 bytes. A Linux reservation alone
+leaves the EFI descriptor type unresolved.
 
-## First boot and recovery
+## Run the session
 
-Verify the known-good Image, matching modules and GRUB entry on the board
-against the operator's retained checksums. Select by verified image and title.
-Confirm external firmware/GRUB serial
-capture and input from before kernel entry, human-controlled power recovery
-and access to the board. Historical COM2 was SBSA at 0x040d0000, 115200;
-check the candidate's console line and complete boot arguments separately.
-Preserve the default, use a one-time manual selection and normal userspace.
-On lost console, panic, SError or root/IOMMU failure, retain the transcript
-and select the verified fallback using the independent recovery path.
-
-Begin with passive collection, before opening sound or display devices.
-Set `RELEASE`, `IMAGE` and `IMAGE_SHA256` from the checked candidate
-receipt. `IMAGE` is the uncompressed staged arm64 boot image.
-Use a fresh output name for each capture.
+Run the wrapper as the local graphics-session user, from a terminal with
+permission to use sudo for passive evidence collection. Set the expected
+release, staged uncompressed Image path, independently recorded Image
+SHA-256 and known-good root PARTUUID. Connect the audio-capable display
+sink. With recording consent, supply a steady known tone to the routed
+ALC256 input. This example uses 997 Hz. Supply the actual frequency.
 
 ```sh
-(umask 077; set -C; sudo python3 .github/scripts/cix-sources/capture-o6-boot.py \
+python3 .github/scripts/cix-sources/check-o6-session.py \
     --release "$RELEASE" --image "$IMAGE" --sha256 "$IMAGE_SHA256" \
-    > "o6-$RELEASE-$(cat /proc/sys/kernel/random/boot_id)-initial.json")
+    --root-partuuid "$ROOT_PARTUUID" --dp-sink --input-hz 997
 ```
 
-Check the exit status, full kernel log and external transcript. The report
-compares built-in and loaded AML, boot messages, release, kernel notes,
-page size, root PARTUUID, strict NVMe IOMMU translation and MSI. Compare
-installed and runtime config hashes, where exposed, with the package config.
-Review new unbound critical devices, SMMU faults, firmware errors, repeated
-probe deferrals and DMA/reset timeouts. Record normal root reads, service
-startup and continued console/network access. Stop on an unexplained fault.
+The wrapper creates a private directory and verifies the running kernel
+notes, page size, embedded versus loaded AML and override events, root
+partition, strict NVMe DMA translation and MSI. Review the receipt, full
+kernel log and external transcript before approving device checks. Confirm
+ordinary root reads, service startup and continued console/network access.
+A lost console, panic, SError or storage failure calls for the independent
+fallback and manual recovery.
 
-## Ordinary functions after admission
+- **Sound.** The wrapper selects the unique advertised HDMI/DP 0 Cadence
+  playback and ALC256 Analog capture devices. For another connected
+  display link or a routed alternate analog input, pass `--tx` or `--rx`
+  with its verified `hw:CARD=<id>,DEV=<n>`. The one-second 48 kHz stereo
+  playback checks clean completion and close. It sends silence. The
+  capture check counts bytes and verifies the tone in either channel.
+  Captured audio stays in memory. HDA analog RX qualifies that HDA path.
+  A DMA350 RX or SC duplex claim needs a capture-capable Cadence link.
+- **GPU.** The current Wayland or X11 session needs compatible Mesa
+  userspace, glmark2 ES2 and Panthor render-node access. The wrapper
+  verifies the Mali renderer and successful [reference-pixel readback](https://github.com/glmark2/glmark2/blob/master/src/scene-build.cpp).
+- **Display.** On a full-profile Linlon cluster, the wrapper lists available KMS
+  resources and prompts for the current plane, CRTC, connector and mode.
+  To supply them in advance, use `--upper-plane CARD PLANE CRTC CONNECTOR MODE`. Use an unleased test seat, a connected monitor and a compatible
+  XR24 overlay with kernel index 32 or above. The wrapper retains
+  universal-plane enumeration, asks before the atomic commit and records
+  the live plane-to-framebuffer/CRTC mapping. Confirm the visible pattern
+  and restore the ordinary display afterwards. Stock 1.2.4 SSDT-only
+  preserves the native DSDT, which lacks LNCL/CIXH50C0.
+- **Optional wake comparison.** Add `--wait-for-wake` only for a separately
+  authorised one-shot s2idle session with external capture and a verified
+  wake/recovery path. After the successful initial session, the wrapper
+  waits for the operator to initiate suspend and return. It checks for one
+  completed sleep/wake on the same boot and repeats the functional checks.
+  The operator retains control of suspend, boot selection and power.
 
-**PCM.** Identify the current devices with `aplay -l`, `arecord -l` and
-`cat /proc/asound/pcm`. Match each card's ID via `/proc/asound/cardN/id`.
-The historical DMA350 playback target was the `cix_sky1` card's
-`HDMI/DP 0 i2s-hifi-0`, routed through the Cadence MC interface. All five
-advertised display links were playback-only. Use a connected display sink
-with audio support. Set `TX` to the verified `hw:CARD=<id>,DEV=<n>`.
-The onboard `ALC256 Analog` device historically offered playback and
-capture on device 0, with `ALC256 Alt Analog` capture on device 2.
-Set `RX` to the verified analog input with a known signal and appropriate
-mixer route. Obtain recording consent and sound-device access. Use an
-idle endpoint free of conflicting audio-server clients.
+Inspect the result JSON, per-command logs and kernel delta in each phase.
+A failed functional test stops the remaining device checks. Missing tools,
+permissions, inputs or routes are recorded as blocked. Historical diagnostic
+playback recorded 47 matching DONE interrupts and period callbacks and STOP
+returning zero on fresh and post-s2idle runs. Ordinary completion/close
+and shared IRQ counts provide weaker evidence. Match any separately
+available callback trace to the specific PCM and stream.
 
-```sh
-timeout -k 2s 8s aplay -D "$TX" -t raw -f S16_LE -r 48000 -c 2 \
-    --period-size=1024 --buffer-size=4096 --fatal-errors --duration=1 -v /dev/zero
-(umask 077; set -C; timeout -k 2s 8s arecord -D "$RX" -t raw -f S16_LE \
-    -r 48000 -c 2 --fatal-errors --duration=1 -v > capture.raw)
-wc -c < capture.raw
-```
-
-Expect clean close, 192,000 captured bytes and the known input signal.
-Silent TX exercises streaming. Use a low-level reference clip and a
-listener at the selected sink when verifying audible routing. HDA RX
-exercises HDA. DMA350 RX and SC duplex need a separately identified
-capture-capable Cadence link. Keep unsupported endpoints unqualified.
-Retain before/after interrupt counters and any already available callback
-evidence. On builds exposing the ALSA `snd_pcm:hwptr` tracepoint, compare
-card/device/direction and interrupt-origin (`in_interrupt=1`) progress.
-The historical diagnostic image recorded 47 DONE interrupts and 47
-matching period callbacks, with STOP returning 0 on fresh and post-wake
-playback. Those counts belong to that single endpoint and workload. Production IRQ counts on a shared line cannot identify a DONE
-event or an ALSA period callback by themselves.
-
-**Render readback.** In the display user's ordinary Wayland session,
-with Mesa Panthor-compatible userspace and render-node access, run
-`glmark2-es2-wayland --off-screen --size 800x600 --validate -b build:use-vbo=true`.
-Use the matching X11 ES2 executable in an X11 session. Record the GPU
-renderer string and its corresponding Panthor-bound render node. Require
-the Mali hardware renderer and `Validation: Success`. The build scene
-draws the reference model and compares its centre pixel against a known
-colour. [glmark2 reference pixel](https://github.com/glmark2/glmark2/blob/master/src/scene-build.cpp)
-
-Missing session credentials or a software renderer leaves GPU
-submission and readback open.
-
-**Upper display plane.** This requires the full-profile Linlon cluster, a
-connected display on a compatible CRTC, and exclusive access to the KMS
-card on an operator-controlled test seat. Verify the active DPU components,
-one Linlon card and the separate Panthor node. The stock O6 1.2.4 native
-DSDT has no LNCL/CIXH50C0. After the passive checks, enumerate universal
-planes and connector modes with `modetest -a -D "$KMS_CARD" -c -p`.
-Use an unleased card and the enumerated plane order. Select a usable
-overlay with zero-based index 32 or higher, possible_crtcs covering the
-selected CRTC, and advertised XR24 linear support. Record its kernel index
-and object ID separately. The first plane in the complete universal plane
-list has index 0. The first numeric column is its KMS object ID.
-Use the display's current EDID mode and restore the ordinary display
-session afterwards. With the actual IDs and mode:
-
-```sh
-modetest -a -D "$KMS_CARD" -s "${CONNECTOR}@${CRTC}:${MODE}" \
-    -P "${PLANE}@${CRTC}:128x128+32+32@XR24"
-```
-
-Require a successful atomic commit, the visible overlay test pattern and
-normal display after exit. Capture the committed framebuffer/CRTC mapping
-while the pattern is present. A list of planes, TEST_ONLY commit, absent
-monitor, leased view or incompatible upper plane leaves scanout open.
-
-**Optional suspend.** Only the operator starts a separately authorised
-single suspend after normal boot and functional checks pass, with external
-capture, a verified wake source and human recovery available. Close live
-streams first. Keep the pre-sleep receipt and capture a separately named
-post-wake receipt. Require sleep entry and exit on the same boot, ordinary
-TX/RX again on the same endpoints, progressing periods, clean STOP/close,
-and continued GPU/display/root operation. Report callback and STOP
-internals as unobserved when the firmware/kernel exposes no matching
-evidence. On failure retain the last serial and kernel output and recover
-manually without retrying.
-
-The stock AML exposes the controller window, GSI 262, the AUDSS reset and
-AXI clock. The checked native and upgraded AML contain no
-`dma-channel-mask`. The AP interrupt gate and one successful stream do
-not identify ownership of other channels. Upstream DMA350 v7 adds
-integration clock/reset control. AUDSS v5/6 skips masked per-channel
-initialization but still writes the controller-wide nonsecure interrupt
-enable. The maintained driver also toggles the whole DMA reset and clock.
-Firmware-reserved or co-owned partitions require independent ownership
-or firmware arbitration evidence before admission. [DMA350 v7](https://lore.kernel.org/r/20261117094335.1393735-1-Jelly.Jia@cixtech.com) · [AUDSS v5 channel selection](https://lore.kernel.org/r/20261120053529.371923-7-Jelly.Jia@cixtech.com)
+Neither the sampled stock AML nor the full profile supplies a
+`dma-channel-mask`. The AP interrupt route and one successful stream
+cannot establish ownership of other channels. The maintained driver
+uses a whole-controller DMA reset and AXI clock. Firmware-reserved or
+co-owned partitions require independent ownership or firmware arbitration
+evidence. [DMA350 v7](https://lore.kernel.org/r/20261117094335.1393735-1-Jelly.Jia@cixtech.com) · [AUDSS v5 channel selection](https://lore.kernel.org/r/20261120053529.371923-7-Jelly.Jia@cixtech.com)
