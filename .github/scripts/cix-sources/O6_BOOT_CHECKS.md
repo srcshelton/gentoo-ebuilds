@@ -18,6 +18,12 @@ sample on an already native stock boot, use `capture-o6-boot.py --native`
 with privileges to read the boot log, firmware tables and memory map. For
 comparison, pass `--previous-boot-id` and `--reference-aml` with the private
 reference UUID and directory containing `DSDT.aml` and `ORIONO6.aml`.
+A verified SSDT-only session also retains the surviving firmware DSDT and
+ORIONO6 bytes and memory descriptors after matching all eleven embedded
+tables and all upgrade messages. The wrapper accepts the same private
+reference arguments for that session. Compare those observations separately
+when deciding whether to admit a full-profile boot.
+
 Retain the JSON privately, record warm/cold boot and settings, and review
 the EFI memory type covering all 77 bytes. A Linux reservation alone
 leaves the EFI descriptor type unresolved.
@@ -41,7 +47,11 @@ The wrapper creates a private directory and verifies the running kernel
 notes, page size, embedded versus loaded AML and override events, root
 partition, strict NVMe DMA translation and MSI. Review the receipt, full
 kernel log and external transcript before approving device checks. Confirm
-ordinary root reads, service startup and continued console/network access.
+ordinary root reads, service startup and continued console/network access. The receipt includes CPU online/MIDR
+and firmware/topology mappings, cpufreq policy CPUs, EFI/serial boot logs,
+RTL8126 binding and cached netdev link state. SCMI protocol bindings and
+existing clock 7/170 log lines describe software-visible state. The
+collector does not sample physical clock gates.
 A lost console, panic, SError or storage failure calls for the independent
 fallback and manual recovery.
 
@@ -76,7 +86,8 @@ A failed functional test stops the remaining device checks. Missing tools,
 permissions, inputs or routes are recorded as blocked. Historical diagnostic
 playback recorded 47 matching DONE interrupts and period callbacks and STOP
 returning zero on fresh and post-s2idle runs. Ordinary completion/close
-and shared IRQ counts provide weaker evidence. Match any separately
+and shared IRQ counts provide weaker evidence. Each PCM invocation saves
+same-boot interrupt snapshots immediately before and after the stream. Match any separately
 available callback trace to the specific PCM and stream.
 
 Neither the sampled stock AML nor the full profile supplies a

@@ -20,6 +20,11 @@ session = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(session)
 
 
+collector_spec = importlib.util.spec_from_file_location("collector", Path(__file__).with_name("capture-o6-boot.py"))
+collector = importlib.util.module_from_spec(collector_spec)
+collector_spec.loader.exec_module(collector)
+
+
 class SessionTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -32,6 +37,7 @@ class SessionTest(unittest.TestCase):
         self.bad_hash = False
         self.bad_wake = False
         self.sysfs = self.root / "board"
+        self.write("/proc/interrupts", "CPU0\n44: 1 GICv3 dma1chan0")
         self.write("/proc/asound/pcm", "01-00: HDMI/DP 0 i2s-hifi-0 : playback 1\n00-00: ALC256 Analog : capture 1")
         self.write("/proc/asound/card0/id", "analog")
         self.write("/proc/asound/card1/id", "dp")
@@ -57,6 +63,7 @@ class SessionTest(unittest.TestCase):
             data = {"checks": {"image": not self.bad_hash}, "review_lines": [], "boot_id": self.boot_id, "dmesg": self.log.copy()}
             return int(self.bad_hash), json.dumps(data).encode()
         if name == "tx":
+            self.write("/proc/interrupts", "CPU0\n44: 2 GICv3 dma1chan0")
             self.assertIn("hw:CARD=dp,DEV=0", argv)
         if name == "rx":
             self.assertIn("hw:CARD=analog,DEV=0", argv)
@@ -101,6 +108,13 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.output.stat().st_mode & 0o777, 0o700)
         self.assertEqual((self.output / "post-wake/result.json").stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.calls.count("tx"), 2)
+        for phase in ("initial", "post-wake"):
+            for direction in ("tx", "rx"):
+                before, after = [json.loads((self.output / phase / f"{direction}-irqs-{when}.json").read_text())
+                                 for when in ("before", "after")]
+                self.assertEqual(before["boot_id"], after["boot_id"])
+                self.assertGreaterEqual(after["monotonic_ns"], before["monotonic_ns"])
+                self.assertIn("dma1chan0", after["interrupts"][-1])
 
     def test_admission_fail_closed(self):
         self.bad_hash = True
@@ -139,6 +153,31 @@ class SessionTest(unittest.TestCase):
                  contextlib.redirect_stdout(io.StringIO()):
                 popen.return_value.__enter__.return_value = process
                 self.assertEqual(session.upper_plane(args, self.root)["status"], expected)
+
+    def test_cpu_optional_exports(self):
+        cpu = self.sysfs / "cpu"
+        acpi = self.sysfs / "acpi"
+        self.write("/cpu/present", "0-1")
+        self.write("/cpu/online", "0")
+        self.write("/cpu/cpu0/regs/identification/midr_el1", "0x1234")
+        self.write("/cpu/cpufreq/policy0/related_cpus", "0 1")
+        self.write("/acpi/ACPI0007:45/uid", "19")
+        (acpi / "ACPI0007:45/physical_node").symlink_to(cpu / "cpu0")
+        observation = collector.cpu_topology(cpu, acpi)
+        self.assertEqual(observation["cpus"][0]["acpi_uid"], "19")
+        self.assertEqual(observation["cpus"][0]["midr_el1"], "0x1234")
+        self.assertFalse(observation["cpus"][1]["online"])
+        self.assertIsNone(observation["cpus"][1]["midr_el1"])
+        self.assertIsNone(observation["cpufreq_policies"]["policy0"]["scaling_driver"])
+        self.assertIsNone(collector.gicc_mapping(self.root / "missing-APIC"))
+        madt = bytearray(124)
+        madt[:4] = b"APIC"
+        struct.pack_into("<I", madt, 4, len(madt))
+        madt[44:46] = bytes((11, 80))
+        struct.pack_into("<I", madt, 52, 19)
+        struct.pack_into("<Q", madt, 112, 0xb00)
+        (self.root / "APIC").write_bytes(madt)
+        self.assertEqual(collector.gicc_mapping(self.root / "APIC"), [{"uid": 19, "mpidr": "0xb00"}])
 
     def test_wrong_tone(self):
         self.assertLess(session.tone_ratio(self.tone, 1800), 0.5)

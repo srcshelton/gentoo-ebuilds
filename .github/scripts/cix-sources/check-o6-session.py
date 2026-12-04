@@ -44,6 +44,10 @@ def admission(args, folder):
     collector = Path(__file__).with_name("capture-o6-boot.py").resolve()
     cmd = privileged([sys.executable, str(collector), "--release", args.release,
                       "--image", str(args.image), "--sha256", args.sha256, "--root-partuuid", args.root_partuuid])
+    if args.previous_boot_id:
+        cmd.extend(["--previous-boot-id", args.previous_boot_id])
+    if args.reference_aml:
+        cmd.extend(["--reference-aml", str(args.reference_aml)])
     rc, raw = run(cmd, folder, "collector", capture=True, timeout=120)
     (folder / "boot.json").write_bytes(raw)
     if rc or not raw:
@@ -89,7 +93,18 @@ def tone_ratio(raw, hz):
     return max(ratios, default=0)
 
 
-def audio(args, folder, direction, devices):
+def irq_snapshot(boot_id):
+    path = Path("/proc/sys/kernel/random/boot_id")
+    if path.read_text().strip() != boot_id:
+        raise ValueError("PCM IRQ baseline belongs to a different boot")
+    snapshot = {"boot_id": boot_id, "monotonic_ns": time.monotonic_ns(),
+                "interrupts": Path("/proc/interrupts").read_text().splitlines()}
+    if path.read_text().strip() != boot_id:
+        raise ValueError("boot changed while sampling PCM interrupts")
+    return snapshot
+
+
+def audio(args, folder, direction, devices, boot_id):
     tx = direction == "tx"
     if tx and not args.dp_sink:
         return result("blocked", "display audio requires a connected, selected audio-capable sink")
@@ -119,7 +134,11 @@ def audio(args, folder, direction, devices):
         return result("blocked", f"sound device permission missing for {node}")
     cmd = [program, "-D", address, "-t", "raw", "-f", "S16_LE", "-r", "48000", "-c", "2",
            "--period-size=1024", "--buffer-size=4096", "--fatal-errors", "--duration=1", "-v"]
-    rc, raw = run(cmd + (["/dev/zero"] if tx else []), folder, direction, capture=not tx, timeout=8)
+    save(folder / (direction + "-irqs-before.json"), irq_snapshot(boot_id))
+    try:
+        rc, raw = run(cmd + (["/dev/zero"] if tx else []), folder, direction, capture=not tx, timeout=8)
+    finally:
+        save(folder / (direction + "-irqs-after.json"), irq_snapshot(boot_id))
     if rc:
         log = (folder / (direction + ".log")).read_text(errors="replace")
         blocked = re.search(r"Device or resource busy|Permission denied", log, re.I)
@@ -231,6 +250,8 @@ def main():
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--root-partuuid", required=True, help="known-good root GPT partition UUID")
     parser.add_argument("--output", type=Path, help="new private directory (default: unique current-directory name)")
+    parser.add_argument("--previous-boot-id", help="native reference boot UUID for SSDT-only comparison")
+    parser.add_argument("--reference-aml", type=Path, help="reference native DSDT.aml and ORIONO6.aml directory")
     parser.add_argument("--dp-sink", action="store_true", help="selected display link has a connected audio-capable sink")
     parser.add_argument("--input-hz", type=float, help="known continuous analog input tone with recording consent")
     parser.add_argument("--tx", help="specific HDMI/DP hw:CARD=<id>,DEV=<n>")
@@ -272,8 +293,8 @@ def main():
                 "period_callbacks": "not instrumented; stream results are recorded per endpoint",
             }
             devices = pcm_devices()
-            for name, test in (("tx", lambda: audio(args, folder, "tx", devices)),
-                               ("rx", lambda: audio(args, folder, "rx", devices)),
+            for name, test in (("tx", lambda: audio(args, folder, "tx", devices, boot["boot_id"])),
+                               ("rx", lambda: audio(args, folder, "rx", devices, boot["boot_id"])),
                                ("render", lambda: render(folder)), ("upper_plane", lambda: upper_plane(args, folder))):
                 steps[name] = test()
                 save(folder / "result.json", receipt)

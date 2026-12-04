@@ -87,6 +87,140 @@ def current_tables():
     return tables
 
 
+def optional_text(path):
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return None
+
+
+def link_target(path):
+    return str(path.resolve()) if path.is_symlink() else None
+
+
+def cpu_list(value):
+    if value is None:
+        return None
+    numbers = set()
+    for part in value.split(",") if value else ():
+        first, _, last = part.partition("-")
+        numbers.update(range(int(first), int(last or first) + 1))
+    return numbers
+
+
+def cpu_topology(directory, acpi_devices):
+    present = cpu_list(optional_text(directory / "present"))
+    online = cpu_list(optional_text(directory / "online"))
+    if present is None:
+        present = {int(p.name[3:]) for p in directory.glob("cpu[0-9]*") if p.name[3:].isdecimal()}
+    companions = {}
+    for link in acpi_devices.glob("ACPI0007:*/physical_node*"):
+        if link.is_symlink():
+            companions[link.resolve()] = link.parent
+    cpus = {}
+    for number in sorted(present):
+        cpu = directory / f"cpu{number}"
+        node = cpu / "firmware_node"
+        if not node.is_symlink() and cpu.resolve() in companions:
+            node = companions[cpu.resolve()]
+        cpus[number] = {
+            "online": number in online if online is not None else optional_text(cpu / "online"),
+            "midr_el1": optional_text(cpu / "regs/identification/midr_el1"),
+            "firmware_node": str(node.resolve()) if node.exists() else None, "acpi_uid": optional_text(node / "uid"),
+            "acpi_path": optional_text(node / "path"),
+            "topology": {key: optional_text(cpu / "topology" / key) for key in
+                         ("physical_package_id", "cluster_id", "core_id", "thread_siblings_list", "cluster_cpus_list")},
+        }
+    policies = {p.name: {key: optional_text(p / key) for key in ("related_cpus", "affected_cpus", "scaling_driver")}
+                for p in sorted((directory / "cpufreq").glob("policy[0-9]*"))}
+    return {"cpus": cpus, "cpufreq_policies": policies}
+
+
+def gicc_mapping(path):
+    # ACPI MADT GICC entries contain a firmware processor UID and MPIDR.
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if len(data) < 44 or data[:4] != b"APIC" or int.from_bytes(data[4:8], "little") != len(data):
+        return None
+    offset = 44
+    mappings = []
+    while offset < len(data):
+        if len(data) - offset < 2:
+            return None
+        kind, size = data[offset:offset+2]
+        if size < 2 or offset + size > len(data):
+            return None
+        row = data[offset:offset+size]
+        if kind == 11 and size >= 76:
+            mappings.append({"uid": int.from_bytes(row[8:12], "little"), "mpidr": hex(int.from_bytes(row[68:76], "little"))})
+        offset += size
+    return mappings
+
+
+def firmware_evidence(args, report, provenance):
+    checks = {}
+    evidence = {"source": provenance, "boot_id": report["boot_id"], "comparisons": checks}
+    report["firmware_table_evidence"] = evidence
+    for key in ("DSDT", "ORIONO6"):
+        entries = [(name, table) for name, table in report["tables"].items()
+                   if (table["signature"] == "DSDT" if key == "DSDT" else
+                       table["signature"] == "SSDT" and table["table_id"] == "ORIONO6")]
+        checks[key + "_native_table"] = len(entries) == 1
+        if args.reference_aml:
+            try:
+                sha = digest((args.reference_aml / (key + ".aml")).read_bytes())
+                checks[key + "_native_reference"] = len(entries) == 1 and entries[0][1]["sha256"] == sha
+            except OSError as exc:
+                checks[key + "_native_reference"] = False
+                evidence[key + "_reference_error"] = str(exc)
+        for name, table in entries:
+            data = (Path("/sys/firmware/acpi/tables") / name).read_bytes()
+            if digest(data) != table["sha256"]:
+                raise ValueError(f"firmware table {name} changed during capture")
+            table["aml_base64"] = base64.b64encode(data).decode("ascii")
+    if args.previous_boot_id:
+        checks["different_native_boot"] = report["boot_id"] != args.previous_boot_id.lower()
+    evidence["iomem"] = (optional_text(Path("/proc/iomem")) or "").splitlines()
+    ranges = re.findall(r"^\s*([0-9a-f]+)-([0-9a-f]+) : (.+)$",
+                        "\n".join(evidence["iomem"]), re.M | re.I)
+    evidence["native_nvs_reservations"] = [
+        [low, high, label] for low, high, label in ranges
+        if int(low, 16) <= 0xfffe0000 and int(high, 16) >= 0xfffe004c
+        and re.search(r"reserved|ACPI.*(?:NVS|non-volatile)", label, re.I)
+    ]
+    checks["native_nvs_interval_reserved"] = bool(evidence["native_nvs_reservations"])
+    evidence["firmware_memmap"] = {}
+    for entry in sorted(Path("/sys/firmware/memmap").glob("*")):
+        evidence["firmware_memmap"][entry.name] = {
+            key: optional_text(entry / key) for key in ("start", "end", "type")
+            if (entry / key).is_file()
+        }
+    evidence["efi_memmap"] = {}
+    for entry in sorted(Path("/sys/firmware/efi/memmap").glob("*")):
+        evidence["efi_memmap"][entry.name] = {
+            key: optional_text(entry / key)
+            for key in ("type", "phys_addr", "num_pages") if (entry / key).is_file()
+        }
+    evidence["nvs_covering_descriptors"] = []
+    for source in ("firmware_memmap", "efi_memmap"):
+        for name, item in evidence[source].items():
+            try:
+                if source == "efi_memmap":
+                    start = int(item["phys_addr"], 0)
+                    end = start + int(item["num_pages"], 0) * 4096 - 1  # EFI pages are always 4 KiB.
+                else:
+                    start, end = (int(item[k], 0) for k in ("start", "end"))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if start <= 0xfffe0000 and end >= 0xfffe004c:
+                evidence["nvs_covering_descriptors"].append({
+                    "source": source, "entry": name, "start": hex(start), "end": hex(end), "type": item.get("type")
+                })
+    return evidence
+
+
 def capture(args, report, checks):
     report["boot_id"] = BOOT_ID.read_text().strip()
     release = os.uname().release
@@ -137,9 +271,35 @@ def capture(args, report, checks):
             for path in sorted(directory.glob("*")) if (path / "driver").is_symlink()
         }
     report["pci_identity"] = {}
-    for name in report["bound_drivers"]["pci"]:
-        path = Path("/sys/bus/pci/devices") / name
-        report["pci_identity"][name] = [(path / key).read_text().strip() for key in ("vendor", "device")]
+    report["rtl8126"] = {}
+    for path in sorted(Path("/sys/bus/pci/devices").glob("*")):
+        ids = [optional_text(path / key) for key in ("vendor", "device")]
+        report["pci_identity"][path.name] = ids
+        if ids == ["0x10ec", "0x8126"]:
+            report["rtl8126"][path.name] = {
+                "driver": link_target(path / "driver"),
+                "interfaces": {net.name: {key: optional_text(net / key) for key in
+                                          ("operstate", "carrier_up_count", "carrier_down_count")}
+                               for net in sorted((path / "net").glob("*"))},
+            }
+    report["cpu_topology"] = cpu_topology(Path("/sys/devices/system/cpu"), Path("/sys/bus/acpi/devices"))
+    report["madt_gicc"] = gicc_mapping(Path("/sys/firmware/acpi/tables/APIC"))
+    for cpu in report["cpu_topology"]["cpus"].values():
+        try:
+            uid = int(cpu["acpi_uid"], 0)
+        except (TypeError, ValueError):
+            uid = None
+        matches = [row["mpidr"] for row in report["madt_gicc"] or () if row["uid"] == uid]
+        cpu["madt_mpidr"] = matches[0] if len(matches) == 1 else None
+    report["scmi_protocols"] = {
+        device.name: {"name": optional_text(device / "name"), "protocol_id": optional_text(device / "protocol_id"),
+                      "driver": link_target(device / "driver"), "firmware_node": link_target(device / "firmware_node")}
+        for device in sorted(Path("/sys/bus/scmi_protocol/devices").glob("*"))
+    }
+    report["scmi_clock_evidence"] = "kernel protocol bindings and existing boot messages; hardware gates not sampled"
+    report["scmi_clock_boot_messages"] = [
+        line for line in report["dmesg"] if re.search(r"core10_clk|pcie_ni700_clk|\bclock (?:7|170)\b", line, re.I)
+    ]
     report["device_classes"] = {
         name: sorted(p.name for p in (Path("/sys/class") / name).glob("*"))
         for name in ("net", "nvme", "sound", "drm", "video4linux", "thermal")
@@ -155,6 +315,10 @@ def capture(args, report, checks):
     report["memory_total"] = next(line for line in Path("/proc/meminfo").read_text().splitlines()
                                   if line.startswith("MemTotal:"))
     report["consoles"] = Path("/proc/consoles").read_text().splitlines()
+    report["efi_serial_handoff"] = {
+        "efi_sysfs": Path("/sys/firmware/efi").is_dir(), "active_ttys": optional_text(Path("/sys/class/tty/console/active")),
+        "boot_messages": [line for line in report["dmesg"] if re.search(r"\bEFI(?: stub)?:|\bSPCR:|earlycon:|console \[|tty(?:AMA|CIX|S)\d+ at", line, re.I)],
+    }
     if args.native:
         # Native provenance requires an explicit kernel witness. A lack of override messages alone is ambiguous.
         checks["native_witness"] = (
@@ -162,40 +326,9 @@ def capture(args, report, checks):
              and "Table Upgrade: disabled by acpi_table_upgrade=off" in log.stdout)
             or b"# CONFIG_ACPI_TABLE_UPGRADE is not set" in config.splitlines()
         ) and not re.search(r"Table Upgrade: (?:override|install)", log.stdout, re.I)
-        for key in ("DSDT", "ORIONO6"):
-            entries = [(name, table) for name, table in report["tables"].items()
-                       if (table["signature"] == "DSDT" if key == "DSDT" else
-                           table["signature"] == "SSDT" and table["table_id"] == "ORIONO6")]
-            checks[key + "_native_table"] = len(entries) == 1
-            if args.reference_aml:
-                sha = digest((args.reference_aml / (key + ".aml")).read_bytes())
-                checks[key + "_native_reference"] = len(entries) == 1 and entries[0][1]["sha256"] == sha
-            for name, table in entries:
-                data = (Path("/sys/firmware/acpi/tables") / name).read_bytes()
-                table["aml_base64"] = base64.b64encode(data).decode("ascii")
-        if args.previous_boot_id:
-            checks["different_native_boot"] = report["boot_id"] != args.previous_boot_id.lower()
-        report["iomem"] = Path("/proc/iomem").read_text().splitlines()
-        ranges = re.findall(r"^\s*([0-9a-f]+)-([0-9a-f]+) : (.+)$",
-                            "\n".join(report["iomem"]), re.M | re.I)
-        report["native_nvs_reservations"] = [
-            [low, high, label] for low, high, label in ranges
-            if int(low, 16) <= 0xfffe0000 and int(high, 16) >= 0xfffe004c
-            and re.search(r"reserved|ACPI.*(?:NVS|non-volatile)", label, re.I)
-        ]
-        checks["native_nvs_interval_reserved"] = bool(report["native_nvs_reservations"])
-        report["firmware_memmap"] = {}
-        for entry in sorted(Path("/sys/firmware/memmap").glob("*")):
-            report["firmware_memmap"][entry.name] = {
-                key: (entry / key).read_text().strip() for key in ("start", "end", "type")
-                if (entry / key).is_file()
-            }
-        report["efi_memmap"] = {}
-        for entry in sorted(Path("/sys/firmware/efi/memmap").glob("*")):
-            report["efi_memmap"][entry.name] = {
-                key: (entry / key).read_text().strip()
-                for key in ("type", "phys_addr", "num_pages") if (entry / key).is_file()
-            }
+        if checks["native_witness"]:
+            evidence = firmware_evidence(args, report, "native ACPI boot")
+            checks.update(evidence["comparisons"])
     else:
         checks["release"] = release == args.release
         checks["64k_pages"] = report["pagesize"] == 65536
@@ -229,6 +362,8 @@ def capture(args, report, checks):
                                      if table["sha256"] in report["embedded_aml"].values())
             events = re.findall(r"Table Upgrade: (?:override|install) \[([^\]]+)\]", log.stdout)
             checks["logged_aml_selection"] = sorted(events) == expected_events
+        if profile and profile[2] and all(checks.values()):
+            firmware_evidence(args, report, "surviving firmware tables on verified SSDT-only boot")
     checks["same_boot"] = BOOT_ID.read_text().strip() == report["boot_id"]
 
 
@@ -250,8 +385,8 @@ def main():
         args.root_partuuid = args.root_partuuid.lower()
     if args.previous_boot_id and not re.fullmatch(uuid_pattern, args.previous_boot_id):
         parser.error("invalid --previous-boot-id")
-    if args.release and (args.previous_boot_id or args.reference_aml):
-        parser.error("reference boot arguments require --native")
+    if args.release and not args.release.endswith("-ssdt") and (args.previous_boot_id or args.reference_aml):
+        parser.error("firmware reference inputs require native or SSDT-only mode")
     if args.release and not (args.image and re.fullmatch(r"[0-9a-fA-F]{64}", args.sha256 or "")):
         parser.error("candidate requires --image and --sha256")
     if args.native and any((args.image, args.sha256, args.root_partuuid)):
