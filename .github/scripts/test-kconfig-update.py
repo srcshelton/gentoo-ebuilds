@@ -29,7 +29,13 @@ SPEC.loader.exec_module(KCONFIG)
 
 class CommandLineTests(unittest.TestCase):
     def test_maintained_kernel_choices(self) -> None:
-        self.assertEqual(KCONFIG.KERNEL_VERSION_CHOICES, ("6.18", "7.2"))
+        self.assertEqual(KCONFIG.KERNEL_VERSION_CHOICES, ("6.18", "7.2", "7.3"))
+
+    def test_detects_linux_7_3_source(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            (source / "Makefile").write_text("VERSION = 7\nPATCHLEVEL = 3\n")
+            self.assertEqual(KCONFIG.detect_kernel_version(source), "7.3")
 
     def test_firmware_detection_uses_release_family(self) -> None:
         for version, expected in (

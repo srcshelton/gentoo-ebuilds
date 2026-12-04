@@ -298,6 +298,8 @@ jobs:
               "6.18": "6.17",
               "7.2": "7.0",
           }
+          if "7.3" in versions:
+              expected_seeds["7.3"] = "7.0"
           expected_artifacts = {
               "6.17": "cix-ubuntu-config-6.17",
               "7.0": "cix-ubuntu-config-7.0",
@@ -323,7 +325,8 @@ jobs:
               )
               for entry in build
           }
-          if len(build) != 16 or len(signatures) != 16:
+          expected_builds = len(expected_seeds) * 8
+          if len(build) != expected_builds or len(signatures) != expected_builds:
               raise SystemExit("build matrix does not cover every board/profile/flavour")
           if any(
               entry["ubuntu_config_seed"] != expected_seeds[entry["line"]]
@@ -345,7 +348,7 @@ jobs:
               {
                   "seed": "7.0",
                   "artifact": "cix-ubuntu-config-7.0",
-                  "consumers": "7.2",
+                  "consumers": "7.2,7.3" if "7.3" in versions else "7.2",
               },
           ]
           if ubuntu_configs != expected_configs:
@@ -353,7 +356,7 @@ jobs:
                   f"unexpected Ubuntu config export matrix: {ubuntu_configs}"
               )
           print("retained CIX source lines:", versions)
-          print("Ubuntu adjacent config seeds:", validation_seeds)
+          print("Ubuntu config seeds:", validation_seeds)
           PY
 
           upstream_versions=$(mktemp)
@@ -510,7 +513,7 @@ jobs:
                   f"- Resolved commit date: `{metadata['resolved_commit_date']}`\n"
               )
               summary.write(
-                  f"- Declared adjacent seed: `{metadata['declared_seed']}` "
+                  f"- Declared seed: `{metadata['declared_seed']}` "
                   f"(source `{metadata['source_kernel_version']}`)\n"
               )
               summary.write(
@@ -618,7 +621,7 @@ jobs:
           set -euo pipefail
 
           case "${KERNEL_LINE}" in
-            7.2)
+            7.2|7.3)
               version=23.1.0-rc3
               sha256=85fda70d68d80d2c88408dbabc6fc98a5d1bbe722a1cabec6238d6b1de6d41a3
               ;;
@@ -670,9 +673,9 @@ jobs:
             "${KERNEL_EBUILD}" \
             "${uapi_preimage_dir}"
           expected_uapi=()
-          [[ ${KERNEL_LINE} != 7.2 ]] || expected_uapi=(
-            sys-kernel/cix-headers/files/7.1-cix-sof-topology-tokens.patch
-          )
+          if [[ ${KERNEL_LINE} == 7.2 || ${KERNEL_LINE} == 7.3 ]]; then
+            expected_uapi=(sys-kernel/cix-headers/files/7.1-cix-sof-topology-tokens.patch)
+          fi
           .github/scripts/cix-sources/validate-cix-uapi.sh \
             "${uapi_preimage_dir}" \
             "${source_dir}" \
@@ -972,6 +975,7 @@ jobs:
           expected_seed_by_line = {
               "6.18": "6.17",
               "7.2": "7.0",
+              "7.3": "7.0",
           }
 
           if expected_seed_by_line.get(kernel_line) != expected_seed:

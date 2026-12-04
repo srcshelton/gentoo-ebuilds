@@ -18,10 +18,10 @@ ACPICA_DOWNLOAD = re.compile(
 GENTOO_EBUILD = re.compile(
     r"^gentoo-sources-(\d+)\.(\d+)\.(\d+)(?:-r(\d+))?\.ebuild$"
 )
-RELEVANT_GENTOO_LINES = {"6.18", "7.2"}
+RELEVANT_GENTOO_LINES = {"6.18", "7.2", "7.3"}
 UBUNTU_SEEDS = {
     "6.17": ["6.18"],
-    "7.0": ["7.2"],
+    "7.0": ["7.2", "7.3"],
 }
 UBUNTU_CONFIGS = {
     "arm64-generic.config",

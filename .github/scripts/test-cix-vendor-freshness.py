@@ -11,7 +11,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 freshness = import_module("check-cix-vendor-freshness")
-matrix = import_module("discover-cix-matrix")
 VENDOR = freshness.CIX_VENDOR
 ACTIVE = "patches-6.18"
 RETIRED = "patches-7.1"
@@ -233,19 +232,15 @@ class FreshnessTests(unittest.TestCase):
             self.assertEqual(result, 0)
             self.assertIn("CURRENT, RETIRED", output)
 
-            self.ebuild("7.3.3", "patches-7.3", self.head)
-            with self.assertRaisesRegex(SystemExit, "onboarding"):
+            self.ebuild("7.3.7", "patches-7.3", self.head)
+            result, output = self.run_check()
+            self.assertEqual(result, 0)
+            self.assertIn("Linux 7.3 (7.3.7)", output)
+            self.assertEqual(len(output.splitlines()), 3)
+
+            self.ebuild("7.4.1", "patches-7.4", self.head)
+            with self.assertRaisesRegex(SystemExit, "Linux 7.4.*onboarding"):
                 self.run_check()
-            with (
-                patch.dict(matrix.NPU_ABI_BY_LINE, {"7.3": "separate"}),
-                patch.dict(matrix.UAPI_PREIMAGE_BOUNDARY_BY_LINE, {"7.3": "boundary.patch"}),
-                patch.dict(matrix.UBUNTU_CONFIG_SEED_BY_LINE, {"7.3": "7.2"}),
-                patch.dict(matrix.UBUNTU_CONFIG_ARTIFACT_BY_SEED, {"7.2": "cix-ubuntu-config-7.2"}),
-            ):
-                result, output = self.run_check()
-                self.assertEqual(result, 0)
-                self.assertIn("Linux 7.3 (7.3.3)", output)
-                self.assertEqual(len(output.splitlines()), 3)
 
     def test_live_retry_and_exhaustion(self):
         self.ebuild("6.18.62", ACTIVE, self.head)

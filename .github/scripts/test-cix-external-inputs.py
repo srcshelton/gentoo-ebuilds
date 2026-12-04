@@ -68,6 +68,7 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(compact, [
             {"name": "gentoo-sources-6.18.10-r10.ebuild"},
             {"name": "gentoo-sources-7.2.6.ebuild"},
+            {"name": "gentoo-sources-7.3.1.ebuild"},
         ])
         self.assertEqual(compact_gentoo_metadata(list(reversed(entries))), compact)
         self.assertEqual(compact_gentoo_metadata(compact), compact)
@@ -77,19 +78,47 @@ class MetadataTests(unittest.TestCase):
         )
 
     def test_retained_matrix_matches_metadata(self):
-        selected = MATRIX.select_ebuilds(ROOT / "sys-kernel/cix-sources")
-        self.assertEqual({entry["line"] for entry in selected}, {"6.18", "7.2"})
+        package = ROOT / "sys-kernel/cix-sources"
+        selected = MATRIX.select_ebuilds(package)
+        self.assertEqual(
+            {entry["line"]: entry["version"] for entry in selected},
+            VERSIONS.select_versions(
+                [path.name for path in package.glob("*.ebuild")], "cix-sources-"
+            ),
+        )
         self.assertEqual(MATRIX.REQUIRED_LINES, set(VERSIONS.REQUIRED_LINES))
         build = MATRIX.expand_build_matrix(selected)["include"]
-        self.assertEqual(len(build), 16)
+        self.assertEqual(len(build), len(selected) * 8)
         self.assertEqual(len({
             (entry["line"], entry["board_profile"], entry["firmware"],
              entry["config_flavour"]) for entry in build
-        }), 16)
+        }), len(selected) * 8)
         for entry in selected:
             metadata = load_json(FALLBACK / "ubuntu-configs" /
                                  entry["ubuntu_config_seed"] / "metadata.json")
             self.assertIn(entry["line"], metadata["consumer_lines"])
+
+    def test_7_3_release_inherits_retained_seed(self):
+        with tempfile.TemporaryDirectory(prefix="cix-matrix-test-") as directory:
+            package = Path(directory)
+            for version in ("6.18.62", "7.2.15", "7.3.7", "7.3.6-r10"):
+                (package / f"cix-sources-{version}.ebuild").touch()
+            selected = MATRIX.select_ebuilds(package)
+            entry = selected[-1]
+            self.assertEqual(entry["version"], "7.3.7")
+            self.assertEqual(entry["npu_abi"], "separate")
+            self.assertEqual(
+                entry["uapi_preimage_boundary"],
+                "0001-mailbox-cix-add-audited-acpi-support.patch",
+            )
+            self.assertEqual(entry["ubuntu_config_seed"], "7.0")
+            self.assertEqual(entry["ubuntu_config_artifact"], "cix-ubuntu-config-7.0")
+            self.assertEqual(MATRIX.expand_ubuntu_config_matrix(selected)["include"][-1], {
+                "seed": "7.0",
+                "artifact": "cix-ubuntu-config-7.0",
+                "consumers": "7.2,7.3",
+            })
+            self.assertEqual(len(MATRIX.expand_build_matrix(selected)["include"]), 24)
 
     def test_retired_ebuild_cannot_reenter_matrix(self):
         with tempfile.TemporaryDirectory(prefix="cix-matrix-test-") as directory:
@@ -390,6 +419,8 @@ class VersionCheckTests(unittest.TestCase):
             (("6.18.60", "7.2.15"), ("6.18.60",), 0, "Linux 7.2: cix-sources 7.2.15, upstream absent; locally maintained"),
             (("6.18.60", "7.2.15"), ("7.3.1",), 0, "upstream absent; locally maintained"),
             (("6.18.60",), ("6.18.60",), 1, "local=['7.2']"),
+            (("6.18.60", "7.2.15", "7.3.7"), ("7.3.8",), 1, "out of date: Linux 7.3"),
+            (("6.18.60", "7.2.15", "7.3.7"), ("6.18.60",), 0, "Linux 7.3: cix-sources 7.3.7, upstream absent"),
             (("6.18.60-r9", "7.2.15"), ("6.18.60-r10",), 1, "out of date"),
             (("6.18.60-r10", "7.2.15"), ("6.18.60-r9",), 0, "Gentoo 6.18.60-r9"),
             (("6.18.60-r0", "7.2.15"), ("6.18.60",), 0, "Gentoo 6.18.60"),

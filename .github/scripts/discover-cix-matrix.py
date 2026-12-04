@@ -16,22 +16,21 @@ REQUIRED_LINES = {"6.18", "7.2"}
 NPU_ABI_BY_LINE = {
     "6.18": "separate",
     "7.2": "separate",
+    "7.3": "separate",
 }
 UAPI_PREIMAGE_BOUNDARY_BY_LINE = {
     "6.18": "0001-mailbox-cix-add-audited-acpi-support.patch",
     "7.2": "0001-mailbox-cix-add-audited-acpi-support.patch",
+    "7.3": "0001-mailbox-cix-add-audited-acpi-support.patch",
 }
 UBUNTU_CONFIG_SEED_BY_LINE = {
     "6.18": "6.17",
     "7.2": "7.0",
+    "7.3": "7.0",
 }
 UBUNTU_CONFIG_ARTIFACT_BY_SEED = {
     "6.17": "cix-ubuntu-config-6.17",
     "7.0": "cix-ubuntu-config-7.0",
-}
-UBUNTU_CONFIG_CONSUMERS_BY_SEED = {
-    "6.17": "6.18",
-    "7.0": "7.2",
 }
 
 BOARD_PROFILES = (
@@ -119,7 +118,7 @@ def select_ebuilds(package_dir: Path) -> list[dict[str, object]]:
         if line not in UBUNTU_CONFIG_SEED_BY_LINE:
             raise SystemExit(
                 f"Linux {line} has no declared Ubuntu configuration seed; add "
-                "an explicit adjacent-series mapping when onboarding the new "
+                "an explicit series mapping when onboarding the new "
                 "kernel line"
             )
 
@@ -207,10 +206,12 @@ def expand_ubuntu_config_matrix(
     selected: list[dict[str, object]],
 ) -> dict[str, object]:
     artifacts: dict[str, str] = {}
+    consumers: dict[str, list[str]] = {}
     for kernel in selected:
         seed = str(kernel["ubuntu_config_seed"])
         artifact = str(kernel["ubuntu_config_artifact"])
         existing = artifacts.setdefault(seed, artifact)
+        consumers.setdefault(seed, []).append(str(kernel["line"]))
         if existing != artifact:
             raise SystemExit(
                 f"Ubuntu configuration seed {seed} maps to conflicting "
@@ -221,7 +222,7 @@ def expand_ubuntu_config_matrix(
         {
             "seed": seed,
             "artifact": artifacts[seed],
-            "consumers": UBUNTU_CONFIG_CONSUMERS_BY_SEED[seed],
+            "consumers": ",".join(consumers[seed]),
         }
         for seed in sorted(
             artifacts,

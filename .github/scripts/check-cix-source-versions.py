@@ -10,7 +10,7 @@ import re
 import urllib.request
 from pathlib import Path
 
-from cix_external_inputs import compact_gentoo_metadata
+from cix_external_inputs import RELEVANT_GENTOO_LINES, compact_gentoo_metadata
 
 
 EBUILD_PATTERN = re.compile(
@@ -49,7 +49,7 @@ def select_versions(names: list[str], prefix: str) -> dict[str, str]:
             continue
         major, minor, patch, revision = match.groups()
         line = f"{major}.{minor}"
-        if line not in REQUIRED_LINES:
+        if line not in RELEVANT_GENTOO_LINES:
             continue
         key = (int(major), int(minor), int(patch), int(revision or 0))
         version = f"{major}.{minor}.{patch}"
@@ -102,12 +102,13 @@ def main() -> None:
             f"local={sorted(missing_local)}"
         )
 
+    maintained_lines = sorted(local, key=lambda line: tuple(map(int, line.split("."))))
     mismatches = [
         (line, local[line], upstream[line])
-        for line in REQUIRED_LINES
+        for line in maintained_lines
         if line in upstream and version_key(local[line]) < version_key(upstream[line])
     ]
-    for line in REQUIRED_LINES:
+    for line in maintained_lines:
         if line in upstream:
             print(f"Linux {line}: cix-sources {local[line]}, Gentoo {upstream[line]}")
         else:
