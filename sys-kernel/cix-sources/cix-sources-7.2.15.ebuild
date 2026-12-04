@@ -139,7 +139,7 @@ src_prepare() {
 			0002-acpi-Add-a-property-reference-count-interface.patch)
 				# Resolve only deployed CIX graph tuples after the canonical ACPI
 				# graph parser fails; do not alter generic reference parsing.
-				eapply "${FILESDIR}"/7.2.x/0002-acpi-cix-resolve-legacy-graph-references.patch || die
+				eapply "${FILESDIR}"/0002-acpi-cix-resolve-legacy-graph-references.patch || die
 				return
 				;;
 			0004-clk-clk-scmi-register-clkdev-for-acpi.patch)
@@ -197,13 +197,13 @@ src_prepare() {
 			0023-syscon-add-device_syscon_regmap_lookup_by_property.patch)
 				# The vendor syscon helper is absorbed by 0005. Reuse its now-free
 				# ordinal for the independent SOF debugfs lifetime correction.
-				eapply "${FILESDIR}"/7.2.x/0023-sound-sof-clean-up-debugfs-lifetime.patch || die
+				eapply "${FILESDIR}"/0023-sound-sof-clean-up-debugfs-lifetime.patch || die
 				return
 				;;
 			0018-clk-clkdev-increase-clkdev-MAX_CON_ID-from-16-to-32.patch)
 				# Preserve firmware connection names up to the validated 32-byte
 				# CLKT/CLKA bound without changing the device-ID field.
-				eapply "${FILESDIR}"/7.2.x/0018-clk-clkdev-accept-long-identifiers.patch || die
+				eapply "${FILESDIR}"/0018-clk-clkdev-accept-long-identifiers.patch || die
 				return
 				;;
 			0025-usb-add-usb-cdns3-driver-for-cix-soc.patch)
@@ -215,7 +215,7 @@ src_prepare() {
 			0026-typec-add-rts5453-driver.patch)
 				# Keep RTS5453 functionality behind public Type-C providers,
 				# transactional routing and per-client shared IRQ ownership.
-				eapply "${FILESDIR}"/7.2.x/0026-usb-typec-rts5453-add-audited-driver.patch || die
+				eapply "${FILESDIR}"/0026-usb-typec-rts5453-add-audited-driver.patch || die
 				return
 				;;
 			0027-soc-add-cix-acpi-usb-scan-handler.patch)
@@ -288,13 +288,13 @@ src_prepare() {
 			0019-i2c-add-acpi-support-for-cadence-driver.patch)
 				# Retain CIX ACPI enumeration with firmware-neutral properties,
 				# bounded clock/FIFO metadata and scoped clock-provider deferral.
-				eapply "${FILESDIR}"/7.2.x/0019-i2c-cadence-add-audited-acpi-support.patch || die
+				eapply "${FILESDIR}"/0019-i2c-cadence-add-audited-acpi-support.patch || die
 				return
 				;;
 			0044-pwm-sky1-check-pwm-state-before-enable-disable-clk-i.patch)
 				# Keep the Sky1 provider, but validate firmware state and balance
 				# clocks across probe, apply, suspend, resume and removal.
-				eapply "${FILESDIR}"/7.2.x/0044-pwm-sky1-harden-lifecycle-and-state-validation.patch || die
+				eapply "${FILESDIR}"/0044-pwm-sky1-harden-lifecycle-and-state-validation.patch || die
 				return
 				;;
 			0067-PROJ031-2-backlight-pwm-backlight-add-acpi-support-f.patch)
@@ -326,7 +326,7 @@ src_prepare() {
 			0024-phy-add-cix-phy-driver.patch)
 				# Restore only the audited CIXH2033 USB/DisplayPort provider;
 				# PCIe, USB2 and USB3 remain separate deferred workstreams.
-				eapply "${FILESDIR}"/7.2.x/0024-phy-cix-add-audited-usbdp-combo-phy.patch || die
+				eapply "${FILESDIR}"/0024-phy-cix-add-audited-usbdp-combo-phy.patch || die
 				return
 				;;
 			0033-regulator-add-acpi-support.patch)
@@ -338,13 +338,13 @@ src_prepare() {
 			0048-pinctrl-sky1-add-acpi-support.patch)
 				# Add bounded firmware group parsing and module-safe pin-group
 				# publication without suppressing conflicting configurations.
-				eapply "${FILESDIR}"/7.2.x/0048-pinctrl-sky1-add-audited-acpi-support.patch || die
+				eapply "${FILESDIR}"/0048-pinctrl-sky1-add-audited-acpi-support.patch || die
 				return
 				;;
 			0060-ACPI-thermal-bind-devfreq-cooling-devices-via-devfre.patch)
 				# Preserve ACPI devfreq cooling discovery without exposing or
 				# guessing the private devfreq-cooling implementation layout.
-				eapply "${FILESDIR}"/7.2.x/0060-acpi-thermal-bind-devfreq-cooling-devices-safely.patch || die
+				eapply "${FILESDIR}"/0060-acpi-thermal-bind-devfreq-cooling-devices-safely.patch || die
 				return
 				;;
 			0030-disable-acpi-pcie-devices.patch|\
@@ -399,76 +399,76 @@ src_prepare() {
 
 	# The post-vendor overlay series is authoritative and numerically ordered.
 	post_vendor_patches=(
-		"${FILESDIR}"/7.2.x/20050-topology-has-missing-cpufreq-ref.patch
+		"${FILESDIR}"/20050-topology-has-missing-cpufreq-ref.patch
 		"${FILESDIR}"/20060-acpi-processor-clarify-ignore-ppc-module-parameter.patch
 		"${FILESDIR}"/7.2.x/20065-cacheinfo-share-global-firmware-ids-across-levels.patch
 		"${FILESDIR}"/7.2.x/20070-resctrl-mpam-expose-proportional-bandwidth.patch
 		"${FILESDIR}"/7.2.x/30030-scmi-demote-unsupported-fastchannel-fallback.patch
 		"${FILESDIR}"/30090-scmi-hwmon-do-not-use-of-thermal-zones-on-acpi.patch
 		"${FILESDIR}"/30125-acpi-table-upgrade-add-disable-and-exclude-options.patch
-		"${FILESDIR}"/7.2.x/30127-acpi-thermal-filter-orion-o6-ectz-zero-readings.patch
-		"${FILESDIR}"/7.2.x/30128-acpi-thermal-retain-downstream-improvements.patch
+		"${FILESDIR}"/30127-acpi-thermal-filter-orion-o6-ectz-zero-readings.patch
+		"${FILESDIR}"/30128-acpi-thermal-retain-downstream-improvements.patch
 		"${FILESDIR}"/7.2.x/30129-thermal-cix-add-safe-ipa-support.patch
 		"${FILESDIR}"/30130-acpi-scope-cix-scmi-sta-quirk.patch
-		"${FILESDIR}"/7.2.x/30195-firmware-arm-scmi-use-rational-perf-frequency-conversion.patch
-		"${FILESDIR}"/7.2.x/30196-power-opp-accept-acpi-only-configurations.patch
-		"${FILESDIR}"/7.2.x/30200-pmdomain-read-provider-performance-state.patch
-		"${FILESDIR}"/7.2.x/40042-platform-acpi-resolve-named-irq-resources.patch
+		"${FILESDIR}"/30195-firmware-arm-scmi-use-rational-perf-frequency-conversion.patch
+		"${FILESDIR}"/30196-power-opp-accept-acpi-only-configurations.patch
+		"${FILESDIR}"/30200-pmdomain-read-provider-performance-state.patch
+		"${FILESDIR}"/40042-platform-acpi-resolve-named-irq-resources.patch
 		# CIX-QUESTIONED-PATCH: stock-firmware log demotion; upgraded DSDTs remove the duplicate.
 		"${FILESDIR}"/7.2.x/40046-acpi-demote-cix-sky1-ecam-duplicate-reservations.patch
 		"${FILESDIR}"/40052-pinctrl-sky1-validate-o6-camera-mclk-duplication.patch
-		"${FILESDIR}"/7.2.x/40055-gpio-pinctrl-enforce-sky1-pad-ownership.patch
+		"${FILESDIR}"/40055-gpio-pinctrl-enforce-sky1-pad-ownership.patch
 		"${FILESDIR}"/7.2.x/40056-soc-cix-add-safe-bus-performance-domain-driver.patch
 		"${FILESDIR}"/7.2.x/40070-soc-cix-arbitrate-acpi-pcie-models.patch
-		"${FILESDIR}"/7.2.x/40093-pci-cix-enable-root-port-io-window-assignment.patch
-		"${FILESDIR}"/7.2.x/50030-net-bridge-warn-for-missing-netfilter-on-first-device.patch
-		"${FILESDIR}"/7.2.x/50060-watchdog-sbsa-gwdt-use-cix-sky1-refresh-value.patch
+		"${FILESDIR}"/40093-pci-cix-enable-root-port-io-window-assignment.patch
+		"${FILESDIR}"/50030-net-bridge-warn-for-missing-netfilter-on-first-device.patch
+		"${FILESDIR}"/50060-watchdog-sbsa-gwdt-use-cix-sky1-refresh-value.patch
 		"${FILESDIR}"/7.2.x/50130-spi-cadence-add-audited-cix-acpi-support.patch
-		"${FILESDIR}"/7.2.x/60010-usb-cdns3-sky1-declare-phy-dependency.patch
-		"${FILESDIR}"/7.2.x/60020-usb-cdns3-fix-resume-order-and-v2-marker.patch
-		"${FILESDIR}"/7.2.x/60030-usb-cdns3-retain-phy-ownership-on-unwind-failure.patch
-		"${FILESDIR}"/7.2.x/60040-usb-cdns3-propagate-phy-mode-errors.patch
+		"${FILESDIR}"/60010-usb-cdns3-sky1-declare-phy-dependency.patch
+		"${FILESDIR}"/60020-usb-cdns3-fix-resume-order-and-v2-marker.patch
+		"${FILESDIR}"/60030-usb-cdns3-retain-phy-ownership-on-unwind-failure.patch
+		"${FILESDIR}"/60040-usb-cdns3-propagate-phy-mode-errors.patch
 		"${FILESDIR}"/60050-usb-xhci-plat-add-acpi-cadence-stream-context-opt-in.patch
 		"${FILESDIR}"/70020-drm-cix-gate-virtual-encoder-build.patch
 		# CIX-QUESTIONED-PATCH: optional extra DPTX stream-clock policy.
-		"${FILESDIR}"/7.2.x/70030-drm-cix-dptx-make-extra-stream-clocks-optional.patch
+		"${FILESDIR}"/70030-drm-cix-dptx-make-extra-stream-clocks-optional.patch
 		"${FILESDIR}"/70080-drm-cix-remove-unused-dptx-cadence-phy-kconfig.patch
 		"${FILESDIR}"/70105-drm-cix-linlon-dp-tighten-private-include-flags.patch
 		"${FILESDIR}"/70120-drm-cix-demote-internal-tbu-noop-logs.patch
 		"${FILESDIR}"/7.2.x/70130-drm-cix-retain-safe-display-improvements.patch
-		"${FILESDIR}"/7.2.x/70135-drm-cix-remove-unsafe-engineering-interfaces.patch
+		"${FILESDIR}"/70135-drm-cix-remove-unsafe-engineering-interfaces.patch
 		"${FILESDIR}"/7.2.x/70140-drm-cix-fix-gcc15-clang21-w1-findings.patch
 		"${FILESDIR}"/7.2.x/70150-drm-support-up-to-64-planes.patch
 		"${FILESDIR}"/70160-drm-cix-dptx-fix-audio-eld-and-shutdown.patch
-		"${FILESDIR}"/7.2.x/70170-drm-cix-linlon-propagate-aclk-errors.patch
-		"${FILESDIR}"/7.2.x/70180-drm-cix-dptx-propagate-reset-lookup-errors.patch
-		"${FILESDIR}"/7.2.x/70190-drm-cix-dptx-fix-aux-retry-accounting.patch
-		"${FILESDIR}"/7.2.x/70195-drm-cix-dptx-fix-mst-lock-leaks.patch
+		"${FILESDIR}"/70170-drm-cix-linlon-propagate-aclk-errors.patch
+		"${FILESDIR}"/70180-drm-cix-dptx-propagate-reset-lookup-errors.patch
+		"${FILESDIR}"/70190-drm-cix-dptx-fix-aux-retry-accounting.patch
+		"${FILESDIR}"/70195-drm-cix-dptx-fix-mst-lock-leaks.patch
 		"${FILESDIR}"/7.2.x/70200-drm-panthor-declare-scmi-perf-softdep.patch
 		"${FILESDIR}"/7.2.x/70990-media-cix-import-and-integrate-mvx-vpu-driver.patch
 		"${FILESDIR}"/71050-cix-mvx-enable-jpeg-mjpeg-devices.patch
 		"${FILESDIR}"/71060-cix-mvx-port-sky1p-reset-sequencing.patch
 		"${FILESDIR}"/71070-cix-mvx-set-scmi-perf-state-for-devfreq.patch
-		"${FILESDIR}"/7.2.x/71080-cix-mvx-uplift-selected-2026q2-fixes.patch
-		"${FILESDIR}"/7.2.x/71090-cix-mvx-uplift-p1-7.0-v1.0.2-core-fixes.patch
-		"${FILESDIR}"/7.2.x/71100-cix-mvx-uplift-p1-7.0-v1.0.2-session-api.patch
-		"${FILESDIR}"/7.2.x/71110-cix-mvx-fix-source-quality.patch
-		"${FILESDIR}"/7.2.x/71120-cix-mvx-harden-dma-firmware-lifetime-and-devfreq.patch
-		"${FILESDIR}"/7.2.x/71130-cix-mvx-remove-unsafe-kernel-buffer-dump.patch
+		"${FILESDIR}"/71080-cix-mvx-uplift-selected-2026q2-fixes.patch
+		"${FILESDIR}"/71090-cix-mvx-uplift-p1-7.0-v1.0.2-core-fixes.patch
+		"${FILESDIR}"/71100-cix-mvx-uplift-p1-7.0-v1.0.2-session-api.patch
+		"${FILESDIR}"/71110-cix-mvx-fix-source-quality.patch
+		"${FILESDIR}"/71120-cix-mvx-harden-dma-firmware-lifetime-and-devfreq.patch
+		"${FILESDIR}"/71130-cix-mvx-remove-unsafe-kernel-buffer-dump.patch
 		# CIX-QUESTIONED-PATCH: disabled; see the patch preamble.
 		# "${FILESDIR}"/7.2.x/71140-cix-mvx-add-rrc-dqp-session-controls.patch
-		"${FILESDIR}"/7.2.x/71150-cix-mvx-fix-single-planar-dmabuf-capture.patch
-		"${FILESDIR}"/7.2.x/71160-cix-mvx-harden-fault-and-lifecycle-recovery.patch
+		"${FILESDIR}"/71150-cix-mvx-fix-single-planar-dmabuf-capture.patch
+		"${FILESDIR}"/71160-cix-mvx-harden-fault-and-lifecycle-recovery.patch
 		"${FILESDIR}"/7.2.x/71500-misc-armchina-npu-import-sky1-driver.patch
 		"${FILESDIR}"/71510-misc-armchina-npu-harden-raw-register-io.patch
 		"${FILESDIR}"/71520-misc-armchina-npu-restrict-to-cix-sky1-v3.patch
 		"${FILESDIR}"/71530-misc-armchina-npu-harden-ownership-and-domains.patch
-		"${FILESDIR}"/7.2.x/71540-misc-armchina-npu-add-scmi-opp-devfreq.patch
-		"${FILESDIR}"/7.2.x/71550-misc-armchina-npu-balance-runtime-pm.patch
+		"${FILESDIR}"/71540-misc-armchina-npu-add-scmi-opp-devfreq.patch
+		"${FILESDIR}"/71550-misc-armchina-npu-balance-runtime-pm.patch
 		"${FILESDIR}"/71560-misc-armchina-npu-harden-userspace-abi-and-dma.patch
-		"${FILESDIR}"/7.2.x/71570-misc-armchina-npu-harden-fault-teardown-and-source-quality.patch
-		"${FILESDIR}"/7.2.x/71580-misc-armchina-npu-link-devfreq-providers.patch
-		"${FILESDIR}"/7.2.x/71590-misc-armchina-npu-use-scmi-performance-states.patch
+		"${FILESDIR}"/71570-misc-armchina-npu-harden-fault-teardown-and-source-quality.patch
+		"${FILESDIR}"/71580-misc-armchina-npu-link-devfreq-providers.patch
+		"${FILESDIR}"/71590-misc-armchina-npu-use-scmi-performance-states.patch
 		"${FILESDIR}"/7.2.x/71600-misc-armchina-npu-add-version-matched-r2p0-backend.patch
 		"${FILESDIR}"/71610-misc-armchina-npu-harden-descriptor-and-global-controls.patch
 		"${FILESDIR}"/71620-misc-armchina-npu-fix-noncoherent-acpi-dma.patch
@@ -479,25 +479,25 @@ src_prepare() {
 		"${FILESDIR}"/71670-misc-armchina-npu-bind-page-backed-dma-bufs.patch
 		"${FILESDIR}"/71680-misc-armchina-npu-import-fragmented-dma-bufs.patch
 		"${FILESDIR}"/7.2.x/71690-misc-armchina-npu-share-client-lifetime.patch
-		"${FILESDIR}"/7.2.x/71695-misc-armchina-npu-annotate-locking-guards.patch
+		"${FILESDIR}"/71695-misc-armchina-npu-annotate-locking-guards.patch
 		"${FILESDIR}"/71700-misc-armchina-npu-keep-v3-tcbs-in-asid0.patch
-		"${FILESDIR}"/7.2.x/71710-misc-armchina-npu-recover-closing-command-pools.patch
+		"${FILESDIR}"/71710-misc-armchina-npu-recover-closing-command-pools.patch
 		"${FILESDIR}"/72000-media-cix-import-armcb-isp-driver.patch
 		"${FILESDIR}"/72010-media-cix-harden-armcb-isp-platform-subdevices.patch
 		"${FILESDIR}"/72015-media-cix-harden-armcb-isp-v4l2-streaming.patch
 		"${FILESDIR}"/72020-media-cix-harden-armcb-isp-dma-legacy-abi.patch
-		"${FILESDIR}"/7.2.x/72022-media-cix-handle-subdevice-probe-deferral.patch
+		"${FILESDIR}"/72022-media-cix-handle-subdevice-probe-deferral.patch
 		"${FILESDIR}"/7.2.x/72025-media-cix-coordinate-ddr-low-power-with-isp.patch
-		"${FILESDIR}"/7.2.x/72030-media-cix-port-isp-to-linux-7.2.patch
-		"${FILESDIR}"/7.2.x/73050-sound-soc-cix-harden-audio-paths.patch
+		"${FILESDIR}"/72030-media-cix-port-isp-to-linux-7.2.patch
+		"${FILESDIR}"/73050-sound-soc-cix-harden-audio-paths.patch
 		"${FILESDIR}"/7.2.x/73060-sound-cix-declare-runtime-provider-dependencies.patch
-		"${FILESDIR}"/7.2.x/73070-alsa-hda-cix-configure-jack-polling.patch
+		"${FILESDIR}"/73070-alsa-hda-cix-configure-jack-polling.patch
 		"${FILESDIR}"/80000-pci-rtl8126-disable-unreadable-vpd-quietly.patch
 		"${FILESDIR}"/7.2.x/80010-rtw89-disable-hw-rfkill-polling-on-orion-o6.patch
 		"${FILESDIR}"/80015-bluetooth-btrtl-return-register-read-error.patch
-		"${FILESDIR}"/7.2.x/80020-rtw89-check-acpi-dsm-before-evaluating.patch
+		"${FILESDIR}"/80020-rtw89-check-acpi-dsm-before-evaluating.patch
 		"${FILESDIR}"/7.2.x/80025-cadence-macb-add-sky1-firmware-matches.patch
-		"${FILESDIR}"/7.2.x/80030-net-realtek-import-r8126-driver.patch
+		"${FILESDIR}"/80030-net-realtek-import-r8126-driver.patch
 		# CIX-QUESTIONED-PATCH: comment this entry to omit the CPU-affinity policy.
 		"${FILESDIR}"/80031-net-realtek-r8126-prefer-performance-core-irqs.patch
 		"${FILESDIR}"/80032-net-realtek-r8126-remove-vendor-engineering-interfaces.patch
@@ -518,8 +518,8 @@ src_prepare() {
 		esac
 	done
 	if use radxa-menu; then
-		eapply "${FILESDIR}"/7.2.x/90050-arm64-cix-add-radxa-orion-board-profiles.patch || die
-		eapply "${FILESDIR}"/7.2.x/90060-arm64-cix-model-orion-acpi-infrastructure.patch || die
+		eapply "${FILESDIR}"/90050-arm64-cix-add-radxa-orion-board-profiles.patch || die
+		eapply "${FILESDIR}"/90060-arm64-cix-model-orion-acpi-infrastructure.patch || die
 	fi
 	eapply \
 		"${FILESDIR}"/7.2.x/90096-soc-cix-add-firmware-scratch-diagnostics.patch \

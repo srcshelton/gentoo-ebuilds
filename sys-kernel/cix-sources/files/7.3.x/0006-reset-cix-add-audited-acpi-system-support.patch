@@ -1,0 +1,354 @@
+diff --git a/drivers/reset/Kconfig b/drivers/reset/Kconfig
+--- a/drivers/reset/Kconfig
++++ b/drivers/reset/Kconfig
+@@ -307,9 +307,14 @@ config RESET_SIMPLE
+ config RESET_SKY1
+ 	bool "Cix Sky1 reset controller"
+ 	depends on ARCH_CIX || COMPILE_TEST
++	depends on ACPI || OF
++	select MFD_SYSCON
+ 	select REGMAP_MMIO
+ 	help
+-	  This enables the reset controller for Cix Sky1.
++	  Enable the system and FCH reset controllers on Cix Sky1 SoCs.
++	  The system controller shares its register map with the system CRU;
++	  the FCH controller maps only its dedicated reset registers.
++	  Both device-tree and ACPI firmware descriptions are supported.
+ 
+ config RESET_SKY1_AUDSS
+ 	tristate "Cix Sky1 Audio Subsystem reset controller"
+diff --git a/drivers/reset/reset-sky1.c b/drivers/reset/reset-sky1.c
+--- a/drivers/reset/reset-sky1.c
++++ b/drivers/reset/reset-sky1.c
+@@ -6,11 +6,16 @@
+  * Author: Jerry Zhu <jerry.zhu@cixtech.com>
+  */
+ 
++#include <linux/acpi.h>
+ #include <linux/delay.h>
++#include <linux/device/bus.h>
++#include <linux/device/devres.h>
++#include <linux/ioport.h>
+ #include <linux/mfd/syscon.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/property.h>
+ #include <linux/regmap.h>
+ #include <linux/reset-controller.h>
+ 
+@@ -28,6 +33,8 @@ struct sky1_src_signal {
+ struct sky1_src_variant {
+ 	const struct sky1_src_signal *signals;
+ 	unsigned int signals_num;
++	bool shared_regmap;
++	resource_size_t mmio_size;
+ };
+ 
+ struct sky1_src {
+@@ -208,6 +215,7 @@ static const struct sky1_src_signal sky1_src_signals[] = {
+ static const struct sky1_src_variant variant_sky1 = {
+ 	.signals = sky1_src_signals,
+ 	.signals_num = ARRAY_SIZE(sky1_src_signals),
++	.shared_regmap = true,
+ };
+ 
+ enum {
+@@ -216,6 +224,8 @@ enum {
+ 	FCH_SW_XSPI			= 0x10,
+ };
+ 
++#define SKY1_FCH_RESET_MMIO_SIZE	(FCH_SW_XSPI + sizeof(u32))
++
+ static const struct sky1_src_signal sky1_src_fch_signals[] = {
+ 	/* resets for fch_sw_rst_func */
+ 	[SW_I3C0_RST_FUNC_G_N]	= { FCH_SW_RST_FUNC, BIT(0) },
+@@ -256,6 +266,7 @@ static const struct sky1_src_signal sky1_src_fch_signals[] = {
+ static const struct sky1_src_variant variant_sky1_fch = {
+ 	.signals = sky1_src_fch_signals,
+ 	.signals_num = ARRAY_SIZE(sky1_src_fch_signals),
++	.mmio_size = SKY1_FCH_RESET_MMIO_SIZE,
+ };
+ 
+ static struct sky1_src *to_sky1_src(struct reset_controller_dev *rcdev)
+@@ -267,8 +278,17 @@ static int sky1_reset_set(struct reset_controller_dev *rcdev,
+ 			  unsigned long id, bool assert)
+ {
+ 	struct sky1_src *sky1src = to_sky1_src(rcdev);
+-	const struct sky1_src_signal *signal = &sky1src->signals[id];
+-	unsigned int value = assert ? 0 : signal->bit;
++	const struct sky1_src_signal *signal;
++	unsigned int value;
++
++	if (id >= rcdev->nr_resets)
++		return -EINVAL;
++
++	signal = &sky1src->signals[id];
++	if (!signal->bit)
++		return -EINVAL;
++
++	value = assert ? 0 : signal->bit;
+ 
+ 	return regmap_update_bits(sky1src->regmap,
+ 				  signal->offset, signal->bit, value);
+@@ -277,7 +297,12 @@ static int sky1_reset_set(struct reset_controller_dev *rcdev,
+ static int sky1_reset_assert(struct reset_controller_dev *rcdev,
+ 			     unsigned long id)
+ {
+-	sky1_reset_set(rcdev, id, true);
++	int ret;
++
++	ret = sky1_reset_set(rcdev, id, true);
++	if (ret)
++		return ret;
++
+ 	usleep_range(SKY1_RESET_SLEEP_MIN_US,
+ 		     SKY1_RESET_SLEEP_MAX_US);
+ 	return 0;
+@@ -286,7 +311,12 @@ static int sky1_reset_assert(struct reset_controller_dev *rcdev,
+ static int sky1_reset_deassert(struct reset_controller_dev *rcdev,
+ 			       unsigned long id)
+ {
+-	sky1_reset_set(rcdev, id, false);
++	int ret;
++
++	ret = sky1_reset_set(rcdev, id, false);
++	if (ret)
++		return ret;
++
+ 	usleep_range(SKY1_RESET_SLEEP_MIN_US,
+ 		     SKY1_RESET_SLEEP_MAX_US);
+ 	return 0;
+@@ -295,19 +325,34 @@ static int sky1_reset_deassert(struct reset_controller_dev *rcdev,
+ static int sky1_reset(struct reset_controller_dev *rcdev,
+ 		      unsigned long id)
+ {
+-	sky1_reset_assert(rcdev, id);
+-	sky1_reset_deassert(rcdev, id);
+-	return 0;
++	int ret;
++
++	ret = sky1_reset_assert(rcdev, id);
++	if (ret)
++		return ret;
++
++	return sky1_reset_deassert(rcdev, id);
+ }
+ 
+ static int sky1_reset_status(struct reset_controller_dev *rcdev,
+ 			     unsigned long id)
+ {
+-	unsigned int value = 0;
+ 	struct sky1_src *sky1src = to_sky1_src(rcdev);
+-	const struct sky1_src_signal *signal = &sky1src->signals[id];
++	const struct sky1_src_signal *signal;
++	unsigned int value;
++	int ret;
++
++	if (id >= rcdev->nr_resets)
++		return -EINVAL;
++
++	signal = &sky1src->signals[id];
++	if (!signal->bit)
++		return -EINVAL;
++
++	ret = regmap_read(sky1src->regmap, signal->offset, &value);
++	if (ret)
++		return ret;
+ 
+-	regmap_read(sky1src->regmap, signal->offset, &value);
+ 	return !(value & signal->bit);
+ }
+ 
+@@ -315,26 +360,142 @@ static const struct reset_control_ops sky1_src_ops = {
+ 	.reset    = sky1_reset,
+ 	.assert   = sky1_reset_assert,
+ 	.deassert = sky1_reset_deassert,
+-	.status   = sky1_reset_status
++	.status   = sky1_reset_status,
++};
++
++struct sky1_src_regmap_match {
++	struct device *consumer;
++	resource_size_t start;
++	resource_size_t size;
+ };
+ 
++static int sky1_src_match_regmap(struct device *candidate, const void *data)
++{
++	const struct sky1_src_regmap_match *match = data;
++	struct platform_device *pdev = to_platform_device(candidate);
++	struct acpi_device *adev = ACPI_COMPANION(candidate);
++	struct resource *res;
++
++	if (candidate == match->consumer || !adev ||
++	    !acpi_dev_hid_uid_match(adev, "CIXHA018", NULL))
++		return 0;
++
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	return res && res->start == match->start &&
++	       resource_size(res) == match->size;
++}
++
++static struct regmap *sky1_src_shared_regmap(struct device *dev,
++					     struct resource *res)
++{
++	struct sky1_src_regmap_match match = {
++		.consumer = dev,
++		.start = res->start,
++		.size = resource_size(res),
++	};
++	struct device *supplier, *duplicate;
++	struct regmap *regmap;
++
++	supplier = bus_find_device(&platform_bus_type, NULL, &match,
++				   sky1_src_match_regmap);
++	if (!supplier)
++		return ERR_PTR(-EPROBE_DEFER);
++
++	duplicate = bus_find_device(&platform_bus_type, supplier, &match,
++				    sky1_src_match_regmap);
++	if (duplicate) {
++		put_device(duplicate);
++		put_device(supplier);
++		return ERR_PTR(-EINVAL);
++	}
++
++	device_lock(supplier);
++	if (supplier->links.status == DL_DEV_UNBINDING) {
++		regmap = ERR_PTR(-EPROBE_DEFER);
++	} else if (!device_link_add(dev, supplier,
++				    DL_FLAG_AUTOPROBE_CONSUMER)) {
++		regmap = ERR_PTR(-EINVAL);
++	} else if (!device_is_bound(supplier) ||
++		   supplier->links.status != DL_DEV_DRIVER_BOUND) {
++		regmap = ERR_PTR(-EPROBE_DEFER);
++	} else {
++		regmap = dev_get_regmap(supplier, NULL);
++		if (!regmap)
++			regmap = ERR_PTR(-EPROBE_DEFER);
++	}
++	device_unlock(supplier);
++
++	put_device(supplier);
++	return regmap;
++}
++
++static struct regmap *sky1_src_private_regmap(struct platform_device *pdev,
++					      struct resource *res,
++					     resource_size_t size)
++{
++	struct device *dev = &pdev->dev;
++	struct resource window = *res;
++	const struct regmap_config config = {
++		.reg_bits = 32,
++		.val_bits = 32,
++		.reg_stride = 4,
++		.max_register = FCH_SW_XSPI,
++		.name = "sky1-reset",
++	};
++	void __iomem *base;
++
++	if (size != SKY1_FCH_RESET_MMIO_SIZE || res->end < res->start ||
++	    !resource_size(res) || resource_size(res) < size)
++		return ERR_PTR(-EINVAL);
++
++	window.end = window.start + size - 1;
++	base = devm_ioremap_resource(dev, &window);
++	if (IS_ERR(base))
++		return ERR_CAST(base);
++
++	return devm_regmap_init_mmio(dev, base, &config);
++}
++
++static struct regmap *sky1_src_get_regmap(struct platform_device *pdev,
++					  const struct sky1_src_variant *variant)
++{
++	struct device *dev = &pdev->dev;
++	struct resource *res;
++
++	if (dev->of_node)
++		return device_node_to_regmap(dev->of_node);
++
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	if (!res)
++		return ERR_PTR(-ENOENT);
++	if (res->end < res->start || !resource_size(res))
++		return ERR_PTR(-EINVAL);
++
++	if (variant->shared_regmap)
++		return sky1_src_shared_regmap(dev, res);
++
++	return sky1_src_private_regmap(pdev, res, variant->mmio_size);
++}
++
+ static int sky1_reset_probe(struct platform_device *pdev)
+ {
+ 	struct sky1_src *sky1src;
+ 	struct device *dev = &pdev->dev;
+ 	const struct sky1_src_variant *variant;
++	int ret;
+ 
+ 	sky1src = devm_kzalloc(dev, sizeof(*sky1src), GFP_KERNEL);
+ 	if (!sky1src)
+ 		return -ENOMEM;
+ 
+-	variant = of_device_get_match_data(dev);
++	variant = device_get_match_data(dev);
++	if (!variant)
++		return dev_err_probe(dev, -ENODEV, "missing reset variant\n");
+ 
+-	sky1src->regmap = device_node_to_regmap(dev->of_node);
+-	if (IS_ERR(sky1src->regmap)) {
++	sky1src->regmap = sky1_src_get_regmap(pdev, variant);
++	if (IS_ERR(sky1src->regmap))
+ 		return dev_err_probe(dev, PTR_ERR(sky1src->regmap),
+-				     "Unable to get sky1-src regmap");
+-	}
++				     "failed to get reset regmap\n");
+ 
+ 	sky1src->signals = variant->signals;
+ 	sky1src->rcdev.owner     = THIS_MODULE;
+@@ -343,7 +504,16 @@ static int sky1_reset_probe(struct platform_device *pdev)
+ 	sky1src->rcdev.of_node   = dev->of_node;
+ 	sky1src->rcdev.dev       = dev;
+ 
+-	return devm_reset_controller_register(dev, &sky1src->rcdev);
++	ret = devm_reset_controller_register(dev, &sky1src->rcdev);
++	if (ret)
++		return ret;
++
++#ifdef CONFIG_ACPI
++	if (has_acpi_companion(dev))
++		acpi_dev_clear_dependencies(ACPI_COMPANION(dev));
++#endif
++
++	return 0;
+ }
+ 
+ static const struct of_device_id sky1_sysreg_of_match[] = {
+@@ -353,14 +523,23 @@ static const struct of_device_id sky1_sysreg_of_match[] = {
+ };
+ MODULE_DEVICE_TABLE(of, sky1_sysreg_of_match);
+ 
++static const struct acpi_device_id sky1_reset_acpi_match[] = {
++	{ "CIXHA020", .driver_data = (kernel_ulong_t)&variant_sky1 },
++	{ "CIXHA021", .driver_data = (kernel_ulong_t)&variant_sky1_fch },
++	{},
++};
++MODULE_DEVICE_TABLE(acpi, sky1_reset_acpi_match);
++
+ static struct platform_driver sky1_reset_driver = {
+ 	.probe	= sky1_reset_probe,
+ 	.driver = {
+ 		.name		= "cix,sky1-rst",
++		.suppress_bind_attrs = true,
+ 		.of_match_table = sky1_sysreg_of_match,
++		.acpi_match_table = ACPI_PTR(sky1_reset_acpi_match),
+ 	},
+ };
+-module_platform_driver(sky1_reset_driver)
++module_platform_driver(sky1_reset_driver);
+ 
+ MODULE_AUTHOR("Jerry Zhu <jerry.zhu@cixtech.com>");
+ MODULE_DESCRIPTION("Cix Sky1 reset driver");
