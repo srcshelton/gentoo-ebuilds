@@ -675,6 +675,14 @@ jobs:
             --distdir "${distdir}" \
             "${KERNEL_EBUILD}" \
             "${uapi_preimage_dir}"
+          if [[ ${KERNEL_LINE} == 6.18 || ${KERNEL_LINE} == 7.3 ]]; then
+            python3 .github/scripts/cix-sources/test-linlondp-acpi-components.py "${source_dir}"
+            python3 .github/scripts/test-cix-dpu-sequencing.py \
+              --kernel-tree "${source_dir}" --work-dir "${work_root}/dpu-tests"
+            python3 .github/scripts/test-cix-trm-restrictions.py \
+              --kernel-tree "${source_dir}" --work-dir "${work_root}/trm-tests"
+          fi
+
           expected_uapi=()
           if [[ ${KERNEL_LINE} == 7.2 || ${KERNEL_LINE} == 7.3 ]]; then
             expected_uapi=(sys-kernel/cix-headers/files/7.1-cix-sof-topology-tokens.patch)
