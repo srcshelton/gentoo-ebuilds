@@ -82,6 +82,8 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="also append compact matrix values to this GitHub output file",
     )
+    parser.add_argument("--o6-ssdt-qualification", action="store_true",
+                        help="also build the firmware 1.2 O6 64 KiB SSDT-only qualification images")
     return parser.parse_args()
 
 
@@ -169,7 +171,9 @@ def select_ebuilds(package_dir: Path) -> list[dict[str, object]]:
     return result
 
 
-def expand_build_matrix(selected: list[dict[str, object]]) -> dict[str, object]:
+def expand_build_matrix(
+    selected: list[dict[str, object]], *, o6_ssdt_qualification: bool = False
+) -> dict[str, object]:
     include = []
     for kernel in selected:
         for board in BOARD_PROFILES:
@@ -199,6 +203,14 @@ def expand_build_matrix(selected: list[dict[str, object]]) -> dict[str, object]:
                         )
                     entry.update(flavour)
                     include.append(entry)
+    if o6_ssdt_qualification:
+        candidates = [row for row in include if row["line"] in {"6.18", "7.3"}
+                      and row["board_package"] == "o6-acpi-fw1.2-arm64-64k"]
+        if {row["line"] for row in candidates} != {"6.18", "7.3"}:
+            raise SystemExit("O6 SSDT-only qualification requires the 6.18 and 7.3 candidates")
+        for row in candidates:
+            include.append(dict(row, board_package=row["board_package"] + "-ssdt",
+                                acpi_table_upgrade="ssdt", acpi_initramfs_profile="initramfs"))
     return {"include": include}
 
 
@@ -236,7 +248,7 @@ def main() -> None:
     args = parse_args()
     selected = select_ebuilds(args.package_dir)
     matrices = {
-        "build": expand_build_matrix(selected),
+        "build": expand_build_matrix(selected, o6_ssdt_qualification=args.o6_ssdt_qualification),
         "validation": {"include": selected},
         "ubuntu_config": expand_ubuntu_config_matrix(selected),
     }

@@ -65,7 +65,14 @@ jobs:
       - name: Build matrix
         id: matrix
         shell: bash
-        run: .github/scripts/discover-cix-matrix.py --github-output "${GITHUB_OUTPUT}"
+        env:
+          O6_SSDT_QUALIFICATION: ${{ github.event_name == 'push' && github.ref == 'refs/heads/codex/orion-release-integration' }}
+        run: |
+          args=(--github-output "${GITHUB_OUTPUT}")
+          if [[ ${O6_SSDT_QUALIFICATION} == true ]]; then
+            args+=(--o6-ssdt-qualification)
+          fi
+          .github/scripts/discover-cix-matrix.py "${args[@]}"
 
   preflight:
     name: Validate workflow helpers
@@ -701,7 +708,7 @@ jobs:
             "${NPU_ABI}"
 
   build:
-    name: Build ${{ matrix.version }} ${{ matrix.board_profile }} ${{ matrix.config_flavour }} firmware ${{ matrix.firmware }} debs
+    name: Build ${{ matrix.version }} ${{ matrix.board_profile }} ${{ matrix.config_flavour }} firmware ${{ matrix.firmware }} debs${{ endsWith(matrix.board_package, '-ssdt') && ' (SSDT-only)' || '' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
     needs:
@@ -1405,7 +1412,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     needs: assemble
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref != 'refs/heads/codex/orion-release-integration' }}
     permissions:
       contents: write
     steps:

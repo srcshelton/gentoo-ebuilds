@@ -59,6 +59,25 @@ class PackageTests(unittest.TestCase):
             for ebuild in package.iterdir():
                 ebuild.unlink()
 
+    def test_o6_ssdt_qualification(self):
+        package = self.work / "ebuilds"
+        package.mkdir()
+        for version in ("6.18.66", "7.2.15", "7.3.7"):
+            (package / f"cix-sources-{version}.ebuild").touch()
+        selected = MATRIX.select_ebuilds(package)
+        defaults = MATRIX.expand_build_matrix(selected)["include"]
+        rows = MATRIX.expand_build_matrix(selected, o6_ssdt_qualification=True)["include"]
+        self.assertEqual(len(defaults), 24)
+        self.assertEqual(rows[:24], defaults)
+        self.assertEqual(len({(row["pv"], row["board_package"]) for row in rows}), 26)
+        expected = [
+            dict(row, board_package="o6-acpi-fw1.2-arm64-64k-ssdt",
+                 acpi_table_upgrade="ssdt", acpi_initramfs_profile="initramfs")
+            for row in defaults if row["line"] in {"6.18", "7.3"}
+            and row["board_package"] == "o6-acpi-fw1.2-arm64-64k"
+        ]
+        self.assertEqual(rows[24:], expected)
+
     def test_flavours_and_firmware_names(self):
         rows = self.matrix()["include"]
         self.assertEqual(len(rows), 16)
