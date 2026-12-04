@@ -812,7 +812,12 @@ if [[ ${kernel_line} == 7.2 || ${kernel_line} == 7.3 ]]; then
 	make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 olddefconfig
 	require_config "${build_dir}/.config" 'CONFIG_ARM64_MPAM=y'
 	require_config "${build_dir}/.config" 'CONFIG_RESCTRL_FS=y'
-	require_config "${build_dir}/.config" 'CONFIG_ARM64_MPAM_RESCTRL_FS=y'
+	if [[ ${kernel_line} == 7.2 ]]; then
+		require_config "${build_dir}/.config" 'CONFIG_ARM64_MPAM_RESCTRL_FS=y'
+	else
+		require_config "${build_dir}/.config" 'CONFIG_ARM64_MPAM_DRIVER=y'
+		require_config "${build_dir}/.config" 'CONFIG_ARCH_HAS_CPU_RESCTRL=y'
+	fi
 	require_config "${build_dir}/.config" \
 		'CONFIG_INITRAMFS_SOURCE="/usr/src/linux/cix-acpi-table-upgrade/o6/1.2/initramfs-dsdt.list"'
 
