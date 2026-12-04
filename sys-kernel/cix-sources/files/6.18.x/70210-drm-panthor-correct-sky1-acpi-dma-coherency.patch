@@ -1,0 +1,124 @@
+soc: cix: correct the Sky1 GPU ACPI DMA coherency attribute
+
+The Sky1 GPU can use ACE-Lite as a hardware protocol without providing
+CPU cache snooping. A coherent DMA attribute from firmware suppresses
+required cache maintenance and also affects Panthor's mappings.
+
+Clear the ACPI attribute before the platform device is created. Retain
+the ACE-Lite protocol when supported on the Sky1 ACPI path, independent
+of the DMA attribute and Panthor's software reporting.
+
+Link: https://github.com/armbian/build/pull/11673
+
+diff --git a/drivers/gpu/drm/panthor/panthor_gpu.c b/drivers/gpu/drm/panthor/panthor_gpu.c
+--- a/drivers/gpu/drm/panthor/panthor_gpu.c
++++ b/drivers/gpu/drm/panthor/panthor_gpu.c
+@@ -3,6 +3,7 @@
+ /* Copyright 2019 Linaro, Ltd., Rob Herring <robh@kernel.org> */
+ /* Copyright 2019 Collabora ltd. */
+ 
++#include <linux/acpi.h>
+ #include <linux/bitfield.h>
+ #include <linux/bitmap.h>
+ #include <linux/delay.h>
+@@ -48,8 +49,24 @@ struct panthor_gpu {
+ 
+ static void panthor_gpu_coherency_set(struct panthor_device *ptdev)
+ {
+-	gpu_write(ptdev, GPU_COHERENCY_PROTOCOL,
+-		  ptdev->coherent ? GPU_COHERENCY_ACE_LITE : GPU_COHERENCY_NONE);
++	u32 protocol = ptdev->coherent ? GPU_COHERENCY_ACE_LITE :
++				      GPU_COHERENCY_NONE;
++#ifdef CONFIG_ACPI
++	struct acpi_table_header *header;
++
++	/* The Sky1 bus protocol is independent of CPU DMA coherency. */
++	if (has_acpi_companion(ptdev->base.dev) && panthor_is_cix_sky1(ptdev) &&
++	    ACPI_SUCCESS(acpi_get_table(ACPI_SIG_MCFG, 0, &header))) {
++		if (!memcmp(header->oem_id, "CIXTEK", ACPI_OEM_ID_SIZE) &&
++		    !memcmp(header->oem_table_id, "SKY1EDK2", ACPI_OEM_TABLE_ID_SIZE) &&
++		    (gpu_read(ptdev, GPU_COHERENCY_FEATURES) &
++		     GPU_COHERENCY_PROT_BIT(ACE_LITE)))
++			protocol = GPU_COHERENCY_ACE_LITE;
++		acpi_put_table(header);
++	}
++#endif
++
++	gpu_write(ptdev, GPU_COHERENCY_PROTOCOL, protocol);
+ }
+ 
+ static void panthor_gpu_irq_handler(struct panthor_device *ptdev, u32 status)
+diff --git a/drivers/soc/cix/Kconfig b/drivers/soc/cix/Kconfig
+--- a/drivers/soc/cix/Kconfig
++++ b/drivers/soc/cix/Kconfig
+@@ -59,6 +59,12 @@ config CIX_ACPI_USB_SCAN
+ 	  one model, the helper either stands down or allows the vendor-only
+ 	  devices to enumerate unchanged.
+ 
++config CIX_ACPI_GPU_SCAN
++	def_bool ARCH_CIX && ACPI
++	help
++	  Correct the Sky1 GPU's DMA coherency attribute during ACPI
++	  enumeration, before the platform device is configured.
++
+ config CIX_DDR_LP
+ 	tristate "CIX Sky1 DDR low-power policy"
+ 	depends on ARCH_CIX || COMPILE_TEST
+diff --git a/drivers/soc/cix/Makefile b/drivers/soc/cix/Makefile
+--- a/drivers/soc/cix/Makefile
++++ b/drivers/soc/cix/Makefile
+@@ -4,5 +4,6 @@ obj-$(CONFIG_CIX_ACPI_RESOURCE_LOOKUP)	+= cix-acpi-resource-lookup.o
+ obj-$(CONFIG_CIX_HIFI5_COMMON)		+= cix-hifi5.o
+ obj-$(CONFIG_CIX_ACPI_PCIE_SCAN)		+= cix-acpi-pcie-scan.o
+ obj-$(CONFIG_CIX_ACPI_USB_SCAN)		+= cix-acpi-usb-scan.o
++obj-$(CONFIG_CIX_ACPI_GPU_SCAN)		+= cix-acpi-gpu-scan.o
+ obj-$(CONFIG_CIX_DDR_LP)		+= cix-ddr-lp.o
+ obj-$(CONFIG_CIX_BUS_PERF)		+= cix-bus-perf.o
+diff --git a/drivers/soc/cix/cix-acpi-gpu-scan.c b/drivers/soc/cix/cix-acpi-gpu-scan.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/soc/cix/cix-acpi-gpu-scan.c
+@@ -0,0 +1,43 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <linux/acpi.h>
++#include <linux/init.h>
++
++static int sky1_gpu_scan_attach(struct acpi_device *adev,
++			       const struct acpi_device_id *id)
++{
++	if (adev->flags.coherent_dma) {
++		adev->flags.coherent_dma = 0;
++		dev_info(&adev->dev, "Sky1: treating GPU DMA as non-coherent\n");
++	}
++	return 0; /* Leave normal platform device creation in place. */
++}
++
++static const struct acpi_device_id sky1_gpu_scan_ids[] = {
++	{ "CIXH5000", 0 },
++	{ }
++};
++
++static struct acpi_scan_handler sky1_gpu_scan_handler = {
++	.ids = sky1_gpu_scan_ids,
++	.attach = sky1_gpu_scan_attach,
++};
++
++static int __init sky1_gpu_acpi_init(void)
++{
++	struct acpi_table_header *header;
++	bool sky1;
++
++	if (acpi_disabled ||
++	    ACPI_FAILURE(acpi_get_table(ACPI_SIG_MCFG, 0, &header)))
++		return 0;
++
++	sky1 = !memcmp(header->oem_id, "CIXTEK", ACPI_OEM_ID_SIZE) &&
++	       !memcmp(header->oem_table_id, "SKY1EDK2", ACPI_OEM_TABLE_ID_SIZE);
++	acpi_put_table(header);
++	if (!sky1)
++		return 0;
++
++	return acpi_scan_add_handler(&sky1_gpu_scan_handler);
++}
++/* Register before the ACPI subsystem enumerates the GPU. */
++arch_initcall(sky1_gpu_acpi_init);
