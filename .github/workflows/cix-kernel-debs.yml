@@ -956,6 +956,7 @@ jobs:
             --hardware-profile full
             --cix-patches yes
             --with-npu
+            --with-edp
             --require-npu-abi "${NPU_ABI}"
             --apply
           )
@@ -972,6 +973,8 @@ jobs:
             "${build_dir}/.config"
 
           "${source_dir}/scripts/config" --file "${build_dir}/.config" \
+            --disable ARM_SCMI_RAW_MODE_SUPPORT \
+            --disable ARM_SCMI_RAW_MODE_SUPPORT_COEX \
             --disable DEBUG_INFO \
             --disable DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT \
             --disable DEBUG_INFO_DWARF4 \
@@ -1074,6 +1077,8 @@ jobs:
           # Both states provide the required userspace governor.
           require_enabled_config DEVFREQ_GOV_USERSPACE
           for symbol in \
+            PWM_SKY1 \
+            BACKLIGHT_PWM \
             REGULATOR_FIXED_VOLTAGE \
             MEDIA_SUPPORT \
             VIDEO_DEV \
@@ -1081,6 +1086,8 @@ jobs:
             require_enabled_config "${symbol}"
           done
           for symbol in \
+            ARM_SCMI_RAW_MODE_SUPPORT \
+            ARM_SCMI_RAW_MODE_SUPPORT_COEX \
             "${opposite_board_symbol}" \
             CIX_RADXA_ORION_DT \
             ARMCHINA_NPU_ARCH_V1 \

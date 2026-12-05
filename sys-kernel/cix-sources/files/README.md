@@ -173,6 +173,10 @@ The NPU remains an explicit `--with-npu` choice. An internal
 eDP panel is separately enabled with `--with-edp`; `--with-touchscreen` adds
 that eDP support and the upstream
 [Goodix I2C driver](https://github.com/torvalds/linux/blob/v7.1/drivers/input/touchscreen/goodix.c).
+The published ACPI kernel packages include the eDP PWM and backlight
+drivers. On O6 firmware 1.2 the DP2 device depends on the eDP panel,
+which depends on the backlight. These drivers are needed to complete
+that probe chain even with an external display.
 The current ACPI profiles do not
 enumerate the O6 touch controller, and O6N does not expose the same panel
 wiring, so this option prepares driver support rather than creating a missing
@@ -356,6 +360,16 @@ separate copies exist.
   open-source userspace needed to operate every accelerator.
 - Radxa firmware 1.3 does not expose the firmware-1.2 PCIe SMMU topology. A
   kernel option cannot create a missing firmware IORT node.
+- Leave PCIe translation and ATS at their kernel defaults. The retired
+  `arm-smmu-v3.cix_sky1_pcie_quirks` and
+  `arm-smmu-v3.cix_sky1_pcie_ats_override` options have no handler on the
+  maintained 6.18 and 7.3 lines. The PCI root uses the IORT mapping and the
+  endpoint negotiates ATS through the normal PCI/IOMMU path.
+  Stock O6 1.2.4 ACPI lacks PCI I/O windows. The maintained full profile
+  restores the five historical bridge windows and their firmware control
+  methods. Devices on the stock profile can use their assigned memory BARs.
+- Release packages disable the SCMI raw debug interface and its coexistence
+  mode. Normal SCMI protocol devices continue to use the kernel drivers.
 - Alternative firmware may expose a different ACPI device model. Boot once
   with `acpi_table_upgrade=off` if its compatibility is not already known.
 - On Linux 7.2, the O6/O6N firmware-1.2 full DSDT profile contains an MPAM
