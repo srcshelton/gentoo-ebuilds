@@ -6,7 +6,22 @@ config, modules and required boot initrd. Preserve the default boot entry.
 At the board, check the known-good Image hash, matching modules, actual
 GRUB title, independent serial input and capture from firmware onwards,
 and human-controlled recovery. Record the root GPT PARTUUID from the
-known-good installation. Select the candidate manually once.
+known-good installation. Confirm the recovery entry by its actual release
+and Image hash before selecting a candidate. A menu label can be reused for
+another Image.
+
+On stock BIOS 1.2.4, require evidence that the exact candidate protects the
+firmware-owned HiFi5 aperture before Linux can allocate from it. Hold any
+candidate without that protection, including one that already reached login.
+
+For an admitted candidate, open a fresh normal GRUB command prompt with `c`.
+When the kit supplies a guarded `qualify-v2.cfg`, clear `o6_candidate_status`
+with `unset` and source the fragment for the exact release. Type `boot` only
+after GRUB prints a new `o6_candidate_status` with that version and
+`O6-IMAGE-AND-INITRD-LOADED`. A missing or stale marker, a `STOP` status, or
+a GRUB error requires recovery through the verified fallback before another
+attempt. GRUB can implicitly boot a loaded Image at the end of a menu entry.
+Use the guarded fragment only at the command prompt.
 
 The separately named `-cix-o6-acpi-fw1.2-arm64-64k-ssdt` qualification
 images embed eleven supplemental tables from `o6/1.2/initramfs.list`.
