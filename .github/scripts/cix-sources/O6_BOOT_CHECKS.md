@@ -29,9 +29,19 @@ Use the guarded fragment only at the command prompt.
 The separately named `-cix-o6-acpi-fw1.2-arm64-64k-ssdt` qualification
 images embed eleven supplemental tables from `o6/1.2/initramfs.list`.
 Production `-cix-o6-acpi-fw1.2-arm64-64k` images embed full replacements.
-The full profile needs matching native SCMI and fan settings and stable
-firmware NVS allocation across the intended boots. Stock reference values
-are SCMS=1, ECFM=0, GNVA=0xfffe0000 and GNVL=0x4d. To obtain another
+For maintained 6.18.66 and 7.3.7 sources, `kconfig_update.py` selects
+`CONFIG_ACPI_CIX_O6_FW12_UPGRADE_GUARD=y` for the O6 1.2 full profile.
+The kernel checks the boot-native stock 1.2.4 DSDT, both native SSDTs
+(ORIONO6 and SKY1EDK2), IORT and PPTT before applying any built-in ACPI upgrade.
+It rejects competing executable tables or a native MPAM table. The original tables encode
+SCMS=1, ECFM=0, GNVA=0xfffe0000 and GNVL=0x4d. One EFI ACPI NVS
+descriptor must cover the entire interval. A failure logs
+`Table Upgrade: O6 firmware 1.2 full skipped` and leaves native ACPI in use.
+For a bespoke full-profile build, verify the guard in the final `.config`.
+A successful firmware check permits the built-in AML selection. Full-profile
+device and display behaviour still requires its usual hardware checks.
+
+To obtain another
 sample on an already native stock boot, use `capture-o6-boot.py --native`
 with privileges to read the boot log, firmware tables and memory map. For
 comparison, pass `--previous-boot-id` and `--reference-aml` with the private

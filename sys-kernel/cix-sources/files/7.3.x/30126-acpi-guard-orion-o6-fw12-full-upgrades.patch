@@ -1,0 +1,383 @@
+ACPI: guard the Orion O6 firmware 1.2 full upgrade before applying AML
+
+The compiled full replacements encode the original DSDT GNVA/GNVL
+and SCMS values, ORIONO6 ECFM, and the firmware's board topology.
+Validate the boot-native stock tables and EFI ACPI NVS before
+installing any table from the selected built-in upgrade.
+
+diff --git a/drivers/acpi/Kconfig b/drivers/acpi/Kconfig
+--- a/drivers/acpi/Kconfig
++++ b/drivers/acpi/Kconfig
+@@ -393,6 +393,17 @@ config ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD
+ 
+ 	  See Documentation/admin-guide/acpi/initrd_table_override.rst for details
+ 
++config ACPI_CIX_O6_FW12_UPGRADE_GUARD
++	bool "Require stock firmware for Orion O6 1.2 full ACPI upgrades"
++	depends on ARM64 && EFI && ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD
++	select CRYPTO_LIB_SHA256
++	help
++	  Gate the built-in full ACPI upgrade for the Radxa Orion O6 firmware
++	  1.2 profile on the boot-native stock 1.2.4 tables and EFI ACPI NVS.
++	  On a mismatch the entire built-in upgrade is skipped.
++
++	  Select this for the O6 1.2 full profile only.
++
+ config ACPI_DEBUG
+ 	bool "Debug Statements"
+ 	default y
+diff --git a/drivers/acpi/Makefile b/drivers/acpi/Makefile
+--- a/drivers/acpi/Makefile
++++ b/drivers/acpi/Makefile
+@@ -18,6 +18,7 @@ tables.o: $(src)/../../include/$(CONFIG_ACPI_CUSTOM_DSDT_FILE) ;
+ endif
+ 
+ obj-$(CONFIG_ACPI)		+= tables.o
++obj-$(CONFIG_ACPI_CIX_O6_FW12_UPGRADE_GUARD) += cix-o6-acpi-guard.o
+ 
+ #
+ # ACPI Core Subsystem (Interpreter)
+diff --git a/drivers/acpi/cix-o6-acpi-guard.c b/drivers/acpi/cix-o6-acpi-guard.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/acpi/cix-o6-acpi-guard.c
+@@ -0,0 +1,297 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Admit the O6 firmware 1.2 built-in full ACPI upgrade as a complete set. */
++
++#include <crypto/sha2.h>
++#include <linux/acpi.h>
++#include <linux/efi.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/overflow.h>
++#include <linux/sizes.h>
++#include <linux/unaligned.h>
++
++#include "cix-o6-acpi-guard.h"
++
++#define O6_GNVA			0xfffe0000
++#define O6_GNVL			0x4d
++#define O6_MAX_XSDT_ENTRIES	128
++#define O6_MAX_FADT_SIZE	4096
++#define O6_MAX_EFI_DESCRIPTORS	4096
++
++struct o6_acpi_reference {
++	char sig[ACPI_NAMESEG_SIZE];
++	u32 size;
++	u8 sha[SHA256_DIGEST_SIZE];
++};
++
++/*
++ * Firmware 1.2.4 stock O6 tables. Independent native observations
++ * corroborate the DSDT and ORIONO6 digests, which include GNVA/GNVL,
++ * SCMS and ECFM.
++ */
++static const struct o6_acpi_reference o6_native[] __initconst = {
++	{ .sig = "DSDT", .size = 72884,
++	  .sha = {
++		  0x05, 0xdf, 0x2d, 0xf6, 0x3f, 0x9c, 0x36, 0x2a,
++		  0x43, 0x94, 0xfe, 0xba, 0x3e, 0x71, 0x48, 0xd4,
++		  0xe0, 0x89, 0xa2, 0xa4, 0x7f, 0xc4, 0xd6, 0x1c,
++		  0x63, 0xbd, 0x68, 0xbf, 0xba, 0xbe, 0xcb, 0xec,
++		},
++	},
++	{ .sig = "SSDT", .size = 16120,
++	  .sha = {
++		  0xf3, 0x58, 0x98, 0x06, 0x92, 0xc8, 0x80, 0xda,
++		  0x4a, 0x79, 0xc8, 0x0a, 0x9d, 0x6d, 0x75, 0x8a,
++		  0x7a, 0x9f, 0x0e, 0xcb, 0xab, 0x96, 0xd2, 0xf4,
++		  0x17, 0xb7, 0x11, 0x71, 0x59, 0xa7, 0x95, 0xcc,
++		},
++	},
++	{ .sig = "IORT", .size = 2776,
++	  .sha = {
++		  0x92, 0xb3, 0xe4, 0x52, 0x70, 0x58, 0x0b, 0x54,
++		  0x80, 0x77, 0x7e, 0x9a, 0xf2, 0x00, 0xe4, 0x60,
++		  0x46, 0x24, 0x09, 0xe3, 0xdc, 0xd9, 0x80, 0x3b,
++		  0x60, 0x21, 0x63, 0xfe, 0x43, 0x6b, 0xdb, 0x02,
++		},
++	},
++	{ .sig = "PPTT", .size = 396,
++	  .sha = {
++		  0xb5, 0x47, 0xaa, 0xcf, 0x68, 0x6d, 0x3e, 0x25,
++		  0xb1, 0x7a, 0x19, 0x7f, 0xc8, 0x72, 0xa1, 0x45,
++		  0x38, 0x16, 0xc6, 0xa8, 0xc5, 0x18, 0x47, 0xfe,
++		  0xb1, 0xe1, 0xe2, 0x28, 0x6a, 0x99, 0xf9, 0xcb,
++		},
++	},
++	{ .sig = "SSDT", .size = 5120,
++	  .sha = {
++		  0x65, 0x34, 0x55, 0x99, 0x56, 0xc5, 0x8d, 0x3b,
++		  0x47, 0xaa, 0x31, 0x9a, 0x1e, 0xcf, 0x95, 0x4e,
++		  0xfc, 0x32, 0xb4, 0x8d, 0xe8, 0x03, 0x20, 0xf6,
++		  0x1a, 0x6f, 0xd2, 0xb5, 0xdb, 0xe6, 0x1c, 0x75,
++		},
++	},
++};
++enum { O6_DSDT, O6_ORION, O6_IORT, O6_PPTT, O6_SKY1 };
++
++static int __init o6_efi_range_type(u64 addr, size_t len)
++{
++	efi_memory_desc_t *md;
++	u64 end, bytes, limit;
++	int type = -1;
++
++	if (!len || check_add_overflow(addr, len, &end))
++		return -1;
++
++	for_each_efi_memory_desc(md) {
++		if (!md->num_pages)
++			continue;
++		if (check_mul_overflow(md->num_pages, EFI_PAGE_SIZE, &bytes) ||
++		    check_add_overflow(md->phys_addr, bytes, &limit))
++			return -1;
++		if (addr >= limit || end <= md->phys_addr)
++			continue;
++		if (type != -1 || addr < md->phys_addr || end > limit)
++			return -1;
++		type = md->type;
++		if (type < 0)
++			return -1;
++	}
++	return type;
++}
++
++static void *__init o6_map_native(u64 addr, size_t len)
++{
++	int type;
++
++	if (!addr)
++		return NULL;
++	type = o6_efi_range_type(addr, len);
++	if (type != EFI_ACPI_RECLAIM_MEMORY && type != EFI_ACPI_MEMORY_NVS)
++		return NULL;
++	return early_memremap_ro(addr, len);
++}
++
++static bool __init o6_checksum_ok(const void *data, size_t len)
++{
++	const u8 *p = data;
++	u8 sum = 0;
++
++	while (len--)
++		sum += *p++;
++	return !sum;
++}
++
++static bool __init o6_matches(u64 addr, const struct acpi_table_header *header,
++			      unsigned int index)
++{
++	const struct o6_acpi_reference *ref = &o6_native[index];
++	struct sha256_ctx ctx;
++	u8 digest[SHA256_DIGEST_SIZE];
++	size_t offset, len;
++	void *table;
++	int type;
++
++	if (memcmp(header->signature, ref->sig, ACPI_NAMESEG_SIZE) ||
++	    get_unaligned_le32(&header->length) != ref->size)
++		return false;
++	type = o6_efi_range_type(addr, ref->size);
++	if (type != EFI_ACPI_RECLAIM_MEMORY && type != EFI_ACPI_MEMORY_NVS)
++		return false;
++
++	sha256_init(&ctx);
++	for (offset = 0; offset < ref->size; offset += len) {
++		/* Stay within one early fixmap slot, including page offset. */
++		len = min_t(size_t, SZ_32K, ref->size - offset);
++		table = early_memremap_ro(addr + offset, len);
++		if (!table)
++			return false;
++		sha256_update(&ctx, table, len);
++		early_memunmap(table, len);
++	}
++	sha256_final(&ctx, digest);
++	return !memcmp(ref->sha, digest, sizeof(digest));
++}
++
++static u64 __init o6_dsdt_address(u64 addr, size_t len)
++{
++	struct acpi_table_fadt *fadt;
++	u64 dsdt;
++	u32 legacy;
++
++	if (len < offsetofend(struct acpi_table_fadt, Xdsdt) ||
++	    len > O6_MAX_FADT_SIZE)
++		return 0;
++	fadt = o6_map_native(addr, len);
++	if (!fadt)
++		return 0;
++	dsdt = get_unaligned_le64(&fadt->Xdsdt);
++	legacy = get_unaligned_le32(&fadt->dsdt);
++	if (!o6_checksum_ok(fadt, len) || (legacy && legacy != dsdt))
++		dsdt = 0;
++	early_memunmap(fadt, len);
++	return dsdt;
++}
++
++static const char *__init o6_check_xsdt(const struct acpi_table_header *xsdt,
++				      size_t len)
++{
++	const u8 *entry = (const u8 *)(xsdt + 1);
++	bool seen[ARRAY_SIZE(o6_native)] = {};
++	struct acpi_table_header *header;
++	const char *rejection;
++	u64 dsdt = 0;
++	size_t offset;
++
++	if (!o6_checksum_ok(xsdt, len))
++		return "bad native XSDT checksum";
++	for (offset = sizeof(*xsdt); offset < len; offset += sizeof(u64)) {
++		u64 addr = get_unaligned_le64(entry);
++		unsigned int index;
++
++		entry += sizeof(u64);
++		header = o6_map_native(addr, sizeof(*header));
++		if (!header)
++			return "unreadable native XSDT entry";
++
++		rejection = NULL;
++		index = ARRAY_SIZE(o6_native);
++		if (!memcmp(header->signature, ACPI_SIG_FADT, ACPI_NAMESEG_SIZE)) {
++			if (dsdt)
++				rejection = "duplicate native FADT";
++			else
++				dsdt = o6_dsdt_address(addr, get_unaligned_le32(&header->length));
++			if (!dsdt)
++				rejection = "invalid native FADT DSDT pointer";
++		} else if (!memcmp(header->signature, ACPI_SIG_SSDT, ACPI_NAMESEG_SIZE)) {
++			if (!memcmp(header->oem_table_id, "ORIONO6", 7) &&
++			    (!header->oem_table_id[7] || header->oem_table_id[7] == ' '))
++				index = O6_ORION;
++			else if (!memcmp(header->oem_table_id, "SKY1EDK2", 8))
++				index = O6_SKY1;
++			else
++				rejection = "unexpected native SSDT";
++		} else if (!memcmp(header->signature, ACPI_SIG_PSDT, ACPI_NAMESEG_SIZE) ||
++			   !memcmp(header->signature, "OSDT", ACPI_NAMESEG_SIZE) ||
++			   !memcmp(header->signature, ACPI_SIG_DSDT, ACPI_NAMESEG_SIZE) ||
++			   !memcmp(header->signature, "MPAM", ACPI_NAMESEG_SIZE)) {
++			rejection = "unexpected native executable or MPAM table";
++		} else if (!memcmp(header->signature, ACPI_SIG_IORT, ACPI_NAMESEG_SIZE)) {
++			index = O6_IORT;
++		} else if (!memcmp(header->signature, ACPI_SIG_PPTT, ACPI_NAMESEG_SIZE)) {
++			index = O6_PPTT;
++		}
++
++		if (index < ARRAY_SIZE(o6_native)) {
++			if (seen[index] || !o6_matches(addr, header, index))
++				rejection = "unexpected or duplicate native SSDT, IORT or PPTT";
++			seen[index] = true;
++		}
++		early_memunmap(header, sizeof(*header));
++		if (rejection)
++			return rejection;
++	}
++
++	if (!dsdt || !seen[O6_ORION] || !seen[O6_SKY1] ||
++	    !seen[O6_IORT] || !seen[O6_PPTT])
++		return "missing stock FADT, SSDT, IORT or PPTT";
++
++	header = o6_map_native(dsdt, sizeof(*header));
++	if (!header)
++		return "unreadable native DSDT";
++	rejection = o6_matches(dsdt, header, O6_DSDT) ? NULL : "unexpected native DSDT";
++	early_memunmap(header, sizeof(*header));
++	return rejection;
++}
++
++const char *__init acpi_cix_o6_fw12_upgrade_reject(void)
++{
++	struct acpi_table_header *xsdt;
++	struct acpi_table_rsdp *rsdp;
++	u64 addr;
++	size_t len;
++	const char *reason;
++
++	if (!efi_enabled(EFI_CONFIG_TABLES) || !efi_enabled(EFI_MEMMAP) ||
++	    !efi.memmap.map || efi.memmap.desc_version != 1 ||
++	    efi.memmap.desc_size < sizeof(efi_memory_desc_t) ||
++	    efi.memmap.desc_size > PAGE_SIZE ||
++	    !efi.memmap.nr_map || efi.memmap.nr_map > O6_MAX_EFI_DESCRIPTORS)
++		return "unsupported EFI ACPI configuration or memory map";
++
++	if (o6_efi_range_type(O6_GNVA, O6_GNVL) != EFI_ACPI_MEMORY_NVS)
++		return "native GNVA/GNVL lacks one EFI ACPI NVS descriptor";
++
++	addr = efi.acpi20;
++	if (!addr || addr == EFI_INVALID_TABLE_ADDR ||
++	    addr != acpi_os_get_root_pointer())
++		return "missing or alternate native EFI ACPI root";
++	rsdp = o6_map_native(addr, sizeof(*rsdp));
++	if (!rsdp)
++		return "unreadable native RSDP";
++	addr = get_unaligned_le64(&rsdp->xsdt_physical_address);
++	if (memcmp(rsdp->signature, ACPI_SIG_RSDP, sizeof(rsdp->signature)) ||
++	    rsdp->revision < 2 || get_unaligned_le32(&rsdp->length) != sizeof(*rsdp) ||
++	    !o6_checksum_ok(rsdp, offsetof(struct acpi_table_rsdp, length)) ||
++	    !o6_checksum_ok(rsdp, sizeof(*rsdp)))
++		addr = 0;
++	early_memunmap(rsdp, sizeof(*rsdp));
++	if (!addr)
++		return "invalid native RSDP";
++
++	xsdt = o6_map_native(addr, sizeof(*xsdt));
++	if (!xsdt)
++		return "unreadable native XSDT";
++	len = get_unaligned_le32(&xsdt->length);
++	if (memcmp(xsdt->signature, ACPI_SIG_XSDT, ACPI_NAMESEG_SIZE))
++		len = 0;
++	early_memunmap(xsdt, sizeof(*xsdt));
++	if (len < sizeof(*xsdt) || len > sizeof(*xsdt) + O6_MAX_XSDT_ENTRIES * sizeof(u64) ||
++	    (len - sizeof(*xsdt)) % sizeof(u64))
++		return "invalid native XSDT";
++	xsdt = o6_map_native(addr, len);
++	if (!xsdt)
++		return "unreadable native XSDT entries";
++	reason = o6_check_xsdt(xsdt, len);
++	early_memunmap(xsdt, len);
++	return reason;
++}
+diff --git a/drivers/acpi/cix-o6-acpi-guard.h b/drivers/acpi/cix-o6-acpi-guard.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/acpi/cix-o6-acpi-guard.h
+@@ -0,0 +1,9 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef CIX_O6_ACPI_GUARD_H
++#define CIX_O6_ACPI_GUARD_H
++
++#include <linux/init.h>
++
++const char *__init acpi_cix_o6_fw12_upgrade_reject(void);
++
++#endif
+diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
+--- a/drivers/acpi/tables.c
++++ b/drivers/acpi/tables.c
+@@ -24,6 +24,7 @@
+ #include <linux/kmemleak.h>
+ #include <asm/fixmap.h>
+ #include "internal.h"
++#include "cix-o6-acpi-guard.h"
+ 
+ #ifdef CONFIG_ACPI_CUSTOM_DSDT
+ #include CONFIG_ACPI_CUSTOM_DSDT_FILE
+@@ -541,6 +542,16 @@ void __init acpi_table_upgrade(void)
+ 	}
+ 
+ 	if (IS_ENABLED(CONFIG_ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD)) {
++		if (IS_ENABLED(CONFIG_ACPI_CIX_O6_FW12_UPGRADE_GUARD)) {
++			const char *reason = acpi_cix_o6_fw12_upgrade_reject();
++
++			if (reason) {
++				pr_warn("Table Upgrade: O6 firmware 1.2 full skipped: %s\n",
++					reason);
++				return;
++			}
++			pr_info("Table Upgrade: O6 firmware 1.2 full admitted\n");
++		}
+ 		data = __initramfs_start;
+ 		size = __initramfs_size;
+ 	} else {

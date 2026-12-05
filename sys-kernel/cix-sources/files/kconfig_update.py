@@ -2755,6 +2755,7 @@ def build_config_updates(
     enable_runtime_qualification: bool,
     enable_fault_injection: bool,
     hifi5_dsp: str | None,
+    firmware: str | None = None,
 ) -> tuple[list[tuple[str, str]], Path | None]:
     symbol_types = scan_kconfig_types(kernel_tree)
     available_symbols = set(symbol_types)
@@ -2902,6 +2903,11 @@ def build_config_updates(
     else:
         raise ValueError(f"unknown ACPI table-upgrade mode: {acpi_table_upgrade}")
 
+    guard = "ACPI_CIX_O6_FW12_UPGRADE_GUARD"
+    if symbol_types.get(guard) == "bool":
+        guarded_full = profile == "o6-acpi" and firmware == "1.2" and acpi_table_upgrade == "dsdt"
+        updates.append((guard, "y" if guarded_full else "n"))
+
     diagnostic_updates: dict[str, str] = {}
     for profile_updates in (
         kernel_memory_debug_updates(
@@ -2992,6 +2998,7 @@ def render_config_fragment(
         enable_runtime_qualification=enable_runtime_qualification,
         enable_fault_injection=enable_fault_injection,
         hifi5_dsp=hifi5_dsp,
+        firmware=firmware,
     )
     fragment_lines = [
         f"# Generated CIX/Radxa Orion config fragment for {profile}",
@@ -3188,6 +3195,7 @@ def main() -> int:
             enable_runtime_qualification=args.enable_runtime_qualification,
             enable_fault_injection=args.enable_fault_injection,
             hifi5_dsp=args.enable_hifi5_dsp,
+            firmware=args.firmware,
         )
         updated = apply_updates_to_config(original, updates, args.board_profile)
         diff = "".join(

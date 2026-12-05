@@ -70,6 +70,47 @@ class CommandLineTests(unittest.TestCase):
 
         self.assertEqual(args.enable_hifi5_dsp, "xaf")
 
+    def test_full_acpi_admission_is_specific_to_o6_firmware_1_2(self) -> None:
+        guard = "ACPI_CIX_O6_FW12_UPGRADE_GUARD"
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            (tree / "Kconfig").write_text(f"config {guard}\n\tbool\n")
+            for profile, firmware, mode, expected in (
+                ("o6-acpi", "1.2", "dsdt", "y"),
+                ("o6-acpi", "1.2", "ssdt", "n"),
+                ("o6-acpi", "1.2", None, "n"),
+                ("o6-acpi", "1.3", "dsdt", "n"),
+                ("o6n-acpi", "1.2", "dsdt", "n"),
+                ("o6n-acpi", "1.3", "ssdt", "n"),
+            ):
+                with self.subTest(profile=profile, firmware=firmware, mode=mode):
+                    updates, _ = KCONFIG.build_config_updates(
+                        kernel_tree=tree,
+                        profile=profile,
+                        firmware=firmware,
+                        hardware_profile="full",
+                        graphics_profile="auto",
+                        audio_profile="auto",
+                        include_vendor=True,
+                        driver_preference="builtin",
+                        existing_config=None,
+                        prune=False,
+                        with_tpm=False,
+                        with_npu=False,
+                        with_edp=False,
+                        with_touchscreen=False,
+                        acpi_table_upgrade=mode,
+                        acpi_table_upgrade_initramfs_source="initramfs.list" if mode else None,
+                        rewrite_existing_driver_states=False,
+                        enable_kernel_memory_debug=False,
+                        enable_runtime_qualification=False,
+                        enable_fault_injection=False,
+                        hifi5_dsp=None,
+                    )
+                    resolved = dict(updates)
+                    self.assertEqual(resolved[guard], expected)
+                    self.assertEqual(resolved["ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD"], "y" if mode else "n")
+
     def test_fragment_update_help_has_semantic_option_order(self) -> None:
         with patch.object(sys, "argv", [str(SCRIPT), "--help"]):
             stdout = io.StringIO()
