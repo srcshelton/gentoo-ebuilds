@@ -63,7 +63,7 @@ new file mode 100644
 +#define O6_MAX_EFI_DESCRIPTORS	4096
 +
 +struct o6_acpi_reference {
-+	char sig[ACPI_NAMESEG_SIZE];
++	char sig[ACPI_NAMESEG_SIZE + 1];
 +	u32 size;
 +	u8 sha[SHA256_DIGEST_SIZE];
 +};
