@@ -15,16 +15,23 @@ firmware-owned HiFi5 aperture before Linux can allocate from it. Hold any
 candidate without that protection, including one that already reached login.
 Passive collection remains available with `--collect-only`. Device checks
 require the early ownership message and a readable physical resource map with
-no System RAM intersecting 0xcde00000 through 0xcfffffff.
+no System RAM intersecting 0xcde00000 through 0xcfffffff. When the kernel
+reports an EFI claim, the boot log must also contain the exact vendor-type
+descriptor for that interval.
 
-For an admitted candidate, open a fresh normal GRUB command prompt with `c`.
-When the kit supplies a guarded `qualify-v2.cfg`, clear `o6_candidate_status`
-with `unset` and source the fragment for the exact release. Type `boot` only
-after GRUB prints a new `o6_candidate_status` with that version and
-`O6-IMAGE-AND-INITRD-LOADED`. A missing or stale marker, a `STOP` status, or
-a GRUB error requires recovery through the verified fallback before another
-attempt. GRUB can implicitly boot a loaded Image at the end of a menu entry.
-Use the guarded fragment only at the command prompt.
+For the protected O6 1.2.4 full-profile qualification, start independent
+COM2 capture at 115200 and open a fresh GRUB prompt. Use `chainloader`
+with the exact staged `o6-protected-launch.efi` path supplied for the run.
+After a successful load, type `boot` to enter that launcher. Confirm
+`BOOT-O6-TEST` only when ready for one attempt. The launcher reserves the
+aperture before it loads the kernel or initrd, checks both file hashes, and
+prints `O6-IMAGE-AND-INITRD-LOADED HIFI5-EFI-CLAIM-CONFIRMED` immediately
+before handing control to Linux. A stop or unexpected return requires
+operator recovery to the verified fallback.
+
+The earlier SSDT-only `qualify-v2.cfg` checks GRUB staging. Both SSDT-only
+Images from the original 6.18.66 and 7.3.7 qualification run leave the
+34 MiB aperture exposed and remain held on stock O6 BIOS 1.2.4.
 
 The separately named `-cix-o6-acpi-fw1.2-arm64-64k-ssdt` qualification
 images embed eleven supplemental tables from `o6/1.2/initramfs.list`.
