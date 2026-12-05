@@ -39,6 +39,7 @@ class SessionTest(unittest.TestCase):
         self.boot_id = "mock-boot"
         self.log = ["Linux version fixture"]
         self.calls = []
+        self.hifi5_admitted = True
         self.bad_hash = False
         self.bad_wake = False
         self.sysfs = self.root / "board"
@@ -70,7 +71,7 @@ class SessionTest(unittest.TestCase):
                 for opt, expected in (("--artifact-receipt", "receipt.json"), ("--artifact-receipt-sha256", "1"*64),
                                       ("--config", "retained-config")):
                     self.assertEqual(argv[argv.index(opt) + 1], expected)
-            data = {"checks": {"image": not self.bad_hash}, "review_lines": [], "boot_id": self.boot_id, "dmesg": self.log.copy()}
+            data = {"hifi5_ownership": {"admitted": self.hifi5_admitted}, "checks": {"image": not self.bad_hash}, "review_lines": [], "boot_id": self.boot_id, "dmesg": self.log.copy()}
             return int(self.bad_hash), json.dumps(data).encode()
         if name == "tx":
             self.write("/proc/interrupts", "CPU0\n44: 2 GICv3 dma1chan0")
@@ -128,6 +129,25 @@ class SessionTest(unittest.TestCase):
                 self.assertEqual(before["boot_id"], after["boot_id"])
                 self.assertGreaterEqual(after["monotonic_ns"], before["monotonic_ns"])
                 self.assertIn("dma1chan0", after["interrupts"][-1])
+
+    def test_hifi5_blocks_functional_admission(self):
+        self.hifi5_admitted = False
+        self.assertEqual(self.run_session(), 1)
+        self.assertEqual(self.calls, ["collector"])
+        receipt = json.loads((self.output / "initial/result.json").read_text())
+        self.assertIn("HiFi5", receipt["error"])
+
+    def test_hifi5_memory_witnesses(self):
+        log = ("[    0.000000] CIX HiFi5: Orion O6 audio aperture "
+               "0xcde00000-0xcfffffff excluded from Linux RAM (early no-map)")
+        ram = "a8000000-cddfffff : System RAM\nd0000000-fffdffff : System RAM"
+        for evidence, layout, admitted in (
+                (log, ram, True), (log.replace("early no-map", "firmware"), ram, True),
+                ("", ram, False), (log, ram + "\ncde00000-cde0ffff : System RAM", False),
+                (log, "a8000000-fffdffff : System RAM", False),
+                (log, "00000000-00000000 : System RAM", False), (log, None, False)):
+            with self.subTest(layout=layout, evidence=evidence):
+                self.assertEqual(collector.hifi5_ownership(evidence, layout)["admitted"], admitted)
 
     def test_admission_fail_closed(self):
         self.bad_hash = True

@@ -452,6 +452,28 @@ def candidate_profile(args, report, checks, dmesg):
             firmware_evidence(args, report, "surviving firmware tables on verified SSDT-only boot")
 
 
+def hifi5_ownership(dmesg, iomem):
+    """Check the stock O6 aperture independently of the configured DSP driver."""
+    base, end = 0xcde00000, 0xcfffffff
+    marker = re.compile(
+        r"(?:\[\s*[0-9.]+\]\s*)?CIX HiFi5: Orion O6 audio aperture "
+        r"0xcde00000-0xcfffffff excluded from Linux RAM \((early no-map|firmware)\)"
+    )
+    witnesses = [m.group(1) for line in dmesg.splitlines() if (m := marker.fullmatch(line))]
+    system_ram = []
+    for low, high in re.findall(r"^\s*([0-9a-f]+)-([0-9a-f]+) : System RAM\s*$",
+                                iomem or "", re.I | re.M):
+        system_ram.append((int(low, 16), int(high, 16)))
+    overlaps = [(hex(low), hex(high)) for low, high in system_ram if low <= end and high >= base]
+    # Both sides of this low-memory range exist on the stock O6. Missing or
+    # privilege-masked addresses cannot establish exclusion.
+    visible = any(0 < low <= high < base for low, high in system_ram) and any(
+        end < low <= high for low, high in system_ram)
+    return {"early_witness": witnesses, "system_ram_visible": visible,
+            "system_ram_overlaps": overlaps,
+            "admitted": len(witnesses) == 1 and visible and not overlaps}
+
+
 def capture(args, report, checks):
     report["boot_id"] = BOOT_ID.read_text().strip()
     release = os.uname().release
@@ -482,6 +504,7 @@ def capture(args, report, checks):
         report["tables"], report["table_errors"] = {}, {"directory": str(exc)}
     checks["acpi_tables_available"] = bool(report["tables"]) and not report["table_errors"]
     if not args.native:
+        report["hifi5_ownership"] = hifi5_ownership(dmesg, optional_text(Path("/proc/iomem")))
         candidate_profile(args, report, checks, dmesg)
         report["expected_root_partuuid"] = args.root_partuuid
         report["root_evidence"] = root = {}

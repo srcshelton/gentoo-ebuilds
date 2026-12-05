@@ -13,6 +13,9 @@ another Image.
 On stock BIOS 1.2.4, require evidence that the exact candidate protects the
 firmware-owned HiFi5 aperture before Linux can allocate from it. Hold any
 candidate without that protection, including one that already reached login.
+Passive collection remains available with `--collect-only`. Device checks
+require the early ownership message and a readable physical resource map with
+no System RAM intersecting 0xcde00000 through 0xcfffffff.
 
 For an admitted candidate, open a fresh normal GRUB command prompt with `c`.
 When the kit supplies a guarded `qualify-v2.cfg`, clear `o6_candidate_status`

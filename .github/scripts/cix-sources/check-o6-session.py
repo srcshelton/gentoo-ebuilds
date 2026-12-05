@@ -67,6 +67,8 @@ def collect_boot(args, folder):
 
 def admission(args, folder):
     boot = collect_boot(args, folder)
+    if boot.get("hifi5_ownership", {}).get("admitted") is not True:
+        raise ValueError(f"device checks blocked: HiFi5 aperture exclusion unverified; see hifi5_ownership in {folder}/boot.json")
     print(f"Review the full boot log and {len(boot['review_lines'])} flagged lines in {folder}/boot.json.")
     if input("With ordinary services, root and console healthy, type 'continue' to run device checks: ").strip() != "continue":
         raise ValueError("operator did not admit the boot")
