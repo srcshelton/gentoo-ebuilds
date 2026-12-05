@@ -29,17 +29,21 @@ Use the guarded fragment only at the command prompt.
 The separately named `-cix-o6-acpi-fw1.2-arm64-64k-ssdt` qualification
 images embed eleven supplemental tables from `o6/1.2/initramfs.list`.
 Production `-cix-o6-acpi-fw1.2-arm64-64k` images embed full replacements.
-For maintained 6.18.66 and 7.3.7 sources, `kconfig_update.py` selects
-`CONFIG_ACPI_CIX_O6_FW12_UPGRADE_GUARD=y` for the O6 1.2 full profile.
-The kernel checks the boot-native stock 1.2.4 DSDT, both native SSDTs
-(ORIONO6 and SKY1EDK2), IORT and PPTT before applying any built-in ACPI upgrade.
-It rejects competing executable tables or a native MPAM table. The original tables encode
-SCMS=1, ECFM=0, GNVA=0xfffe0000 and GNVL=0x4d. One EFI ACPI NVS
-descriptor must cover the entire interval. A failure logs
-`Table Upgrade: O6 firmware 1.2 full skipped` and leaves native ACPI in use.
-For a bespoke full-profile build, verify the guard in the final `.config`.
-A successful firmware check permits the built-in AML selection. Full-profile
-device and display behaviour still requires its usual hardware checks.
+For maintained 6.18.66 and 7.3.7 sources, `kconfig_update.py` selects an
+exact-match kernel guard for each of the O6 1.2, O6 1.3 and O6N 1.2 full
+profiles. The kernel checks the DSDT, board SSDT, CPU SSDT, IORT and PPTT
+before applying the built-in ACPI upgrade. Competing executable tables or
+a native MPAM table prevent admission. The stock projections use SCMS=1,
+ECFM=0 on O6, and GNVA=0xfffe0000 with GNVL=0x4d. One EFI ACPI NVS
+descriptor must cover the entire interval. A failed check logs
+`Table Upgrade: <profile> full skipped` and keeps native ACPI.
+The O6 1.2.4 reference was observed on hardware. The matching O6
+1.3.1/1.3.2 and O6N 1.2.4 table sets are projections from the published
+firmware, conditional on the observed stock CPU SSDT and PPTT. On O6 1.3
+either verified native IORT mapping is accepted. Firmware-generated
+topology or setting changes may require booting with the native set.
+For a bespoke full build, verify the selected guard in the final `.config`.
+Firmware admission still requires the ordinary device and display checks.
 
 To obtain another
 sample on an already native stock boot, use `capture-o6-boot.py --native`

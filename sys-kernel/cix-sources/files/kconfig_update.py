@@ -2903,10 +2903,14 @@ def build_config_updates(
     else:
         raise ValueError(f"unknown ACPI table-upgrade mode: {acpi_table_upgrade}")
 
-    guard = "ACPI_CIX_O6_FW12_UPGRADE_GUARD"
-    if symbol_types.get(guard) == "bool":
-        guarded_full = profile == "o6-acpi" and firmware == "1.2" and acpi_table_upgrade == "dsdt"
-        updates.append((guard, "y" if guarded_full else "n"))
+    for board, family, guard in (
+        ("o6-acpi", "1.2", "ACPI_CIX_O6_FW12_UPGRADE_GUARD"),
+        ("o6-acpi", "1.3", "ACPI_CIX_O6_FW13_UPGRADE_GUARD"),
+        ("o6n-acpi", "1.2", "ACPI_CIX_O6N_FW12_UPGRADE_GUARD"),
+    ):
+        if symbol_types.get(guard) == "bool":
+            guarded_full = profile == board and firmware == family and acpi_table_upgrade == "dsdt"
+            updates.append((guard, "y" if guarded_full else "n"))
 
     diagnostic_updates: dict[str, str] = {}
     for profile_updates in (

@@ -70,18 +70,18 @@ class CommandLineTests(unittest.TestCase):
 
         self.assertEqual(args.enable_hifi5_dsp, "xaf")
 
-    def test_full_acpi_admission_is_specific_to_o6_firmware_1_2(self) -> None:
-        guard = "ACPI_CIX_O6_FW12_UPGRADE_GUARD"
+    def test_full_acpi_admission_matches_maintained_firmware_profiles(self) -> None:
+        guards = tuple(f"ACPI_CIX_{profile}_UPGRADE_GUARD" for profile in ("O6_FW12", "O6_FW13", "O6N_FW12"))
         with tempfile.TemporaryDirectory() as directory:
             tree = Path(directory)
-            (tree / "Kconfig").write_text(f"config {guard}\n\tbool\n")
+            (tree / "Kconfig").write_text("".join(f"config {guard}\n\tbool\n" for guard in guards))
             for profile, firmware, mode, expected in (
-                ("o6-acpi", "1.2", "dsdt", "y"),
-                ("o6-acpi", "1.2", "ssdt", "n"),
-                ("o6-acpi", "1.2", None, "n"),
-                ("o6-acpi", "1.3", "dsdt", "n"),
-                ("o6n-acpi", "1.2", "dsdt", "n"),
-                ("o6n-acpi", "1.3", "ssdt", "n"),
+                ("o6-acpi", "1.2", "dsdt", guards[:1]),
+                ("o6-acpi", "1.3", "dsdt", guards[1:2]),
+                ("o6n-acpi", "1.2", "dsdt", guards[2:]),
+                ("o6-acpi", "1.2", "ssdt", ()),
+                ("o6-acpi", "1.2", None, ()),
+                ("o6n-acpi", "1.3", "ssdt", ()),
             ):
                 with self.subTest(profile=profile, firmware=firmware, mode=mode):
                     updates, _ = KCONFIG.build_config_updates(
@@ -108,7 +108,7 @@ class CommandLineTests(unittest.TestCase):
                         hifi5_dsp=None,
                     )
                     resolved = dict(updates)
-                    self.assertEqual(resolved[guard], expected)
+                    self.assertEqual(tuple(guard for guard in guards if resolved[guard] == "y"), expected)
                     self.assertEqual(resolved["ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD"], "y" if mode else "n")
 
     def test_fragment_update_help_has_semantic_option_order(self) -> None:

@@ -423,8 +423,9 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/20065-cacheinfo-share-global-firmware-ids-across-levels.patch
 		"${FILESDIR}"/6.18.x/30030-6.18.65-scmi-demote-unsupported-fastchannel-fallback.patch
 		"${FILESDIR}"/30090-scmi-hwmon-do-not-use-of-thermal-zones-on-acpi.patch
+		"${FILESDIR}"/30124-acpi-check-orion-native-full-profile-tables.patch
 		"${FILESDIR}"/6.18.x/30125-6.18.65-acpi-table-upgrade-add-disable-and-exclude-options.patch
-		"${FILESDIR}"/6.18.x/30126-acpi-guard-orion-o6-fw12-full-upgrades.patch
+		"${FILESDIR}"/6.18.x/30126-acpi-wire-orion-full-upgrade-guard.patch
 		"${FILESDIR}"/6.18.x/30127-acpi-thermal-filter-orion-o6-ectz-zero-readings.patch
 		"${FILESDIR}"/6.18.x/30128-6.18.58-acpi-thermal-retain-downstream-improvements.patch
 		"${FILESDIR}"/6.18.x/30129-6.18.65-thermal-cix-add-safe-ipa-support.patch

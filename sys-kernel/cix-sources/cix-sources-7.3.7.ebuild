@@ -435,8 +435,9 @@ src_prepare() {
 		"${FILESDIR}"/7.3.x/20070-resctrl-mpam-expose-proportional-bandwidth.patch
 		"${FILESDIR}"/7.3.x/30030-scmi-demote-unsupported-fastchannel-fallback.patch
 		"${FILESDIR}"/30090-scmi-hwmon-do-not-use-of-thermal-zones-on-acpi.patch
+		"${FILESDIR}"/30124-acpi-check-orion-native-full-profile-tables.patch
 		"${FILESDIR}"/7.3.x/30125-acpi-table-upgrade-add-disable-and-exclude-options.patch
-		"${FILESDIR}"/7.3.x/30126-acpi-guard-orion-o6-fw12-full-upgrades.patch
+		"${FILESDIR}"/7.3.x/30126-acpi-wire-orion-full-upgrade-guard.patch
 		"${FILESDIR}"/30127-acpi-thermal-filter-orion-o6-ectz-zero-readings.patch
 		"${FILESDIR}"/30128-acpi-thermal-retain-downstream-improvements.patch
 		"${FILESDIR}"/7.3.x/30129-thermal-cix-add-safe-ipa-support.patch

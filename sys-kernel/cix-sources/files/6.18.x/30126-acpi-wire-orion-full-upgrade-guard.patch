@@ -1,0 +1,86 @@
+ACPI: apply the Orion full guard only to the built-in table upgrade
+
+Skip the entire built-in archive before collecting replacement tables if
+the configured Orion full firmware profile cannot be verified.
+Preserve external ACPI upgrade selection and the root initrd.
+
+diff --git a/drivers/acpi/Kconfig b/drivers/acpi/Kconfig
+--- a/drivers/acpi/Kconfig
++++ b/drivers/acpi/Kconfig
+@@ -392,6 +392,36 @@ config ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD
+ 
+ 	  See Documentation/admin-guide/acpi/initrd_table_override.rst for details
+ 
++config ACPI_CIX_ORION_FULL_UPGRADE_GUARD
++	bool
++	select CRYPTO_LIB_SHA256
++
++choice
++	prompt "CIX Orion built-in full ACPI upgrade profile"
++	depends on ARM64 && EFI && ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD
++	default ACPI_CIX_ORION_FULL_UPGRADE_UNGUARDED
++	help
++	  Select a matching guard for the Orion full built-in initrd only.
++	  The guard skips the whole built-in upgrade if the boot-native
++	  firmware has unexpected ACPI tables or an invalid NVS descriptor.
++
++config ACPI_CIX_ORION_FULL_UPGRADE_UNGUARDED
++	bool "Other ACPI table upgrade profile"
++
++config ACPI_CIX_O6_FW12_UPGRADE_GUARD
++	bool "Orion O6 firmware 1.2 full"
++	select ACPI_CIX_ORION_FULL_UPGRADE_GUARD
++
++config ACPI_CIX_O6_FW13_UPGRADE_GUARD
++	bool "Orion O6 firmware 1.3 full"
++	select ACPI_CIX_ORION_FULL_UPGRADE_GUARD
++
++config ACPI_CIX_O6N_FW12_UPGRADE_GUARD
++	bool "Orion O6N firmware 1.2 full"
++	select ACPI_CIX_ORION_FULL_UPGRADE_GUARD
++
++endchoice
++
+ config ACPI_DEBUG
+ 	bool "Debug Statements"
+ 	default y
+diff --git a/drivers/acpi/Makefile b/drivers/acpi/Makefile
+--- a/drivers/acpi/Makefile
++++ b/drivers/acpi/Makefile
+@@ -18,6 +18,7 @@ tables.o: $(src)/../../include/$(CONFIG_ACPI_CUSTOM_DSDT_FILE) ;
+ endif
+ 
+ obj-$(CONFIG_ACPI)		+= tables.o
++obj-$(CONFIG_ACPI_CIX_ORION_FULL_UPGRADE_GUARD) += cix-orion-acpi-guard.o
+ 
+ #
+ # ACPI Core Subsystem (Interpreter)
+diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
+--- a/drivers/acpi/tables.c
++++ b/drivers/acpi/tables.c
+@@ -23,6 +23,7 @@
+ #include <linux/security.h>
+ #include <linux/kmemleak.h>
+ #include "internal.h"
++#include "cix-orion-acpi-guard.h"
+ 
+ #ifdef CONFIG_ACPI_CUSTOM_DSDT
+ #include CONFIG_ACPI_CUSTOM_DSDT_FILE
+@@ -540,6 +541,17 @@ void __init acpi_table_upgrade(void)
+ 	}
+ 
+ 	if (IS_ENABLED(CONFIG_ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD)) {
++		if (IS_ENABLED(CONFIG_ACPI_CIX_ORION_FULL_UPGRADE_GUARD)) {
++			const char *profile, *reason;
++
++			reason = acpi_cix_orion_full_upgrade_reject(&profile);
++			if (reason) {
++				pr_warn("Table Upgrade: %s full skipped: %s\n",
++					profile, reason);
++				return;
++			}
++			pr_info("Table Upgrade: %s full admitted\n", profile);
++		}
+ 		data = __initramfs_start;
+ 		size = __initramfs_size;
+ 	} else {
