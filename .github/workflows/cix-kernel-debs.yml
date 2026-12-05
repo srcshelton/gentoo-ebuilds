@@ -1034,8 +1034,24 @@ jobs:
               ;;
           esac
 
+          expected_guard=
+          case "${BOARD_PROFILE}/${FIRMWARE_PROFILE}/${ACPI_TABLE_UPGRADE_MODE}" in
+            o6-acpi/1.2/dsdt) expected_guard=ACPI_CIX_O6_FW12_UPGRADE_GUARD ;;
+            o6-acpi/1.3/dsdt) expected_guard=ACPI_CIX_O6_FW13_UPGRADE_GUARD ;;
+            o6n-acpi/1.2/dsdt) expected_guard=ACPI_CIX_O6N_FW12_UPGRADE_GUARD ;;
+            */dsdt) echo "::error::Unknown full ACPI profile" >&2; exit 1 ;;
+          esac
+          for guard in ACPI_CIX_O6_FW12_UPGRADE_GUARD ACPI_CIX_O6_FW13_UPGRADE_GUARD ACPI_CIX_O6N_FW12_UPGRADE_GUARD; do
+            if [[ "${guard}" == "${expected_guard}" ]]; then
+              require_config "CONFIG_${guard}=y"
+            else
+              reject_enabled_config "${guard}"
+            fi
+          done
+
           for expected in \
             CONFIG_ARCH_CIX=y \
+            CONFIG_CIX_ORION_HIFI5_EARLY_RESERVE=y \
             "CONFIG_${board_symbol}=y" \
             CONFIG_CIX_RADXA_ORION_ACPI=y \
             CONFIG_CIX_RADXA_ESSENTIAL=y \
