@@ -594,7 +594,14 @@ def capture(args, report, checks):
                       "driver": link_target(device / "driver"), "firmware_node": link_target(device / "firmware_node")}
         for device in sorted(Path("/sys/bus/scmi_protocol/devices").glob("*"))
     }
-    report["scmi_clock_evidence"] = "kernel protocol bindings and existing boot messages; hardware gates not sampled"
+    # clk.c exposes these two counters as read-only u32 fields of clk_core.
+    # Reading rates, register dumps or provider callbacks has different semantics.
+    report["scmi_critical_clock_counts"] = {
+        name: {key: optional_text(Path("/sys/kernel/debug/clk") / name / key)
+               for key in ("clk_prepare_count", "clk_enable_count")}
+        for name in ("core10_clk", "pcie_ni700_clk")
+    }
+    report["scmi_clock_evidence"] = "kernel CCF software counts, protocol bindings and boot messages"
     report["scmi_clock_boot_messages"] = [
         line for line in report["dmesg"] if re.search(r"core10_clk|pcie_ni700_clk|\bclock (?:7|170)\b", line, re.I)
     ]
