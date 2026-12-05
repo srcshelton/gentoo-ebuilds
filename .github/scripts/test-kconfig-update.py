@@ -1063,6 +1063,10 @@ class DiagnosticProfileTests(unittest.TestCase):
                 "\tbool\n"
                 "config CMA\n"
                 "\tbool\n"
+                "config CIX_ORION_HIFI5_EARLY_RESERVE\n"
+                "\tbool\n"
+                "config PAGE_BLOCK_MAX_ORDER\n"
+                "\tint\n"
                 "config CMA_SIZE_MBYTES\n"
                 "\tint\n",
                 encoding="utf-8",
@@ -1071,34 +1075,37 @@ class DiagnosticProfileTests(unittest.TestCase):
             current.write_text(
                 "CONFIG_ARM64_64K_PAGES=y\n"
                 "CONFIG_CMA=y\n"
+                "CONFIG_PAGE_BLOCK_MAX_ORDER=13\n"
                 "CONFIG_CMA_SIZE_MBYTES=32\n",
                 encoding="utf-8",
             )
 
-            updates, _ = KCONFIG.build_config_updates(
-                kernel_tree=root,
-                profile="o6-acpi",
-                hardware_profile="server",
-                graphics_profile="auto",
-                audio_profile="auto",
-                include_vendor=True,
-                driver_preference="module",
-                existing_config=current,
-                prune=False,
-                with_tpm=False,
-                with_npu=False,
-                with_edp=False,
-                with_touchscreen=False,
-                acpi_table_upgrade=None,
-                acpi_table_upgrade_initramfs_source=None,
-                rewrite_existing_driver_states=True,
-                enable_kernel_memory_debug=False,
-                enable_runtime_qualification=False,
-                enable_fault_injection=False,
-                hifi5_dsp=None,
-            )
-
-        self.assertEqual(dict(updates)["CMA_SIZE_MBYTES"], "128")
+            for profile in ("o6-acpi", "o6-dt", "o6n-acpi"):
+                updates, _ = KCONFIG.build_config_updates(
+                    kernel_tree=root,
+                    profile=profile,
+                    hardware_profile="server",
+                    graphics_profile="auto",
+                    audio_profile="auto",
+                    include_vendor=True,
+                    driver_preference="module",
+                    existing_config=current,
+                    prune=False,
+                    with_tpm=False,
+                    with_npu=False,
+                    with_edp=False,
+                    with_touchscreen=False,
+                    acpi_table_upgrade=None,
+                    acpi_table_upgrade_initramfs_source=None,
+                    rewrite_existing_driver_states=True,
+                    enable_kernel_memory_debug=False,
+                    enable_runtime_qualification=False,
+                    enable_fault_injection=False,
+                    hifi5_dsp=None,
+                )
+                self.assertEqual(dict(updates)["CMA_SIZE_MBYTES"], "128")
+                self.assertEqual(dict(updates).get("PAGE_BLOCK_MAX_ORDER"),
+                                 None if profile == "o6n-acpi" else "9")
 
     def test_hifi5_pageblock_cap_preserves_compatible_user_values(self) -> None:
         symbols = {"PAGE_BLOCK_MAX_ORDER": "int"}

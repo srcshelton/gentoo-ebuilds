@@ -548,6 +548,8 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/90096-soc-cix-add-firmware-scratch-diagnostics.patch \
 		"${FILESDIR}"/6.18.x/90098-6.18.65-pstore-ramoops-parse-firmware-node-properties.patch || die
 	eapply "${FILESDIR}"/6.18.x/90210-drm-panthor-correct-sky1-acpi-dma-coherency.patch || die
+	eapply "${FILESDIR}"/90219-arm64-add-orion-o6-hifi5-ownership-policy.patch || die
+	eapply "${FILESDIR}"/6.18.x/90220-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch || die
 
 	kernel-2_src_prepare
 

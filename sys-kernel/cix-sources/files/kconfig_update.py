@@ -2942,6 +2942,15 @@ def build_config_updates(
 
     for profile_updates in (
         cix_platform_memory_updates(symbol_types, current),
+        hifi5_pageblock_updates(
+            symbol_types,
+            include_vendor
+            and profile in {"o6-acpi", "o6-dt"}
+            and "CIX_ORION_HIFI5_EARLY_RESERVE" in available_symbols
+            and current.get("CONFIG_CMA") == "y"
+            and current.get("CONFIG_ARM64_64K_PAGES") == "y",
+            current,
+        ),
         hifi5_dsp_updates(symbol_types, driver_preference, hifi5_dsp, current),
     ):
         for symbol, value in profile_updates:

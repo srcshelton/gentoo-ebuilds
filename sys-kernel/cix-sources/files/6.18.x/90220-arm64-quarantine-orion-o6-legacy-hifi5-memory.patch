@@ -1,0 +1,111 @@
+diff --git a/arch/arm64/Kconfig.platforms b/arch/arm64/Kconfig.platforms
+--- a/arch/arm64/Kconfig.platforms
++++ b/arch/arm64/Kconfig.platforms
+@@ -119,6 +119,10 @@
+ 	help
+ 	  This enables support for the Blaize SoC family
+ 
++config CIX_ORION_HIFI5_EARLY_RESERVE
++	def_bool y
++	depends on ARCH_CIX && EFI
++
+ config ARCH_CIX
+ 	bool "Cixtech SoC family"
+ 	help
+diff --git a/arch/arm64/mm/init.c b/arch/arm64/mm/init.c
+--- a/arch/arm64/mm/init.c
++++ b/arch/arm64/mm/init.c
+@@ -24,6 +24,7 @@
+ #include <linux/dma-direct.h>
+ #include <linux/dma-map-ops.h>
+ #include <linux/efi.h>
++#include <linux/soc/cix/cix_hifi5.h>
+ #include <linux/swiotlb.h>
+ #include <linux/vmalloc.h>
+ #include <linux/mm.h>
+@@ -184,6 +185,7 @@
+ 
+ void __init arm64_memblock_init(void)
+ {
++	bool stock_hifi5;
+ 	s64 linear_region_size = PAGE_END - _PAGE_OFFSET(vabits_actual);
+ 
+ 	/*
+@@ -286,7 +288,10 @@
+ 		initrd_end = initrd_start + phys_initrd_size;
+ 	}
+ 
++	stock_hifi5 = cix_orion_reserve_hifi5();
+ 	early_init_fdt_scan_reserved_mem();
++	if (!stock_hifi5)
++		cix_hifi5_reserve_legacy_aperture();
+ }
+ 
+ void __init bootmem_init(void)
+diff --git a/drivers/firmware/efi/libstub/efi-stub-entry.c b/drivers/firmware/efi/libstub/efi-stub-entry.c
+--- a/drivers/firmware/efi/libstub/efi-stub-entry.c
++++ b/drivers/firmware/efi/libstub/efi-stub-entry.c
+@@ -58,6 +58,12 @@
+ 	}
+ 
+ 	char *cmdline_ptr __free(efi_pool) = NULL;
++	status = efi_orion_claim_hifi5(image);
++	if (status != EFI_SUCCESS) {
++		efi_err("Cannot protect Orion O6 HiFi5 audio memory\n");
++		return status;
++	}
++
+ 	status = efi_handle_cmdline(image, &cmdline_ptr);
+ 	if (status != EFI_SUCCESS)
+ 		return status;
+diff --git a/drivers/firmware/efi/libstub/efistub.h b/drivers/firmware/efi/libstub/efistub.h
+--- a/drivers/firmware/efi/libstub/efistub.h
++++ b/drivers/firmware/efi/libstub/efistub.h
+@@ -1061,6 +1061,21 @@
+ 
+ char *efi_convert_cmdline(efi_loaded_image_t *image);
+ 
++#ifdef CONFIG_CIX_ORION_HIFI5_EARLY_RESERVE
++bool efi_orion_check_hifi5_map(struct efi_boot_memmap *map);
++efi_status_t efi_orion_claim_hifi5(efi_loaded_image_t *image);
++#else
++static inline bool efi_orion_check_hifi5_map(struct efi_boot_memmap *map)
++{
++	return true;
++}
++
++static inline efi_status_t efi_orion_claim_hifi5(efi_loaded_image_t *image)
++{
++	return EFI_SUCCESS;
++}
++#endif
++
+ efi_status_t efi_get_memory_map(struct efi_boot_memmap **map,
+ 				bool install_cfg_tbl);
+ 
+diff --git a/include/linux/soc/cix/cix_hifi5.h b/include/linux/soc/cix/cix_hifi5.h
+--- a/include/linux/soc/cix/cix_hifi5.h
++++ b/include/linux/soc/cix/cix_hifi5.h
+@@ -7,8 +7,7 @@
+ #include <linux/init.h>
+ #include <linux/types.h>
+ 
+-#define CIX_HIFI5_AUDIO_BASE	0xcde00000ULL
+-#define CIX_HIFI5_AUDIO_SIZE	0x02200000ULL
++#include <linux/soc/cix/cix_hifi5_efi.h>
+ #define CIX_HIFI5_DMA_BASE	0xcf000000ULL
+ #define CIX_HIFI5_DMA_SIZE	0x01000000UL
+ #define CIX_HIFI5_NUM_CLOCKS	6
+@@ -26,6 +25,12 @@
+ 	bool clocks_enabled;
+ };
+ 
++#ifdef CONFIG_CIX_ORION_HIFI5_EARLY_RESERVE
++bool __init cix_orion_reserve_hifi5(void);
++#else
++static inline bool cix_orion_reserve_hifi5(void) { return false; }
++#endif
++
+ #ifdef CONFIG_CIX_HIFI5_COMMON
+ void __init cix_hifi5_reserve_legacy_aperture(void);
+ int cix_hifi5_validate_memory(struct device *dev);
