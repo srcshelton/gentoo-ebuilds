@@ -36,25 +36,37 @@ def run(argv, folder, name, capture=False, timeout=15):
     return p.returncode, p.stdout or b""
 
 
-def privileged(command):
-    return command if os.geteuid() == 0 else ["sudo", "--", *command]
+def privileged(command, noninteractive=False):
+    if os.geteuid() == 0:
+        return command
+    return ["sudo", "-n", "--", *command] if noninteractive else ["sudo", "--", *command]
+
+
+def collect_boot(args, folder):
+    collector = Path(__file__).with_name("capture-o6-boot.py").resolve()
+    cmd = [sys.executable, str(collector), "--release", args.release,
+           "--image", str(args.image), "--sha256", args.sha256, "--root-partuuid", args.root_partuuid]
+    for option in ("previous_boot_id", "reference_aml", "artifact_receipt", "artifact_receipt_sha256", "config"):
+        value = getattr(args, option)
+        if value:
+            cmd.extend(["--" + option.replace("_", "-"), str(value)])
+    cmd = privileged(cmd, noninteractive=args.collect_only)
+    rc, raw = run(cmd, folder, "collector", capture=True, timeout=120)
+    (folder / "boot.json").write_bytes(raw)
+    try:
+        boot = json.loads(raw)
+        checks = boot["checks"]
+        failed = [name for name, passed in checks.items() if passed is not True]
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(f"no usable collector receipt (exit {rc}); inspect {folder}/collector.log") from exc
+    if rc or not checks or failed:
+        issues = ", ".join(failed) or f"collector exit {rc} or empty checks"
+        raise ValueError(f"boot admission failed ({issues}); inspect {folder}/boot.json and collector.log")
+    return boot
 
 
 def admission(args, folder):
-    collector = Path(__file__).with_name("capture-o6-boot.py").resolve()
-    cmd = privileged([sys.executable, str(collector), "--release", args.release,
-                      "--image", str(args.image), "--sha256", args.sha256, "--root-partuuid", args.root_partuuid])
-    if args.previous_boot_id:
-        cmd.extend(["--previous-boot-id", args.previous_boot_id])
-    if args.reference_aml:
-        cmd.extend(["--reference-aml", str(args.reference_aml)])
-    rc, raw = run(cmd, folder, "collector", capture=True, timeout=120)
-    (folder / "boot.json").write_bytes(raw)
-    if rc or not raw:
-        raise ValueError(f"boot identity/collection failed; inspect {folder}/boot.json and collector.log, including sudo access")
-    boot = json.loads(raw)
-    if not boot["checks"] or not all(boot["checks"].values()):
-        raise ValueError("boot collector reported incomplete admission")
+    boot = collect_boot(args, folder)
     print(f"Review the full boot log and {len(boot['review_lines'])} flagged lines in {folder}/boot.json.")
     if input("With ordinary services, root and console healthy, type 'continue' to run device checks: ").strip() != "continue":
         raise ValueError("operator did not admit the boot")
@@ -252,6 +264,10 @@ def main():
     parser.add_argument("--output", type=Path, help="new private directory (default: unique current-directory name)")
     parser.add_argument("--previous-boot-id", help="native reference boot UUID for SSDT-only comparison")
     parser.add_argument("--reference-aml", type=Path, help="reference native DSDT.aml and ORIONO6.aml directory")
+    parser.add_argument("--artifact-receipt", type=Path, help="independently verified CI package receipt")
+    parser.add_argument("--artifact-receipt-sha256", help="independently recorded SHA-256 of that receipt")
+    parser.add_argument("--config", type=Path, help="retained config extracted from the exact CI package")
+    parser.add_argument("--collect-only", action="store_true", help="capture passive boot evidence without operator prompts or device tests")
     parser.add_argument("--dp-sink", action="store_true", help="selected display link has a connected audio-capable sink")
     parser.add_argument("--input-hz", type=float, help="known continuous analog input tone with recording consent")
     parser.add_argument("--tx", help="specific HDMI/DP hw:CARD=<id>,DEV=<n>")
@@ -265,6 +281,8 @@ def main():
         parser.error("input tone must be 20–20000 Hz")
     if args.upper_plane and not all(x.isdecimal() for x in args.upper_plane[1:4]):
         parser.error("plane, CRTC and connector require numeric DRM object IDs")
+    if args.collect_only and any((args.dp_sink, args.input_hz, args.tx, args.rx, args.upper_plane, args.wait_for_wake)):
+        parser.error("--collect-only cannot be combined with functional or wake options")
     os.umask(0o077)
     out = args.output or Path("o6-session-" + uuid.uuid4().hex)
     try:
@@ -272,6 +290,18 @@ def main():
     except OSError as exc:
         parser.exit(1, f"Cannot create a new private receipt directory: {exc}\n")
     print("Private evidence:", out.resolve(), flush=True)
+    if args.collect_only:
+        folder = out / "initial"
+        folder.mkdir(mode=0o700)
+        receipt = {"phase": "initial", "mode": "collection", "release": args.release, "passive_admission": False}
+        try:
+            boot = collect_boot(args, folder)
+            receipt.update(boot_id=boot["boot_id"], passive_admission=True)
+        except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
+            receipt["error"] = str(exc) or type(exc).__name__
+            print(receipt["error"], file=sys.stderr)
+        save(folder / "result.json", receipt)
+        return int(not receipt["passive_admission"])
     before = None
     for phase in (["initial", "post-wake"] if args.wait_for_wake else ["initial"]):
         folder = out / phase

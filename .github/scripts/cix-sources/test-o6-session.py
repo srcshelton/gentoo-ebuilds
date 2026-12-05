@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """Exercise O6 session gates without opening hardware or invoking sudo."""
 
+import base64
 import contextlib
+import gzip
 import importlib.util
 import io
 import json
 import math
 import os
 from pathlib import Path
+import stat
 import struct
+import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -60,6 +65,11 @@ class SessionTest(unittest.TestCase):
         self.calls.append(name)
         (folder / (name + ".log")).touch()
         if name == "collector":
+            if self.collect_only:
+                self.assertEqual(argv[:3], ["sudo", "-n", "--"])
+                for opt, expected in (("--artifact-receipt", "receipt.json"), ("--artifact-receipt-sha256", "1"*64),
+                                      ("--config", "retained-config")):
+                    self.assertEqual(argv[argv.index(opt) + 1], expected)
             data = {"checks": {"image": not self.bad_hash}, "review_lines": [], "boot_id": self.boot_id, "dmesg": self.log.copy()}
             return int(self.bad_hash), json.dumps(data).encode()
         if name == "tx":
@@ -90,10 +100,13 @@ class SessionTest(unittest.TestCase):
             return Path(value)
         cmd = ["check", "--image", "Image", "--sha256", "0"*64, "--output", str(self.output),
                "--root-partuuid", "mock-root", "--release", "7.3.7-cix-o6-acpi-fw1.2-arm64-64k-ssdt", *extra]
+        self.collect_only = "--collect-only" in extra
+        prompt = MagicMock(side_effect=AssertionError("collection requested an operator prompt")) if self.collect_only else self.respond
         mask = os.umask(0o077)
         self.addCleanup(os.umask, mask)
         with patch.object(sys, "argv", cmd), patch.object(session, "Path", side_effect=path), \
-             patch.object(session, "run", side_effect=self.run_mock), patch("builtins.input", side_effect=self.respond), \
+             patch.object(session, "run", side_effect=self.run_mock), patch("builtins.input", side_effect=prompt), \
+             patch.object(session.os, "geteuid", return_value=1000), \
              patch.object(session.shutil, "which", return_value="/mock/program"), patch.dict(os.environ, {"DISPLAY": ":0"}), \
              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return session.main()
@@ -120,6 +133,23 @@ class SessionTest(unittest.TestCase):
         self.bad_hash = True
         self.assertEqual(self.run_session("--dp-sink", "--input-hz", "997"), 1)
         self.assertEqual(self.calls, ["collector"])
+
+    def test_passive_collection_preserves_failed_receipt_without_prompts(self):
+        args = ("--collect-only", "--artifact-receipt", "receipt.json", "--artifact-receipt-sha256", "1"*64,
+                "--config", "retained-config")
+        for rejected in (False, True):
+            with self.subTest(rejected=rejected):
+                self.bad_hash = rejected
+                self.output = self.root / f"collection-{rejected}"
+                self.calls.clear()
+                self.assertEqual(self.run_session(*args), int(rejected))
+                self.assertEqual(self.calls, ["collector"])
+                boot = json.loads((self.output / "initial/boot.json").read_text())
+                receipt = json.loads((self.output / "initial/result.json").read_text())
+                self.assertEqual(boot["checks"]["image"], not rejected)
+                self.assertEqual(receipt["passive_admission"], not rejected)
+                if rejected:
+                    self.assertIn("image", receipt["error"])
 
     def test_missing_fixtures_prevent_suspend(self):
         self.assertEqual(self.run_session("--wait-for-wake"), 1)
@@ -182,6 +212,229 @@ class SessionTest(unittest.TestCase):
     def test_wrong_tone(self):
         self.assertLess(session.tone_ratio(self.tone, 1800), 0.5)
         self.assertEqual(session.tone_ratio(bytes(len(self.tone)), 997), 0)
+
+
+class CollectorTest(unittest.TestCase):
+    expected = "11111111-2222-4333-8444-555555555555"
+    mount = "19 1 259:1 / / rw,relatime - ext4 /dev/nvme0n1p1 rw"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.root_node = self.write("dev/nvme0n1p1", "")
+        self.other_node = self.write("dev/nvme1n1p1", "")
+        self.device = self.root / "sys/devices/pci0/nvme/nvme0/nvme0n1/nvme0n1p1"
+        self.device.mkdir(parents=True)
+        (self.device / "dev").write_text("259:1\n")
+        (self.device.parent / "dev").write_text("259:0\n")
+        (self.device / "partition").write_text("1\n")
+        (self.device / "uevent").write_text("MAJOR=259\nMINOR=1\nDEVNAME=nvme0n1p1\nDEVTYPE=partition\n")
+        block = self.root / "sys/dev/block"
+        block.mkdir(parents=True)
+        (block / "259:1").symlink_to(self.device)
+        self.tags = {"DEVNAME": str(self.root_node), "TYPE": "ext4", "USAGE": "filesystem",
+                     "PART_ENTRY_SCHEME": "gpt", "PART_ENTRY_UUID": self.expected, "PART_ENTRY_NUMBER": "1",
+                     "PART_ENTRY_DISK": "259:0", "UUID": "unrelated-filesystem-uuid"}
+
+    def write(self, name, content):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, bytes):
+            path.write_bytes(content)
+        else:
+            path.write_text(content)
+        return path
+
+    def probe(self, mounts=None, cmdline=None, status=0, stdout=None, error=None, evidence=None):
+        evidence = {} if evidence is None else evidence
+        mock_os = SimpleNamespace(stat=lambda _: SimpleNamespace(st_dev=1), major=lambda _: 259, minor=lambda _: 1)
+        if mounts is None:
+            mounts = [self.mount]
+        if cmdline is None:
+            cmdline = "quiet root=PARTUUID=" + self.expected
+        if stdout is None:
+            stdout = "\n".join(f"{key}={value}" for key, value in self.tags.items())
+        def block_stat(path, dev):
+            self.assertEqual(dev, 1)
+            if path.resolve(strict=True) != self.root_node:
+                raise ValueError("wrong block node")
+        response = subprocess.CompletedProcess([], status, stdout, "")
+        with patch.object(collector, "os", mock_os), \
+             patch.object(collector, "Path", side_effect=lambda name: self.root / name.lstrip("/")), \
+             patch.object(collector, "verify_block_node", side_effect=block_stat), \
+             patch.object(collector, "read_run", return_value=response, side_effect=error) as run:
+            device = collector.mounted_root(mounts, cmdline, self.expected, evidence)
+            run.assert_called_once_with(["blkid", "-p", "-o", "export", "--", str(self.root_node)])
+        return device
+
+    def test_root_matches_without_udev_aliases(self):
+        evidence = {}
+        self.assertEqual(self.probe(evidence=evidence), self.device)
+        self.assertEqual(evidence["stat_device"], "259:1")
+        self.assertEqual(evidence["aliases"][str(self.root / "dev/disk/by-partuuid" / self.expected)], "absent")
+        self.assertEqual(evidence["aliases"][str(self.root / "dev/block/259:1")], "absent")
+        self.assertEqual(evidence["blkid"]["PART_ENTRY_UUID"], self.expected)
+
+    def test_root_rejects_stale_or_conflicting_alias(self):
+        alias = self.root / "dev/disk/by-partuuid" / self.expected
+        alias.parent.mkdir(parents=True)
+        alias.symlink_to(self.root_node)
+        self.assertEqual(self.probe(), self.device)
+        alias.unlink()
+        alias.symlink_to(self.other_node)
+        with self.assertRaisesRegex(ValueError, "wrong block node"):
+            self.probe()
+        alias.unlink()
+        alias.symlink_to(alias.parent / "missing")
+        with self.assertRaises(FileNotFoundError):
+            self.probe()
+
+    def test_root_rejects_ambiguous_mounts_or_cmdline(self):
+        root_arg = "root=PARTUUID=" + self.expected
+        for mounts, cmdline, detail in (
+                ([self.mount, self.mount], root_arg, "one root mount"),
+                ([self.mount.replace("259:1", "259:2")], root_arg, "match stat"),
+                ([self.mount.replace("/ / rw", "/subpath / rw")], root_arg, "filesystem root"),
+                ([self.mount.replace("ext4", "btrfs")], root_arg, "ext4"),
+                ([self.mount], root_arg + " " + root_arg, "command line"),
+                ([self.mount], "root=UUID=" + self.expected, "command line"),
+        ):
+            with self.subTest(mounts=mounts, cmdline=cmdline), self.assertRaisesRegex(ValueError, detail):
+                self.probe(mounts=mounts, cmdline=cmdline)
+
+    def test_root_rejects_probe_errors_or_missing_partition_tags(self):
+        with self.assertRaisesRegex(ValueError, "ambiguous signatures"):
+            self.probe(status=8)
+        with self.assertRaisesRegex(ValueError, "probe failed"):
+            self.probe(status=2)
+        with self.assertRaises(FileNotFoundError):
+            self.probe(error=FileNotFoundError("blkid"))
+        with self.assertRaisesRegex(ValueError, "duplicate device property"):
+            self.probe(stdout="TYPE=ext4\nTYPE=xfs")
+        for key, value in (("PART_ENTRY_UUID", None), ("PART_ENTRY_UUID", "unexpected"),
+                           ("PART_ENTRY_DISK", "259:9"), ("TYPE", "ext3"), ("PART_ENTRY_SCHEME", "dos")):
+            old = self.tags[key]
+            if value is None:
+                del self.tags[key]
+            else:
+                self.tags[key] = value
+            with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, "ext4 GPT partition"):
+                self.probe()
+            self.tags[key] = old
+
+    def test_node_must_be_block_special_and_match_device(self):
+        for mode, dev in ((stat.S_IFREG, 1), (stat.S_IFBLK, 2), (stat.S_IFBLK, 1)):
+            node = MagicMock()
+            node.stat.return_value = SimpleNamespace(st_mode=mode, st_rdev=dev)
+            if mode == stat.S_IFBLK and dev == 1:
+                collector.verify_block_node(node, 1)
+            else:
+                with self.assertRaisesRegex(ValueError, "mounted root block device"):
+                    collector.verify_block_node(node, 1)
+
+    def acpi(self, name, signature, oem, table_id):
+        data = bytearray(36)
+        data[:4] = signature.encode()
+        struct.pack_into("<I", data, 4, len(data))
+        data[10:16] = oem.encode().ljust(6)
+        data[16:24] = table_id.encode().ljust(8)
+        struct.pack_into("<I", data, 24, 1)
+        data[9] = (-sum(data)) & 255
+        self.write("acpi/" + name, bytes(data))
+        return bytes(data)
+
+    def test_verified_ssdt_retains_firmware_bytes_independently_of_root(self):
+        dsdt = self.acpi("DSDT", "DSDT", "CIXTEK", "SKY1EDK2")
+        orion = self.acpi("SSDT1", "SSDT", "RADXA", "ORIONO6")
+        iort = self.acpi("IORT", "IORT", "CIXTEK", "SKY1EDK2")
+        self.acpi("dynamic/SSDT31", "SSDT", "VENDOR", "LATEBOOT")
+        self.write("native/DSDT.aml", dsdt)
+        self.write("native/ORIONO6.aml", orion)
+        notes = b"unique GNU note"
+        image = self.write("Image", b"kernel" + notes + b"payload")
+        notes_file = self.write("notes", notes)
+        release = "6.18.66-cix-o6-acpi-fw1.2-arm64-64k-ssdt"
+        args = SimpleNamespace(release=release, image=image, sha256=collector.digest(image.read_bytes()),
+                               reference_aml=self.root / "native", previous_boot_id=self.expected)
+        logs, overlay = [], {}
+        for count, name in enumerate(sorted(collector.SSDT_ONLY), start=2):
+            table_id = name.removesuffix(".aml")
+            data = self.acpi(f"SSDT{count}", "SSDT", "CIX", table_id)
+            overlay[name] = collector.digest(data)
+            logs.append(f"Table Upgrade: install [SSDT-CIX-{table_id}]")
+        for extra_install in (False, True):
+            tables, errors = collector.current_tables(self.root / "acpi")
+            self.assertEqual(errors, {})
+            report = {"boot_id": "test-boot", "release": release, "pagesize": 65536, "tables": tables}
+            checks = {"o6_dmi_identity": True, "boot_log_available": True, "acpi_tables_available": True,
+                      "known_root_partition": False}
+            log = "\n".join(logs + (["Table Upgrade: install [SSDT-CIX-UNKNOWN]"] if extra_install else []))
+            with patch.object(collector, "Path", side_effect=lambda p: notes_file if p == "/sys/kernel/notes" else Path(p)), \
+                 patch.object(collector, "embedded_aml", return_value=overlay):
+                collector.candidate_profile(args, report, checks, log)
+            self.assertFalse(checks["known_root_partition"])
+            self.assertEqual(base64.b64decode(tables["DSDT"]["aml_base64"]), dsdt)
+            self.assertEqual(base64.b64decode(tables["SSDT1"]["aml_base64"]), orion)
+            self.assertEqual(base64.b64decode(tables["IORT"]["aml_base64"]), iort)
+            self.assertEqual(tables["dynamic/SSDT31"]["provenance"], "observed, unverified")
+            if extra_install:
+                self.assertNotIn("firmware_table_evidence", report)
+                self.assertEqual(tables["DSDT"]["provenance"], "observed, unverified")
+            else:
+                evidence = report["firmware_table_evidence"]
+                self.assertTrue(evidence["comparisons"]["DSDT_native_reference"])
+                self.assertTrue(evidence["comparisons"]["ORIONO6_native_reference"])
+                self.assertEqual(tables["IORT"]["provenance"], "firmware")
+                self.assertEqual(tables["SSDT2"]["provenance"], "built-in ACPI overlay")
+
+    def test_config_uses_exact_ci_package_when_board_exports_are_absent(self):
+        packaged = b"# CONFIG_IKCONFIG is not set\nCONFIG_ARM64_64K_PAGES=y\n"
+        config = self.write("config", packaged)
+        running, installed = self.root / "proc/config.gz", self.root / "boot-config"
+        image_sha, package_sha = "1"*64, "2"*64
+        for version in ("6.18.66", "7.3.7"):
+            for profile in ("ssdt", "full"):
+                release = f"{version}-cix-o6-acpi-fw1.2-arm64-64k" + ("-ssdt" if profile == "ssdt" else "")
+                name = f"linux-image-{release}"
+                receipt = {"kernel_release": release, "acpi_profile": profile, "image": {"sha256": image_sha},
+                           "boot_files": {"config": {"path": f"boot/config-{release}", "bytes": len(packaged),
+                                                     "sha256": collector.digest(packaged)}},
+                           "package": {"filename": f"{name}_{version}-1_arm64.deb", "sha256": package_sha,
+                                       "control": {"Package": name, "Version": f"{version}-1", "Architecture": "arm64"}},
+                           "embedded_config_verified": False, "declared_run": {"verified_deb_sha256": package_sha}}
+                receipt_file = self.write("receipt.json", json.dumps(receipt))
+                receipt_sha = collector.digest(receipt_file.read_bytes())
+                args = SimpleNamespace(artifact_receipt=receipt_file, artifact_receipt_sha256=receipt_sha,
+                                       config=config, release=release, sha256=image_sha)
+                for failure in (None, "linked notes", "receipt digest", "different Image", "config bytes", "running config"):
+                    with self.subTest(profile=profile, version=version, failure=failure):
+                        config.write_bytes(packaged if failure != "config bytes" else b"other config")
+                        args.artifact_receipt_sha256 = "0"*64 if failure == "receipt digest" else receipt_sha
+                        args.sha256 = "0"*64 if failure == "different Image" else image_sha
+                        if failure == "running config":
+                            running.parent.mkdir(exist_ok=True)
+                            running.write_bytes(gzip.compress(b"other config"))
+                        else:
+                            running.unlink(missing_ok=True)
+                        checks = {"release": True, "expected_image": True,
+                                  "live_kernel_notes_in_image": failure != "linked notes"}
+                        report = {}
+                        collector.collect_config(report, checks, running, installed, args)
+                        evidence = report["config_evidence"]
+                        self.assertEqual(evidence["installed"]["status"], "absent")
+                        self.assertEqual(checks["config_matches_ci_package"], failure in (None, "running config"))
+                        if failure == "running config":
+                            self.assertFalse(checks["running_config_matches_ci_package"])
+                        else:
+                            self.assertEqual(evidence["running"]["status"], "absent")
+                            self.assertIsNone(report["running_config_sha256"])
+                        if failure is None:
+                            ci = evidence["ci_package"]
+                            self.assertEqual((ci["sha256"], ci["package_sha256"], ci["image_sha256"]),
+                                             (collector.digest(packaged), package_sha, image_sha))
+                            self.assertFalse(ci["embedded_config_verified"])
+                            self.assertEqual(ci["acpi_profile"], profile)
 
 
 if __name__ == "__main__":
