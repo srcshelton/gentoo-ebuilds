@@ -61,6 +61,13 @@ def collect_boot(args, folder):
         raise ValueError(f"no usable collector receipt (exit {rc}); inspect {folder}/collector.log") from exc
     if rc or not checks or failed:
         issues = ", ".join(failed) or f"collector exit {rc} or empty checks"
+        root = boot.get("root_evidence") or {}
+        if "known_root_partition" in failed:
+            issues += f": {root.get('error', 'no root probe result')}"
+            if root.get("blkid_stderr"):
+                issues += f" ({root['blkid_stderr']})"
+        with (folder / "collector.log").open("a") as log:
+            print(f"Admission refused: {issues}", file=log)
         raise ValueError(f"boot admission failed ({issues}); inspect {folder}/boot.json and collector.log")
     return boot
 

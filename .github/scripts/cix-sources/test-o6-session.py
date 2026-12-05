@@ -170,6 +170,7 @@ class SessionTest(unittest.TestCase):
                 self.assertEqual(receipt["passive_admission"], not rejected)
                 if rejected:
                     self.assertIn("image", receipt["error"])
+                    self.assertIn("Admission refused: image", (self.output / "initial/collector.log").read_text())
 
     def test_missing_fixtures_prevent_suspend(self):
         self.assertEqual(self.run_session("--wait-for-wake"), 1)

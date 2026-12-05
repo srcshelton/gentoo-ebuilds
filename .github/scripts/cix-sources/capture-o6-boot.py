@@ -74,7 +74,7 @@ def mounted_root(mounts, cmdline, expected, evidence):
     evidence["boot_roots"] = boot_roots
     if len(boot_roots) != 1 or not boot_roots[0].startswith("root=PARTUUID=") or (
             boot_roots[0].removeprefix("root=PARTUUID=").lower() != expected):
-        raise ValueError("kernel command line must select the expected root PARTUUID exactly once")
+        raise ValueError(f"kernel command line must select root=PARTUUID={expected} exactly once; observed {boot_roots!r}")
 
     device_link = Path("/sys/dev/block") / dev_id
     if not device_link.is_symlink():
@@ -120,10 +120,14 @@ def mounted_root(mounts, cmdline, expected, evidence):
         raise ValueError(f"direct blkid {reason} (exit {probe.returncode})")
     tags = unique_properties(probe.stdout)
     evidence["blkid"] = tags
-    if (tags.get("DEVNAME") != str(node) or tags.get("TYPE") != "ext4" or tags.get("USAGE") != "filesystem"
-            or tags.get("PART_ENTRY_SCHEME") != "gpt" or tags.get("PART_ENTRY_UUID", "").lower() != expected
-            or tags.get("PART_ENTRY_NUMBER") != partition or tags.get("PART_ENTRY_DISK") != disk_id):
-        raise ValueError("direct blkid did not identify the expected ext4 GPT partition and parent disk")
+    expected_tags = {"DEVNAME": str(node), "TYPE": "ext4", "USAGE": "filesystem",
+                     "PART_ENTRY_SCHEME": "gpt", "PART_ENTRY_UUID": expected,
+                     "PART_ENTRY_NUMBER": partition, "PART_ENTRY_DISK": disk_id}
+    for key, value in expected_tags.items():
+        observed = tags.get(key)
+        actual = observed.lower() if key == "PART_ENTRY_UUID" and observed else observed
+        if actual != value:
+            raise ValueError(f"ext4 GPT partition probe of {node}: expected {key}={value!r}, observed {observed!r}")
     verify_block_node(node, root_dev)
     if os.stat("/").st_dev != root_dev or device_link.resolve(strict=True) != device:
         raise ValueError("mounted root device changed during the probe")
