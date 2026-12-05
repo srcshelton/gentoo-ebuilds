@@ -141,8 +141,13 @@ class SessionTest(unittest.TestCase):
         log = ("[    0.000000] CIX HiFi5: Orion O6 audio aperture "
                "0xcde00000-0xcfffffff excluded from Linux RAM (early no-map)")
         ram = "a8000000-cddfffff : System RAM\nd0000000-fffdffff : System RAM"
+        claim = log.replace("early no-map", "EFI claim")
+        md = f"\n[    0.000000] efi:   0x0000cde00000-0x0000cfffffff [type={0x80004358}|   |WB|WC|  ]"
         for evidence, layout, admitted in (
                 (log, ram, True), (log.replace("early no-map", "firmware"), ram, True),
+                (claim, ram, False), (claim + md, ram, True),
+                (claim + md.replace("|WB|", "|SP|WB|"), ram, False),
+                (claim + md + md, ram, False),
                 ("", ram, False), (log, ram + "\ncde00000-cde0ffff : System RAM", False),
                 (log, "a8000000-fffdffff : System RAM", False),
                 (log, "00000000-00000000 : System RAM", False), (log, None, False)):

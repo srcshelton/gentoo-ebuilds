@@ -461,7 +461,7 @@ def hifi5_ownership(dmesg, iomem):
     base, end = 0xcde00000, 0xcfffffff
     marker = re.compile(
         r"(?:\[\s*[0-9.]+\]\s*)?CIX HiFi5: Orion O6 audio aperture "
-        r"0xcde00000-0xcfffffff excluded from Linux RAM \((early no-map|firmware)\)"
+        r"0xcde00000-0xcfffffff excluded from Linux RAM \((early no-map|firmware|EFI claim)\)"
     )
     witnesses = [m.group(1) for line in dmesg.splitlines() if (m := marker.fullmatch(line))]
     system_ram = []
@@ -473,9 +473,24 @@ def hifi5_ownership(dmesg, iomem):
     # privilege-masked addresses cannot establish exclusion.
     visible = any(0 < low <= high < base for low, high in system_ram) and any(
         end < low <= high for low, high in system_ram)
-    return {"early_witness": witnesses, "system_ram_visible": visible,
+    descriptors = []
+    if witnesses == ["EFI claim"]:
+        for low, high, fields in re.findall(
+                r"\befi:\s+0x([0-9a-f]+)-0x([0-9a-f]+)\s+\[([^\]\n]+)\]", dmesg, re.I):
+            first, last = int(low, 16), int(high, 16)
+            if first <= end and last >= base:
+                descriptors.append((first, last, [f.strip() for f in fields.split("|") if f.strip()]))
+        expected_type = f"type={0x80004358}"
+        valid_claim = len(descriptors) == 1 and descriptors[0][:2] == (base, end)
+        if valid_claim:
+            attributes = descriptors[0][2]
+            valid_claim = (attributes[:1] == [expected_type] and "WB" in attributes
+                           and not {"RUN", "SP"}.intersection(attributes))
+    else:
+        valid_claim = True
+    return {"early_witness": witnesses, "system_ram_visible": visible, "efi_claim_descriptors": descriptors,
             "system_ram_overlaps": overlaps,
-            "admitted": len(witnesses) == 1 and visible and not overlaps}
+            "admitted": len(witnesses) == 1 and valid_claim and visible and not overlaps}
 
 
 def capture(args, report, checks):
