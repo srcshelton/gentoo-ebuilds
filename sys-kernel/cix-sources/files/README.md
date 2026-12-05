@@ -18,8 +18,8 @@ Debian, Ubuntu, Radxa, or CIX kernel.
 
 | Kernel | Gentoo package | Gentoo patch set | CIX source |
 | --- | --- | --- | --- |
-| [Linux 6.18.66](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v6.18.66) | `cix-sources-6.18.66` | `6.18-75` base and extras | [`cix-linux-main` at `3d5f823`](https://github.com/cixtech/cix-linux-main/commit/3d5f8237c5a84629efb55c2c103806c00f94f161) |
-| [Linux 7.3.7](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v7.3.7) | `cix-sources-7.3.7` | `7.3-9` base, extras, and experimental | [`cix-linux-main` at `3d5f823`](https://github.com/cixtech/cix-linux-main/commit/3d5f8237c5a84629efb55c2c103806c00f94f161) |
+| [Linux 6.18.66](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v6.18.66) | `cix-sources-6.18.66-r1` | `6.18-75` base and extras | [`cix-linux-main` at `3d5f823`](https://github.com/cixtech/cix-linux-main/commit/3d5f8237c5a84629efb55c2c103806c00f94f161) |
+| [Linux 7.3.7](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v7.3.7) | `cix-sources-7.3.7-r1` | `7.3-9` base, extras, and experimental | [`cix-linux-main` at `3d5f823`](https://github.com/cixtech/cix-linux-main/commit/3d5f8237c5a84629efb55c2c103806c00f94f161) |
 
 Linux 7.2.15 remains a frozen recovery reference. Its ebuild and published
 packages retain the original CIX `bc078a3` pin for `patches-7.1`. CIX retired
@@ -48,10 +48,10 @@ Package filenames follow Debian's `<package>_<version>_<architecture>.deb`
 convention, for example:
 
 ```text
-linux-image-6.18.66-cix-o6-acpi-fw1.2-arm64_6.18.66-1_arm64.deb
-linux-headers-6.18.66-cix-o6-acpi-fw1.2-arm64_6.18.66-1_arm64.deb
-linux-headers-6.18.66-cix-common_6.18.66-1_arm64.deb
-linux-libc-dev_6.18.66-1_arm64.deb
+linux-image-6.18.66-cix-o6-acpi-fw1.2-arm64_6.18.66-2_arm64.deb
+linux-headers-6.18.66-cix-o6-acpi-fw1.2-arm64_6.18.66-2_arm64.deb
+linux-headers-6.18.66-cix-common_6.18.66-2_arm64.deb
+linux-libc-dev_6.18.66-2_arm64.deb
 ```
 
 Linux 6.18 uses the Ubuntu 6.17 configuration seed. Linux 7.3 uses the
@@ -92,15 +92,15 @@ firmware family, page-size configuration, and kernel version. For example,
 install an O6 firmware-1.2 kernel with 4 KiB pages:
 
 ```sh
-sudo apt install ./linux-image-6.18.66-cix-o6-acpi-fw1.2-arm64_6.18.66-1_arm64.deb
+sudo apt install ./linux-image-6.18.66-cix-o6-acpi-fw1.2-arm64_6.18.66-2_arm64.deb
 ```
 
 For external modules, also install the matching flavour headers and their
 common package, whose dependency is pinned to the exact package version:
 
 ```sh
-sudo apt install ./linux-headers-6.18.66-cix-common_6.18.66-1_arm64.deb \
-  ./linux-headers-6.18.66-cix-o6-acpi-fw1.2-arm64_6.18.66-1_arm64.deb
+sudo apt install ./linux-headers-6.18.66-cix-common_6.18.66-2_arm64.deb \
+  ./linux-headers-6.18.66-cix-o6-acpi-fw1.2-arm64_6.18.66-2_arm64.deb
 ```
 
 Do not use a wildcard that installs every board and firmware variant. The

@@ -47,7 +47,8 @@ def check(repo):
         if ref not in patches or not (repo.root / files / ref).is_file():
             repo.fail(path, number, f'missing maintained patch: files/{ref}')
             continue
-        usage.setdefault(ref, []).append(v)
+        # Patch compatibility follows the upstream kernel, across package revisions.
+        usage.setdefault(ref, []).append(v.partition('-r')[0])
         if '/' in ref and ref.split('/')[0] != line + '.x':
             repo.fail(path, number, f'expected patch for kernel line {line}.x: {ref}')
         for marker, flag in (('experimental', 'experimental'), ('radxa', 'radxa-menu')):

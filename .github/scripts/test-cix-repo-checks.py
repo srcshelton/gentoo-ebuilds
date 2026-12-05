@@ -242,6 +242,14 @@ PATCHES=( "${{FILESDIR}}"/shared.patch "${{FILESDIR}}"/{line}.x/local.patch )
         self.edit_ebuild('\nPATCHES=', '\n# "${FILESDIR}"/6.18.x/local.patch\nPATCHES=')
         self.manifest()
         self.assertEqual(self.run_check(layout), '')
+        revised = old.with_name('cix-sources-6.18.62-r1.ebuild')
+        (self.root / old).rename(self.root / revised)
+        self.paths.remove(old)
+        self.paths.add(revised)
+        self.assertEqual(self.run_check(layout), '')
+        self.write(old.with_name('cix-sources-6.18.61-r2.ebuild'),
+                   (self.root / revised).read_text())
+        self.assertIn('used before compatibility boundary 6.18.62', self.run_check(layout))
 
     def test_experimental_guard(self):
         self.patch('7.2.x/10070-experimental-policy.patch', 'experimental')
@@ -265,6 +273,15 @@ PATCHES=( "${{FILESDIR}}"/shared.patch "${{FILESDIR}}"/{line}.x/local.patch )
 
     def test_invalid_package_revision(self):
         self.append_doc('`linux-libc-dev_6.18.62-2_arm64.deb`')
+        self.assertIn('stale/invalid package example', self.run_check(markdown))
+
+    def test_revised_package_documents_upstream_kernel(self):
+        src = PACKAGE / 'cix-sources-6.18.62.ebuild'
+        self.write(src.with_name('cix-sources-6.18.62-r1.ebuild'), (self.root / src).read_text())
+        self.append_doc('| [Linux 6.18.62](https://example.org) | `cix-sources-6.18.62-r1` | '
+                        '`6.18-70` base and extras | `linux-libc-dev_6.18.62-2_arm64.deb` |')
+        self.assertEqual(self.run_check(markdown), '')
+        self.append_doc('`linux-libc-dev_6.18.62-1_arm64.deb`')
         self.assertIn('stale/invalid package example', self.run_check(markdown))
 
     def test_stale_ebuild(self):
