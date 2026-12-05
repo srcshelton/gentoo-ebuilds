@@ -214,7 +214,7 @@ def upper_plane(args, folder):
     if rc or not ids:
         return result("blocked", "unavailable universal plane topology")
     if len(ids) <= 32:
-        return result("not_applicable", f"only {len(ids)} planes on the selected card")
+        return result("blocked", f"full-profile cluster advertised {len(ids)} planes; upper-plane operation untested")
     connected = re.findall(rb"^(\d+)\s+\d+\s+connected\s+", raw, re.M)
     if not connected:
         return result("blocked", "no connected display on the Linlon KMS card")

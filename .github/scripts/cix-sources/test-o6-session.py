@@ -195,6 +195,11 @@ class SessionTest(unittest.TestCase):
         root = self.root / "sysfs"
         (root / "0:0/device").mkdir(parents=True)
         (root / "0:0/device/driver").symlink_to(root / "linlondp-cluster")
+        small = topology[:topology.rindex(b"132")]
+        with patch.object(session, "Path", side_effect=lambda p: root if p == "/sys/dev/char" else Path(p)), \
+             patch.object(session, "run", return_value=(0, small)), \
+             patch.object(session.shutil, "which", return_value="modetest"):
+            self.assertEqual(session.upper_plane(args, self.root)["status"], "blocked")
         for live, expected in ((b"132 2 45 0 0\n", "passed"), (b"132 2 0 0 0\n", "failed")):
             with patch.object(session, "Path", side_effect=lambda p: root if p == "/sys/dev/char" else Path(p)), \
                  patch.object(session, "run", side_effect=[(0, topology), (0, live)]), \
