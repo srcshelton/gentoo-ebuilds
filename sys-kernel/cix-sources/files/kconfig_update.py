@@ -982,8 +982,8 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help=option_help(
             "Enable the shared display pipeline plus the Sky1 PWM/backlight "
-            "support used by an attached eDP panel. HDMI and DisplayPort do not "
-            "require this option.",
+            "support for a firmware-described eDP panel. O6 firmware 1.2 also "
+            "makes its DP2 output depend on this panel and backlight.",
             "off",
         ),
     )
