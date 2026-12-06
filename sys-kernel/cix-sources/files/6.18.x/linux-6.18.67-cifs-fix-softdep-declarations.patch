@@ -1,0 +1,31 @@
+From 44dff642e6737b0b66d8d1f69b99be71bd4a5a9a Mon Sep 17 00:00:00 2001
+From: Stuart Shelton <stuart@shelton.me>
+Date: Mon, 24 Aug 2026 17:37:25 +0100
+Subject: [PATCH] cifs: fix soft dependency declarations
+
+MODULE_SOFTDEP() values use modprobe softdep syntax. Without a pre: or
+post: directive, libkmod emits an ineffective rule. Combine the
+dependencies into one pre: declaration so module loading honours every
+entry.
+---
+ fs/smb/client/cifsfs.c | 8 +-------
+ 1 file changed, 1 insertion(+), 7 deletions(-)
+
+diff --git a/fs/smb/client/cifsfs.c b/fs/smb/client/cifsfs.c
+index 6d6d6cc287ab8461471dc2f879afb9e36223ff22..69055cced5c7acf5d51c4889da610c7617d73a1f 100644
+--- a/fs/smb/client/cifsfs.c
++++ b/fs/smb/client/cifsfs.c
+@@ -2224,12 +2224,6 @@ MODULE_DESCRIPTION
+ 	("VFS to access SMB3 servers e.g. Samba, Macs, Azure and Windows (and "
+ 	"also older servers complying with the SNIA CIFS Specification)");
+ MODULE_VERSION(CIFS_VERSION);
+-MODULE_SOFTDEP("ecb");
+-MODULE_SOFTDEP("nls");
+-MODULE_SOFTDEP("aes");
+-MODULE_SOFTDEP("cmac");
+-MODULE_SOFTDEP("aead2");
+-MODULE_SOFTDEP("ccm");
+-MODULE_SOFTDEP("gcm");
++MODULE_SOFTDEP("pre: ecb nls aes cmac aead2 ccm gcm");
+ module_init(init_cifs)
+ module_exit(exit_cifs)

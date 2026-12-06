@@ -64,9 +64,10 @@ class PackageTests(unittest.TestCase):
     def test_o6_ssdt_qualification(self):
         package = self.work / "ebuilds"
         package.mkdir()
-        for version in ("6.18.66", "7.2.15", "7.3.7"):
+        for version in ("6.18.66-r1", "6.18.67", "7.2.15", "7.3.7-r1", "7.3.8"):
             (package / f"cix-sources-{version}.ebuild").touch()
         selected = MATRIX.select_ebuilds(package)
+        self.assertEqual({row["deb_version"] for row in selected}, {"6.18.67-1", "7.3.8-1"})
         defaults = MATRIX.expand_build_matrix(selected)["include"]
         rows = MATRIX.expand_build_matrix(selected, o6_ssdt_qualification=True)["include"]
         self.assertEqual(len(defaults), 16)
