@@ -1,5 +1,4 @@
 diff --git a/drivers/media/platform/cix/if/mvx_firmware.c b/drivers/media/platform/cix/if/mvx_firmware.c
-index 85c8152..d25b480 100644
 --- a/drivers/media/platform/cix/if/mvx_firmware.c
 +++ b/drivers/media/platform/cix/if/mvx_firmware.c
 @@ -146,6 +146,36 @@ static void fw_unmap(struct mvx_fw *fw)
