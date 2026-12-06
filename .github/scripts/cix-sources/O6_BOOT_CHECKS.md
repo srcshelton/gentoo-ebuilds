@@ -118,6 +118,10 @@ fallback and manual recovery.
   wake/recovery path. After the successful initial session, the wrapper
   waits for the operator to initiate suspend and return. It checks for one
   completed sleep/wake on the same boot and repeats the functional checks.
+  In the protected operator kit, add `--headless` when the physical fixtures
+  are unavailable. The receipt marks both PCM directions and upper-plane
+  scanout untested. The verified NVMe, USB and render readbacks must still
+  pass in both phases. Review the wake interval in `wake-kernel-delta.log`.
   The operator retains control of suspend, boot selection and power.
 
 Inspect the result JSON, per-command logs and kernel delta in each phase.

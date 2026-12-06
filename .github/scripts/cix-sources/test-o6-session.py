@@ -229,6 +229,33 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(steps["tx"]["status"], "blocked")
         self.assertFalse((self.output / "post-wake").exists())
 
+    def test_attended_headless_wake_preserves_coverage(self):
+        self.assertEqual(self.run_session("--headless", "--wait-for-wake"), 0)
+        for phase in ("initial", "post-wake"):
+            data = json.loads((self.output / phase / "result.json").read_text())
+            self.assertTrue(data["passed"])
+            self.assertEqual(data["coverage"], "headless")
+            self.assertEqual(data["steps"]["render"]["status"], "passed")
+            for name in ("tx", "rx", "upper_plane"):
+                self.assertEqual(data["steps"][name]["status"], "untested")
+        self.assertEqual(self.calls.count("render"), 2)
+        self.assertNotIn("tx", self.calls)
+        self.assertNotIn("rx", self.calls)
+
+    def test_fault_during_sleep_blocks_post_wake_checks(self):
+        respond = self.respond
+        def wake_fault(prompt):
+            answer = respond(prompt)
+            if answer == "awake":
+                self.log.append("arm-dma350: channel stop timed out")
+            return answer
+        self.respond = wake_fault
+        self.assertEqual(self.run_session("--headless", "--wait-for-wake"), 1)
+        self.assertEqual(self.calls.count("render"), 1)
+        data = json.loads((self.output / "post-wake/result.json").read_text())
+        self.assertFalse(data["passed"])
+        self.assertIn("new kernel fault", data["error"])
+
     def test_restart_rejects_post_wake_devices(self):
         self.bad_wake = True
         self.assertEqual(self.run_session("--dp-sink", "--input-hz", "997", "--wait-for-wake"), 1)

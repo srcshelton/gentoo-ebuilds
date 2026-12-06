@@ -319,6 +319,13 @@ def new_log(start, end):
     return end[len(start):]
 
 
+def reject_kernel_fault(lines):
+    pattern = (r"SError|kernel panic|Oops:|BUG:|F_TRANSL|IOMMU.*fault|SMMU.*fault|"
+               r"DMA.*(?:timed out|timeout|failed to (?:stop|disable))")
+    if re.search(pattern, "\n".join(lines), re.I):
+        raise ValueError("new kernel fault in qualification interval")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release", required=True)
@@ -337,6 +344,8 @@ def main():
     parser.add_argument("--tx", help="specific HDMI/DP hw:CARD=<id>,DEV=<n>")
     parser.add_argument("--rx", help="specific ALC256 capture hw:CARD=<id>,DEV=<n>")
     parser.add_argument("--upper-plane", nargs=5, metavar=("CARD", "PLANE", "CRTC", "CONNECTOR", "MODE"))
+    parser.add_argument("--headless", action="store_true",
+                        help="qualify rendering without physical audio or scanout fixtures")
     parser.add_argument("--wait-for-wake", action="store_true", help="wait for an independently initiated human suspend/wake after a passing baseline")
     args = parser.parse_args()
     if not re.fullmatch(r"(?:6\.18|7\.3)\.\d+-cix-o6-acpi-fw1\.2-arm64-64k(?:-ssdt)?", args.release):
@@ -347,6 +356,8 @@ def main():
         parser.error("plane, CRTC and connector require numeric DRM object IDs")
     if args.collect_only and any((args.dp_sink, args.input_hz, args.tx, args.rx, args.upper_plane, args.wait_for_wake)):
         parser.error("--collect-only cannot be combined with functional or wake options")
+    if args.headless and any((args.collect_only, args.dp_sink, args.input_hz, args.tx, args.rx, args.upper_plane)):
+        parser.error("--headless needs functional checks and excludes physical fixture options")
     os.umask(0o077)
     out = args.output or Path("o6-session-" + uuid.uuid4().hex)
     try:
@@ -373,6 +384,7 @@ def main():
         steps = {}
         receipt = {"phase": phase, "release": args.release, "steps": steps, "passed": False}
         try:
+            receipt["coverage"] = "headless" if args.headless else "audiovisual"
             boot = admission(args, folder)
             receipt["boot_id"] = boot["boot_id"]
             if before:
@@ -382,14 +394,22 @@ def main():
                         "PM: suspend entry (s2idle)" not in pm[0] or "PM: suspend exit" not in pm[1]):
                     raise ValueError("one completed s2idle and same boot ID not established")
                 receipt["sleep_events"] = pm
-            receipt["pcm_evidence"] = {
-                "provider_stop": "not instrumented; userspace completion and close are checked",
-                "period_callbacks": "not instrumented; stream results are recorded per endpoint",
-            }
-            devices = pcm_devices()
-            for name, test in (("tx", lambda: audio(args, folder, "tx", devices, boot["boot_id"])),
-                               ("rx", lambda: audio(args, folder, "rx", devices, boot["boot_id"])),
-                               ("render", lambda: render(folder)), ("upper_plane", lambda: upper_plane(args, folder))):
+                (folder / "wake-kernel-delta.log").write_text("\n".join(delta) + "\n")
+                reject_kernel_fault(delta)
+            if args.headless:
+                for name in ("tx", "rx", "upper_plane"):
+                    steps[name] = result("untested", "physical fixture unavailable")
+                checks = (("render", lambda: render(folder)),)
+            else:
+                receipt["pcm_evidence"] = {
+                    "provider_stop": "not instrumented; userspace completion and close are checked",
+                    "period_callbacks": "not instrumented; stream results are recorded per endpoint",
+                }
+                devices = pcm_devices()
+                checks = (("tx", lambda: audio(args, folder, "tx", devices, boot["boot_id"])),
+                          ("rx", lambda: audio(args, folder, "rx", devices, boot["boot_id"])),
+                          ("render", lambda: render(folder)), ("upper_plane", lambda: upper_plane(args, folder)))
+            for name, test in checks:
                 steps[name] = test()
                 save(folder / "result.json", receipt)
                 if steps[name]["status"] == "failed":
@@ -401,14 +421,14 @@ def main():
             final = raw.decode(errors="replace").splitlines()
             delta = new_log(boot["dmesg"], final)
             (folder / "kernel-delta.log").write_text("\n".join(delta) + "\n")
-            if re.search(r"SError|kernel panic|Oops:|BUG:|F_TRANSL|IOMMU.*fault|SMMU.*fault|DMA.*timed out",
-                         "\n".join(delta), re.I):
-                raise ValueError("new kernel fault during functional checks")
+            reject_kernel_fault(delta)
             if Path("/proc/sys/kernel/random/boot_id").read_text().strip() != boot["boot_id"]:
                 raise ValueError("boot ID changed")
             print(f"Review {folder}/kernel-delta.log and the external transcript.")
-            receipt["passed"] = (len(steps) == 4 and all(s["status"] in {"passed", "not_applicable"} for s in steps.values())
-                                 and input("Type 'pass' if completed checks and log are clean: ").strip() == "pass")
+            passed = all(steps.get(name, {}).get("status") in {"passed", "not_applicable"} for name, _ in checks)
+            if args.headless:
+                passed = steps.get("render", {}).get("status") == "passed"
+            receipt["passed"] = passed and input("Type 'pass' if completed checks and log are clean: ").strip() == "pass"
             before = {"boot_id": boot["boot_id"], "dmesg": final}
         except (EOFError, OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
             receipt["error"] = str(exc) or type(exc).__name__
