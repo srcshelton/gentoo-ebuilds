@@ -142,17 +142,62 @@ class SessionTest(unittest.TestCase):
                "0xcde00000-0xcfffffff excluded from Linux RAM (early no-map)")
         ram = "a8000000-cddfffff : System RAM\nd0000000-fffdffff : System RAM"
         claim = log.replace("early no-map", "EFI claim")
-        md = f"\n[    0.000000] efi:   0x0000cde00000-0x0000cfffffff [type={0x80004358}|   |WB|WC|  ]"
         for evidence, layout, admitted in (
                 (log, ram, True), (log.replace("early no-map", "firmware"), ram, True),
-                (claim, ram, False), (claim + md, ram, True),
-                (claim + md.replace("|WB|", "|SP|WB|"), ram, False),
-                (claim + md + md, ram, False),
+                (claim, ram, False), (log + "\n" + claim, ram, False),
                 ("", ram, False), (log, ram + "\ncde00000-cde0ffff : System RAM", False),
                 (log, "a8000000-fffdffff : System RAM", False),
                 (log, "00000000-00000000 : System RAM", False), (log, None, False)):
             with self.subTest(layout=layout, evidence=evidence):
                 self.assertEqual(collector.hifi5_ownership(evidence, layout)["admitted"], admitted)
+
+    def test_hifi5_claim_requires_complete_efi_formatter_slots(self):
+        claim = ("[    0.000000] CIX HiFi5: Orion O6 audio aperture "
+                 "0xcde00000-0xcfffffff excluded from Linux RAM (EFI claim)")
+        ram = "a8000000-cddfffff : System RAM\nd0000000-fffdffff : System RAM"
+        # Both kernels print 15 fixed-width attributes into char buf[64].
+        # The exact stock line retains the two spaces of the inactive UC slot.
+        address = "[    0.000000] efi:   0x0000cde00000-0x0000cfffffff "
+        attrs = "[type=2147500888|   |  |  |  |  |  |  |  |  |  |   |WB|WT|WC|  "
+        self.assertEqual(len(attrs), 63)
+        exact = address + attrs
+        before = exact.replace("cde00000-0x0000cfffffff", "a8000000-0x0000cddfffff")
+        neighboring = before.replace(attrs, "[Conventional|   |  |  |  |  |  |  |  |  |  |   |WB|WT|WC|  ]")
+        early = attrs.split("|")
+        runtime = "|".join([early[0], "RUN", *early[2:]])
+        special = "|".join([*early[:5], "SP", *early[6:]])
+        good = (exact, exact + "]", address + attrs[:-2] + "UC",
+                neighboring + "\n" + exact)
+        for evidence in good:
+            with self.subTest(admitted=True, evidence=evidence):
+                report = collector.hifi5_ownership(claim + "\n" + evidence, ram)
+                self.assertTrue(report["admitted"])
+                self.assertEqual(report["efi_claim_descriptors"][0][:2], (0xcde00000, 0xcfffffff))
+                self.assertIn("WB", report["efi_claim_descriptors"][0][2])
+
+        for evidence in (
+                address + runtime, address + special, address.rstrip(),
+                address + attrs.replace("|WB|", "|  |"), address + attrs.replace("|WB|", "|W |"),
+                address + attrs.replace("|   |", "|RU|", 1),
+                address + special.replace("|SP|", "|S |"), address + attrs.replace("|WB|", "|ZZ|"),
+                address + attrs.replace("WB|WT", "WT|WB"), address + attrs.strip(), exact[:-1],
+                exact[:-1] + "]", exact + " ]", exact + "]!", exact + "]]",
+                address + "[type=2147500888|attr=0x0000000000000008]",
+                address + attrs.replace("2147500888", "2147500889"),
+                exact.replace("cfffffff", "cfefffff"), exact.replace("cde00000", "cdd00000"),
+                exact + "\n" + exact, exact + "\n" + before,
+                exact + "\n" + before.split("|", 1)[0] + " (clipped)",
+                exact + "\n" + address + "[Conventional|   |  ",
+                exact + "\n" + exact.replace("cfffffff", "cddddddd"),
+                exact + "\n" + exact.replace("-0x0000cfffffff", "-0x"),
+        ):
+            with self.subTest(admitted=False, evidence=evidence):
+                self.assertFalse(collector.hifi5_ownership(claim + "\n" + evidence, ram)["admitted"])
+
+        for layout in (ram.splitlines()[0], ram.splitlines()[1], ram + "\ncde00000-cde00fff : System RAM"):
+            with self.subTest(layout=layout):
+                self.assertFalse(collector.hifi5_ownership(claim + "\n" + exact, layout)["admitted"])
+        self.assertFalse(collector.hifi5_ownership(exact, ram)["admitted"])
 
     def test_admission_fail_closed(self):
         self.bad_hash = True

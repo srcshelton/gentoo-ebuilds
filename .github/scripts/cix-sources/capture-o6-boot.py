@@ -456,6 +456,43 @@ def candidate_profile(args, report, checks, dmesg):
             firmware_evidence(args, report, "surviving firmware tables on verified SSDT-only boot")
 
 
+def hifi5_efi_claim(dmesg, base, end):
+    expected_type = f"[type={0x80004358}"
+    owner_tag = re.compile(re.escape(expected_type) + r"(?![0-9])")
+    candidate = re.compile(r"(?:\[\s*[0-9.]+\]\s*)?efi:\s+(0x.*)", re.I)
+    interval = re.compile(r"0x([0-9a-f]{1,16})-0x([0-9a-f]{1,16})(?:[ \t]+(.*))?", re.I)
+    rows = []
+    malformed_range = False
+    for line in dmesg.splitlines():
+        match = candidate.fullmatch(line)
+        if not match:
+            continue
+        bounds = interval.fullmatch(match[1])
+        if not bounds:
+            malformed_range = True
+            continue
+        first, last = int(bounds[1], 16), int(bounds[2], 16)
+        text = bounds[3] or ""
+        if first > last:
+            malformed_range = True
+        if (first <= end and last >= base) or owner_tag.match(text):
+            rows.append((first, last, text))
+
+    # reserve_regions() uses char buf[64] on both maintained kernels. The
+    # decimal OS-loader type and all 15 fixed-width slots occupy 63 bytes,
+    # so snprintf may omit only the closing bracket. Keep the slot padding.
+    flags = ("RUN", "HP", "MR", "CC", "SP", "NV", "XP", "RP", "WP", "RO", "UCE", "WB", "WT", "WC", "UC")
+    descriptors = [(first, last, [part.strip() for part in text.removeprefix("[").removesuffix("]").split("|")
+                                  if part.strip()]) for first, last, text in rows]
+    valid = not malformed_range and len(rows) == 1 and rows[0][:2] == (base, end)
+    if valid:
+        type_field, *slots = rows[0][2].removesuffix("]").split("|")
+        valid = (type_field == expected_type and len(slots) == len(flags)
+                 and all(value in (flag, " " * len(flag)) for value, flag in zip(slots, flags))
+                 and "WB" in slots and not {"RUN", "SP"}.intersection(slots))
+    return descriptors, valid
+
+
 def hifi5_ownership(dmesg, iomem):
     """Check the stock O6 aperture independently of the configured DSP driver."""
     base, end = 0xcde00000, 0xcfffffff
@@ -475,17 +512,7 @@ def hifi5_ownership(dmesg, iomem):
         end < low <= high for low, high in system_ram)
     descriptors = []
     if witnesses == ["EFI claim"]:
-        for low, high, fields in re.findall(
-                r"\befi:\s+0x([0-9a-f]+)-0x([0-9a-f]+)\s+\[([^\]\n]+)\]", dmesg, re.I):
-            first, last = int(low, 16), int(high, 16)
-            if first <= end and last >= base:
-                descriptors.append((first, last, [f.strip() for f in fields.split("|") if f.strip()]))
-        expected_type = f"type={0x80004358}"
-        valid_claim = len(descriptors) == 1 and descriptors[0][:2] == (base, end)
-        if valid_claim:
-            attributes = descriptors[0][2]
-            valid_claim = (attributes[:1] == [expected_type] and "WB" in attributes
-                           and not {"RUN", "SP"}.intersection(attributes))
+        descriptors, valid_claim = hifi5_efi_claim(dmesg, base, end)
     else:
         valid_claim = True
     return {"early_witness": witnesses, "system_ram_visible": visible, "efi_claim_descriptors": descriptors,
