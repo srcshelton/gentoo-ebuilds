@@ -1,0 +1,80 @@
+drm: cix: propagate DPTX link discovery failures
+
+HPD alone does not establish a usable sink. A USB-C port can assert HPD
+while mandatory DPCD or downstream capability reads fail. Report such
+ports disconnected and keep the transmitter eligible for a later probe.
+
+Publish CONNECTED and initialise MST only after the required reads succeed.
+Propagate the original error through transmitter prepare and leave the
+existing AUX retry, MST success and disconnect paths in place.
+
+Link: https://github.com/armbian/build/commit/b188e4c2f5b3
+
+--- a/drivers/gpu/drm/cix/dptx/trilin_dptx.c
++++ b/drivers/gpu/drm/cix/dptx/trilin_dptx.c
+@@ -2721,29 +2721,19 @@
+ 
+ 	DP_DEBUG("enter\n");
+ 	mutex_lock(&dp->session_lock);
+-	if (dp->state & DPTX_STATE_CONNECTED) {
+-		DP_DEBUG("dp already connected, skipping hpd high\n");
+-		mutex_unlock(&dp->session_lock);
+-		return 0;
+-	}
+ 	if (dp->state & DPTX_STATE_SUSPENDED) {
+-		DP_DEBUG("DPTX_STATE_SUSPENDED return\n");
++		rc = -EHOSTDOWN;
+ 		goto end;
+ 	}
+-
+-	dp->state |= DPTX_STATE_CONNECTED;
++	if (dp->state & DPTX_STATE_CONNECTED)
++		goto end;
+ 
+ 	rc = trinlin_dp_panel_read_sink_caps(dp);
+-	/*
+-	 * ETIMEDOUT --> cable may have been removed
+-	 * ENOTCONN --> no downstream device connected
+-	 */
+-	if (rc == -ETIMEDOUT || rc == -ENOTCONN) {
+-		dp->state &= ~DPTX_STATE_CONNECTED;
++	if (rc)
+ 		goto end;
+-	}
+ 
+-	trilin_dp_display_mst_init(dp); //for mst
++	dp->state |= DPTX_STATE_CONNECTED;
++	trilin_dp_display_mst_init(dp);
+ 	if (dp->mst.mst_active) {
+ 		trilin_dp_set_mst_mgr_state(dp, true); //for mst
+ 		dp->active_stream_cnt = 0;
+@@ -3136,8 +3126,10 @@
+ 	if (trilin_dp_get_hpd_state(dp)
+ 		&& !(dp->state & DPTX_STATE_CONNECTED)) {
+ 		mutex_unlock(&dp->session_lock);
+-		trilin_dp_handle_connect(dp, false);
++		rc = trilin_dp_handle_connect(dp, false);
+ 		mutex_lock(&dp->session_lock);
++		if (rc)
++			goto end;
+ 	}
+ 
+ 	if (!trilin_dp_is_ready(dp)) {
+--- a/drivers/gpu/drm/cix/dptx/trilin_drm.c
++++ b/drivers/gpu/drm/cix/dptx/trilin_drm.c
+@@ -101,9 +101,14 @@
+ 
+ 	if (!trilin_dp_get_hpd_state(dp)) {
+ 		trilin_dp_handle_disconnect(dp, false);
++		rc = -ENOTCONN;
++	} else {
++		rc = trilin_dp_handle_connect(dp, false);
++	}
++
++	if (rc) {
+ 		real_status = dp->status = connector_status_disconnected;
+ 	} else {
+-		trilin_dp_handle_connect(dp, false);
+ 		real_status = connector_status_connected;
+ 		if (dp->mst.mst_active) {
+ 			DP_DEBUG(
