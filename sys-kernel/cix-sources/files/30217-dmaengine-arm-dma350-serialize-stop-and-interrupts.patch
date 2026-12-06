@@ -1,0 +1,156 @@
+dmaengine: arm-dma350: serialize stop events and IRQ descriptor ownership
+
+Avoid waiting for STOP/DISABLE on a known idle channel. The commands are
+ignored when disabled. A STOPPED acknowledgement may arrive while the
+fallback DISABLE poll is in progress. Serialize IRQ sampling and W1C with
+channel updates to avoid consuming a saved IRQ against a different
+descriptor, and clear stale DONE/ERR events on retirement. Preserve the actual paused state of cyclic cookies so PCM
+can act on a paused descriptor at close. On failed quiescence, retain active links, cancel a pending
+cyclic notification and prevent subsequent IRQs from queuing callbacks.
+
+An already running callback still needs vchan_synchronize(). Client-owned
+DMA payload memory remains reachable until hardware quiesces. This change
+does not provide a payload-lifetime fence on a persistent hardware fault.
+
+Reference: Arm CoreLink DMA-350 TRM 102482, sections 5.7 and 6.5.1.1.
+
+diff --git a/drivers/dma/arm-dma350.c b/drivers/dma/arm-dma350.c
+--- a/drivers/dma/arm-dma350.c
++++ b/drivers/dma/arm-dma350.c
+@@ -706,6 +706,7 @@ static int d350_stop_channel(struct d350_chan *dch)
+ 	u32 status;
+ 	int ret;
+ 
++	lockdep_assert_held(&dch->vc.lock);
+ 	writel(CH_CMD_STOP, dch->base + CH_CMD);
+ 	ret = readl_poll_timeout_atomic(dch->base + CH_STATUS, status,
+ 					status & (CH_STAT_STOPPED |
+@@ -716,8 +717,20 @@ static int d350_stop_channel(struct d350_chan *dch)
+ 
+ 	/* A disabled channel cannot fetch another linked command. */
+ 	writel(CH_CMD_DISABLE, dch->base + CH_CMD);
+-	return readl_poll_timeout_atomic(dch->base + CH_STATUS, status,
+-					 status & CH_STAT_DISABLED, 1, 1000);
++	ret = readl_poll_timeout_atomic(dch->base + CH_STATUS, status,
++					status & (CH_STAT_STOPPED | CH_STAT_DISABLED),
++					1, 1000);
++	if (ret) {
++		/*
++		 * Do not publish another completion or free the active links.
++		 * vchan_synchronize() drains a callback already taken by the
++		 * tasklet. It cannot stop the DMA accessing the client's buffer.
++		 */
++		dch->quiesce_failed = true;
++		dch->status = DMA_ERROR;
++		dch->vc.cyclic = NULL;
++	}
++	return ret;
+ }
+ 
+ static int d350_terminate_all(struct dma_chan *chan)
+@@ -729,6 +742,16 @@ static int d350_terminate_all(struct dma_chan *chan)
+ 
+ 	spin_lock_irqsave(&dch->vc.lock, flags);
+ 
++	/*
++	 * STOP and DISABLE are ignored on an idle channel. With no active
++	 * descriptor, ENABLECMD clear also covers a channel never started
++	 * or one on which the final DONE interrupt has already been taken.
++	 * An active descriptor still needs a positive hardware stop event.
++	 */
++	if (!dch->desc && !dch->quiesce_failed &&
++	    !(readl(dch->base + CH_CMD) & CH_CMD_ENABLE))
++		goto discard;
++
+ 	ret = d350_stop_channel(dch);
+ 	if (ret) {
+ 		spin_unlock_irqrestore(&dch->vc.lock, flags);
+@@ -738,12 +761,16 @@ static int d350_terminate_all(struct dma_chan *chan)
+ 	/* Disable command linking for cyclic transfers */
+ 	writel_relaxed(0, dch->base + CH_LINKADDR);
+ 	writel_relaxed(0, dch->base + CH_LINKADDRHI);
++	/* Retire latched completion/error events before publishing a new owner. */
++	writel(CH_STAT_DONE | CH_STAT_ERR, dch->base + CH_STATUS);
+ 
+ 	if (dch->desc) {
+ 		vchan_terminate_vdesc(&dch->desc->vd);
+ 		dch->desc = NULL;
+ 		dch->status = DMA_COMPLETE;
+ 	}
++discard:
++	dch->quiesce_failed = false;
+ 	dch->period_idx = 0;
+ 
+ 	vchan_get_all_descriptors(&dch->vc, &list);
+@@ -788,9 +815,6 @@ static enum dma_status d350_tx_status(struct dma_chan *chan, dma_cookie_t cookie
+ 			size_t completed = dch->period_idx * dch->desc->period_len;
+ 
+ 			residue = total - completed;
+-			/* Cyclic is always in progress unless error */
+-			if (status != DMA_ERROR)
+-				status = DMA_IN_PROGRESS;
+ 		} else if (dch->desc) {
+ 			if (status == DMA_IN_PROGRESS || status == DMA_PAUSED)
+ 				dch->residue = d350_get_residue(dch);
+@@ -906,7 +930,7 @@ static void d350_issue_pending(struct dma_chan *chan)
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&dch->vc.lock, flags);
+-	if (vchan_issue_pending(&dch->vc) && !dch->desc)
++	if (!dch->quiesce_failed && vchan_issue_pending(&dch->vc) && !dch->desc)
+ 		d350_start_next(dch);
+ 	spin_unlock_irqrestore(&dch->vc.lock, flags);
+ }
+@@ -918,6 +942,8 @@ static irqreturn_t d350_irq(int irq, void *data)
+ 	u32 ch_status, intr_flags;
+ 	int ret;
+ 
++	/* Pair the interrupt snapshot and acknowledgement with its descriptor. */
++	spin_lock(&dch->vc.lock);
+ 	ch_status = readl(dch->base + CH_STATUS);
+ 
+ 	/*
+@@ -927,15 +953,15 @@ static irqreturn_t d350_irq(int irq, void *data)
+ 	 * STAT bits are at (INTR bit position + 16).
+ 	 */
+ 	intr_flags = ch_status & CH_STAT_INTR_MASK;
+-	if (!intr_flags)
++	if (!intr_flags) {
++		spin_unlock(&dch->vc.lock);
+ 		return IRQ_NONE;
++	}
+ 
+ 	/* Clear status flags to acknowledge interrupts (STAT = INTR << 16) */
+ 	writel_relaxed(intr_flags << 16, dch->base + CH_STATUS);
+ 
+-	spin_lock(&dch->vc.lock);
+-
+-	if (!dch->desc) {
++	if (!dch->desc || dch->quiesce_failed) {
+ 		spin_unlock(&dch->vc.lock);
+ 		return IRQ_HANDLED;
+ 	}
+@@ -1052,7 +1078,6 @@ static int d350_alloc_chan_resources(struct dma_chan *chan)
+ 			dch->id);
+ 	}
+ 	dch->resources_allocated = true;
+-	dch->quiesce_failed = false;
+ 
+ 	return 0;
+ }
+@@ -1070,7 +1095,6 @@ static void d350_free_chan_resources(struct dma_chan *chan)
+ 		 * poisoned channel is safer than freeing an active descriptor, its
+ 		 * IRQ handler or its route while DMA may still be in flight.
+ 		 */
+-		dch->quiesce_failed = true;
+ 		dev_crit(chan->device->dev,
+ 			 "Channel %u remains allocated after quiesce failure: %d\n",
+ 			 dch->id, ret);
+@@ -1092,7 +1116,6 @@ static void d350_free_chan_resources(struct dma_chan *chan)
+ 	free_irq(dch->irq, dch);
+ 	vchan_free_chan_resources(&dch->vc);
+ 	dch->resources_allocated = false;
+-	dch->quiesce_failed = false;
+ }
+ 
+ /*
