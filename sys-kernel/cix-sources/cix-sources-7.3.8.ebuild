@@ -452,6 +452,7 @@ src_prepare() {
 		"${FILESDIR}"/7.3.x/30215-dmaengine-arm-dma350-handle-reset-failure-on-suspend.patch
 		"${FILESDIR}"/30216-dmaengine-arm-dma350-report-submitted-cookies.patch
 		"${FILESDIR}"/30217-dmaengine-arm-dma350-serialize-stop-and-interrupts.patch
+		"${FILESDIR}"/30218-dmaengine-arm-dma350-preserve-terminal-errors.patch
 		"${FILESDIR}"/40042-platform-acpi-resolve-named-irq-resources.patch
 		# CIX-QUESTIONED-PATCH: stock-firmware log demotion; upgraded DSDTs remove the duplicate.
 		"${FILESDIR}"/7.3.x/40046-acpi-demote-cix-sky1-ecam-duplicate-reservations.patch

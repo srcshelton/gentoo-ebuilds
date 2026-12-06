@@ -441,6 +441,7 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/30215-dmaengine-arm-dma350-handle-reset-failure-on-suspend.patch
 		"${FILESDIR}"/30216-dmaengine-arm-dma350-report-submitted-cookies.patch
 		"${FILESDIR}"/30217-dmaengine-arm-dma350-serialize-stop-and-interrupts.patch
+		"${FILESDIR}"/30218-dmaengine-arm-dma350-preserve-terminal-errors.patch
 		"${FILESDIR}"/6.18.x/30216-mailbox-cix-skip-shutdown-after-failed-startup.patch
 		"${FILESDIR}"/6.18.x/40042-platform-acpi-resolve-named-irq-resources.patch
 		# CIX-QUESTIONED-PATCH: stock-firmware log demotion; upgraded DSDTs remove the duplicate.
