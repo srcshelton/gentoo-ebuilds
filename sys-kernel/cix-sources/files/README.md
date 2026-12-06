@@ -135,6 +135,14 @@ sudo dmesg | grep -Ei 'CIX|Orion|Table Upgrade|ACPI:.*(upgrade|override)'
 
 ## Building on Gentoo
 
+Keep the installed Gentoo userspace headers provider when changing kernels.
+External kernel modules use the configured build tree for the target kernel.
+For a userspace program that needs the CIX SOF topology token definitions,
+7.3.8 exports the same 16 constants as `cix-headers-7.1-r1`. Use
+`make ARCH=arm64 headers_install INSTALL_HDR_PATH=/path/to/private-headers`
+in the prepared 7.3.8 tree to obtain them for that build. This keeps the
+system-wide headers in place.
+
 The package installs a patched kernel source tree; it does not build or select
 a kernel automatically. The default USE flags build all supported ACPI
 payloads and make the O6/O6N configuration menus available:
