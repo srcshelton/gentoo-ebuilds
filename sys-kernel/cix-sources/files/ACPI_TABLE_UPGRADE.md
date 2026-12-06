@@ -169,10 +169,14 @@ source commit, since the same package name and version can recur in
 different builds.
 
 Keep the distribution kernel installed and extract the assembled
-`cix-kernel-debs` artifact. Install only the selected image, for example:
+`cix-kernel-debs` artifact. On stock O6 1.2.1–1.2.4 and O6N 1.2.4,
+follow the [HiFi5 boot instructions](orion-o6-efi/README.md) before
+staging an Image or initrd. Ordinary EFI entries on affected firmware can
+load them into DSP memory before the kernel starts. With a verified
+native firmware reservation, install only the selected image, for example:
 
 ```sh
-sudo apt install ./linux-image-6.18.67-cix-o6-acpi-fw1.2-arm64_6.18.67-1_arm64.deb
+sudo apt install ./linux-image-6.18.67-cix-o6-acpi-fw1.3-arm64_6.18.67-1_arm64.deb
 ```
 
 If external-module headers are needed, install the matching flavour package
@@ -180,7 +184,7 @@ and its common headers package together:
 
 ```sh
 sudo apt install ./linux-headers-6.18.67-cix-common_6.18.67-1_arm64.deb \
-  ./linux-headers-6.18.67-cix-o6-acpi-fw1.2-arm64_6.18.67-1_arm64.deb
+  ./linux-headers-6.18.67-cix-o6-acpi-fw1.3-arm64_6.18.67-1_arm64.deb
 ```
 
 The assembled artifact contains all variants; avoid broad installation

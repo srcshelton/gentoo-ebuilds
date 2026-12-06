@@ -5,6 +5,8 @@ import importlib.util
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 import uuid
@@ -38,6 +40,48 @@ class PackageTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory(dir=self.workspace.name)
         self.addCleanup(self.directory.cleanup)
         self.work = Path(self.directory.name)
+
+    def test_orion_launcher_release_and_command_line(self):
+        prepare = ROOT / "sys-kernel/cix-sources/files/orion-o6-efi/prepare.py"
+        modules = self.work / "lib/grub/arm64-efi"
+        modules.mkdir(parents=True)
+        (modules / "o6launch.mod").touch()
+        tools = self.work / "bin"
+        tools.mkdir()
+        checker = tools / "grub-script-check"
+        checker.write_text("#!/bin/sh\nexit 0\n")
+        checker.chmod(0o755)
+        # Read the two members passed to GRUB so we can inspect the exact sealed inputs.
+        packer = tools / "grub-mkstandalone"
+        packer.write_text(
+            "#!/usr/bin/env python3\nimport sys\nfrom pathlib import Path\n"
+            "out = Path(sys.argv[sys.argv.index('-o') + 1])\n"
+            "out.write_text(''.join(Path(arg.split('=', 1)[1]).read_text() "
+            "for arg in sys.argv if arg.startswith('boot/grub/')))\n"
+        )
+        packer.chmod(0o755)
+        output = self.work / "boot.efi"
+        root = "12345678-1234-1234-1234-123456789abc"
+        base = [sys.executable, str(prepare), "--grub-prefix", str(self.work),
+                "--esp-uuid", "0123-4567", "--root-partuuid", root, "--image-sha256", "1" * 64,
+                "--initrd-sha256", "2" * 64, "--kernel-arg=isolcpus=0-1,6-11"]
+        releases = MATRIX.select_ebuilds(ROOT / "sys-kernel/cix-sources")
+        matrix = MATRIX.expand_build_matrix(releases, o6_ssdt_qualification=True)["include"]
+        for row in matrix:
+            if not row["board_package"].startswith("o6-acpi-fw1.2-"):
+                continue
+            release = f"{row['pv']}-cix-{row['board_package']}"
+            args = base + ["--release", release, str(output)]
+            subprocess.run(args, check=True, capture_output=True)
+            self.assertEqual(output.read_text().splitlines(), [
+                f"o6launch BOOT-O6 0123-4567 /{release}/Image /{release}/initrd.gz "
+                f"root=PARTUUID={root} isolcpus=0-1,6-11",
+                f"{'1' * 64}  /{release}/Image", f"{'2' * 64}  /{release}/initrd.gz"])
+            output.unlink()
+        for release in ("6.18.66", "7.3.7", "7.2.15"):
+            args = base + ["--release", f"{release}-cix-o6-acpi-fw1.2-arm64-64k", str(output)]
+            self.assertEqual(subprocess.run(args, capture_output=True).returncode, 2)
+        self.assertFalse(output.exists())
 
     def matrix(self, *, o6_ssdt_qualification=False):
         package = self.work / "ebuilds"

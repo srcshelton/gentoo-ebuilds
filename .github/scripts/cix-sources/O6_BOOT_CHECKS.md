@@ -17,7 +17,9 @@ Passive collection remains available with `--collect-only`. Device checks
 require the early ownership message and a readable physical resource map with
 no System RAM intersecting 0xcde00000 through 0xcfffffff. When the kernel
 reports an EFI claim, the boot log must also contain the exact vendor-type
-descriptor for that interval.
+descriptor for that interval. A Linux-only early no-map witness cannot admit
+device checks. For packaging and production boot restrictions see the
+[HiFi5 boot kit](../../../sys-kernel/cix-sources/files/orion-o6-efi/README.md).
 
 For the protected O6 1.2.4 full-profile qualification, start independent
 COM2 capture at 115200 and open a fresh GRUB prompt. Use `chainloader`
