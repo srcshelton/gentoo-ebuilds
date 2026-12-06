@@ -593,6 +593,12 @@ jobs:
               --kernel-tree "${source_dir}" --work-dir "${work_root}/trm-tests"
           fi
 
+          if grep -Fq '90221-arm64-require-orion-hifi5-exclusion-before-image-load.patch' "${KERNEL_EBUILD}"; then
+            cc -std=gnu11 -Wall -Wextra -Werror -I"${source_dir}/include" \
+              .github/scripts/cix-sources/test-orion-hifi5-policy.c -o "${work_root}/test-orion-hifi5"
+            "${work_root}/test-orion-hifi5"
+          fi
+
           expected_uapi=()
           if [[ ${KERNEL_LINE} == 7.3 ]]; then
             expected_uapi=(sys-kernel/cix-headers/files/7.1-cix-sof-topology-tokens.patch)
