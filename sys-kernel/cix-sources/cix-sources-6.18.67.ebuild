@@ -550,6 +550,7 @@ src_prepare() {
 	eapply "${FILESDIR}"/6.18.x/90210-drm-panthor-correct-sky1-acpi-dma-coherency.patch || die
 	eapply "${FILESDIR}"/90219-arm64-add-orion-o6-hifi5-ownership-policy.patch || die
 	eapply "${FILESDIR}"/6.18.x/90220-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch || die
+	eapply "${FILESDIR}"/90221-arm64-require-orion-hifi5-exclusion-before-image-load.patch || die
 
 	kernel-2_src_prepare
 
@@ -818,6 +819,9 @@ src_install() {
 	fi
 	mv "${ED}/usr/src/linux-${CKV}" "${ED%"/"}/${kernel_dir#"/"}" || die
 
+	insinto "${kernel_dir}/orion-o6-efi"
+	doins "${FILESDIR}"/orion-o6-efi/*
+
 	# Preserve the applied questioned-policy selection in source and binpkgs.
 	insinto "${kernel_dir}/cix-patch-policy"
 	for policy_marker in cix-dptx-extra-stream-clock-policy; do
@@ -879,6 +883,9 @@ src_install() {
 
 pkg_postinst() {
 	kernel-2_pkg_postinst
+
+	elog "Stock O6/O6N 1.2 boot requires HiFi5 protection before loading the kernel or initrd."
+	elog "Review orion-o6-efi/README.md in the installed kernel source before staging a boot entry."
 
 	elog "The ArmChina NPU has separate R2P1 (armchina_npu) and R2P0"
 	elog "(armchina_npu_r2p0) modules. Stop users and unload one before"

@@ -37,6 +37,9 @@ def check(repo):
         if not p.is_relative_to(files):
             continue
         parts = p.relative_to(files).parts
+        if (len(parts) == 2 and parts[0] == 'orion-o6-efi'
+                and parts[1] in {'README.md', 'build-grub.sh', 'prepare.py', 'o6launch.c'}):
+            continue
         if len(parts) > 1 and parts[0] != 'acpi-table-upgrade':
             if parts[0] not in {line + '.x' for line in lines} or len(parts) != 2:
                 repo.fail(p, 1, 'invalid patch directory; expected files/ or files/<major>.<minor>.x/')

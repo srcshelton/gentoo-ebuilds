@@ -143,7 +143,7 @@ class SessionTest(unittest.TestCase):
         ram = "a8000000-cddfffff : System RAM\nd0000000-fffdffff : System RAM"
         claim = log.replace("early no-map", "EFI claim")
         for evidence, layout, admitted in (
-                (log, ram, True), (log.replace("early no-map", "firmware"), ram, True),
+                (log, ram, False), (log.replace("early no-map", "firmware"), ram, True),
                 (claim, ram, False), (log + "\n" + claim, ram, False),
                 ("", ram, False), (log, ram + "\ncde00000-cde0ffff : System RAM", False),
                 (log, "a8000000-fffdffff : System RAM", False),

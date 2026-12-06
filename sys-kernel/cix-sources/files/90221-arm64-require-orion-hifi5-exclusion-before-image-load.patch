@@ -1,0 +1,81 @@
+diff --git a/arch/arm64/mm/cix-hifi5.c b/arch/arm64/mm/cix-hifi5.c
+--- a/arch/arm64/mm/cix-hifi5.c
++++ b/arch/arm64/mm/cix-hifi5.c
+@@ -131,9 +131,7 @@
+ 	u64 i;
+ 	int match;
+ 
+-	if (!efi_enabled(EFI_BOOT))
+-		return false;
+-	match = orion_early_match_board();
++	match = efi_enabled(EFI_BOOT) ? orion_early_match_board() : -ENODATA;
+ 	if (match < 0) {
+ 		unsigned long root = of_get_flat_dt_root();
+ 		bool target_dt = of_flat_dt_is_compatible(root, "radxa,orion-o6") ||
+@@ -174,23 +172,6 @@
+ 			pr_info("CIX HiFi5: Orion O6N audio aperture 0xcde00000-0xcfffffff excluded from Linux RAM (firmware)\n");
+ 		return true;
+ 	}
+-	if (state != CIX_HIFI5_CONVENTIONAL)
+-		goto conflict;
+-	if (!mapped) {
+-		/* kdump and mem= may restrict the entire aperture out of RAM. */
+-		pr_info("CIX HiFi5: Orion %s audio aperture outside this kernel's mapped RAM\n",
+-			match == 1 ? "O6" : "O6N");
+-		return true;
+-	}
+-	if (!memblock_is_region_memory(base, size) || !memblock_is_map_memory(base) ||
+-	    memblock_mark_nomap(base, size))
+-		goto conflict;
+-
+-	if (match == 1)
+-		pr_info("CIX HiFi5: Orion O6 audio aperture 0xcde00000-0xcfffffff excluded from Linux RAM (early no-map)\n");
+-	else
+-		pr_info("CIX HiFi5: Orion O6N audio aperture 0xcde00000-0xcfffffff excluded from Linux RAM (early no-map)\n");
+-	return true;
+ conflict:
+ 	panic("CIX HiFi5: cannot safely exclude stock Orion %s audio aperture",
+ 	      match == 1 ? "O6" : "O6N");
+diff --git a/drivers/firmware/efi/libstub/arm64.c b/drivers/firmware/efi/libstub/arm64.c
+--- a/drivers/firmware/efi/libstub/arm64.c
++++ b/drivers/firmware/efi/libstub/arm64.c
+@@ -100,11 +100,9 @@
+ 
+ efi_status_t efi_orion_claim_hifi5(efi_loaded_image_t *image)
+ {
+-	efi_physical_addr_t addr = CIX_HIFI5_AUDIO_BASE;
+ 	u64 image_start = (unsigned long)image->image_base;
+ 	struct cix_hifi5_efi_map map;
+ 	enum cix_hifi5_map state;
+-	efi_status_t status;
+ 	int match;
+ 
+ 	if (orion_image_overlaps((unsigned long)orion_map, sizeof(orion_map)))
+@@ -125,22 +123,11 @@
+ 		orion_expected_map = state;
+ 		return EFI_SUCCESS;
+ 	}
+-	if (state != CIX_HIFI5_CONVENTIONAL)
+-		return EFI_LOAD_ERROR;
+-	status = efi_bs_call(allocate_pages, EFI_ALLOCATE_ADDRESS, CIX_HIFI5_EFI_TYPE,
+-			     CIX_HIFI5_AUDIO_SIZE >> EFI_PAGE_SHIFT, &addr);
+-	if (status != EFI_SUCCESS)
+-		return status;
+-	/* Never free this quarantine: DEBUG firmware can overwrite freed pages. */
+-	if (addr != CIX_HIFI5_AUDIO_BASE || !orion_memory_map(&map, orion_map, sizeof(orion_map)) ||
+-	    cix_hifi5_classify_map(map.data, map.bytes, map.stride, map.version) != CIX_HIFI5_CLAIMED)
+-		return EFI_LOAD_ERROR;
+-	orion_expected_map = CIX_HIFI5_CLAIMED;
+-	if (match == 1)
+-		efi_info("Claimed Orion O6 HiFi5 audio aperture before EFI image relocation\n");
+-	else
+-		efi_info("Claimed Orion O6N HiFi5 audio aperture before EFI image relocation\n");
+-	return EFI_SUCCESS;
++	/* The loader has already placed this Image. Claiming pages here cannot
++	 * establish protection during that allocation or an earlier initrd load.
++	 */
++	efi_err("Orion HiFi5 aperture must be protected before loading the kernel and initrd\n");
++	return EFI_LOAD_ERROR;
+ }
+ #endif
+ 

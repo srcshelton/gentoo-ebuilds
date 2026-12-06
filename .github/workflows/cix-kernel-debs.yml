@@ -1155,6 +1155,13 @@ jobs:
               "${GITHUB_WORKSPACE}/sys-kernel/cix-sources/files/kconfig_update.py" \
               "${package_root}/usr/local/bin/kconfig_update.py"
 
+            test -s "${KERNEL_EBUILD}"
+            if grep -Fq '90221-arm64-require-orion-hifi5-exclusion-before-image-load.patch' "${KERNEL_EBUILD}"; then
+              package_name="$(dpkg-deb -f "${image_deb}" Package)"
+              install -D -m 0644 -t "${package_root}/usr/share/doc/${package_name}/orion-o6-efi" \
+                "${GITHUB_WORKSPACE}"/sys-kernel/cix-sources/files/orion-o6-efi/*
+            fi
+
             python3 - "${package_root}/DEBIAN/control" <<'PY'
           import sys
           from pathlib import Path

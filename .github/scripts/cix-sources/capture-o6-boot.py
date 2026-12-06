@@ -517,7 +517,7 @@ def hifi5_ownership(dmesg, iomem):
         valid_claim = True
     return {"early_witness": witnesses, "system_ram_visible": visible, "efi_claim_descriptors": descriptors,
             "system_ram_overlaps": overlaps,
-            "admitted": len(witnesses) == 1 and valid_claim and visible and not overlaps}
+            "admitted": witnesses in (["firmware"], ["EFI claim"]) and valid_claim and visible and not overlaps}
 
 
 def capture(args, report, checks):
