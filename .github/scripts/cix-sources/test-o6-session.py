@@ -234,31 +234,143 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.run_session("--dp-sink", "--input-hz", "997", "--wait-for-wake"), 1)
         self.assertEqual(self.calls.count("tx"), 1)
 
+    def linlon_fixture(self, name="kms"):
+        sysfs = self.root / name / "sys"
+        platform = sysfs / "bus/platform"
+        devices = platform / "devices"
+        devices.mkdir(parents=True)
+        for driver in ("linlondp", "linlondp-cluster", "panthor", "trilin-dptx"):
+            (platform / "drivers" / driver).mkdir(parents=True)
+
+        def device(devname, driver):
+            dev = sysfs / "devices/platform" / devname
+            dev.mkdir(parents=True)
+            (devices / devname).symlink_to(dev)
+            (dev / "driver").symlink_to(platform / "drivers" / driver)
+            return dev
+
+        master = device("CIXH50C0:00", "linlondp-cluster")
+        dpus = [device(f"CIXH5010:{i:02x}", "linlondp") for i in range(5)]
+        for supplier in dpus + [device(f"CIXH502F:{i:02x}", "trilin-dptx") for i in range(5)]:
+            link = sysfs / "devices/virtual/devlink" / supplier.name
+            link.mkdir(parents=True)
+            (master / ("supplier:platform:" + supplier.name)).symlink_to(link)
+            (supplier / ("consumer:platform:" + master.name)).symlink_to(link)
+            (link / "supplier").symlink_to(supplier)
+            (link / "consumer").symlink_to(master)
+        for index, parent in ((0, device("cix-gpu", "panthor")), (1, dpus[0])):
+            self.add_kms_node(sysfs, parent, index)
+        return sysfs, master, dpus, dpus[0] / "drm/card1"
+
+    def add_kms_node(self, sysfs, parent, index):
+        node = parent / "drm" / f"card{index}"
+        node.mkdir(parents=True)
+        (node / "device").symlink_to(parent)
+        for directory, name in (("class/drm", node.name), ("dev/char", f"226:{index}")):
+            target = sysfs / directory
+            target.mkdir(parents=True, exist_ok=True)
+            (target / name).symlink_to(node)
+
+    def test_linlon_cluster_card_uses_the_exact_dpu_link(self):
+        sysfs, master, dpus, card = self.linlon_fixture()
+        self.assertEqual(session.linlon_cluster_card(sysfs),
+                         (master.resolve(), card.resolve(), dpus[0].resolve()))
+        for unwanted in ("individual", "direct-master", "unbound-master", "unbound-dpu", "bad-supplier",
+                         "bad-consumer", "link-to-dpu", "one-way-link", "two-cards", "two-masters"):
+            with self.subTest(unwanted=unwanted):
+                root, parent, slaves, drm = self.linlon_fixture(unwanted)
+                edge = parent / "supplier:platform:CIXH5010:00"
+                reciprocal = slaves[0] / "consumer:platform:CIXH50C0:00"
+                if unwanted in ("individual", "direct-master"):
+                    (drm / "device").unlink()
+                    target = parent
+                    if unwanted == "individual":
+                        target = root / "devices/platform/CIXH5010:05"
+                        target.mkdir()
+                        (target / "driver").symlink_to(root / "bus/platform/drivers/linlondp")
+                    (drm / "device").symlink_to(target)
+                elif unwanted == "unbound-master":
+                    (parent / "driver").unlink()
+                elif unwanted == "unbound-dpu":
+                    (slaves[0] / "driver").unlink()
+                elif unwanted in ("bad-supplier", "bad-consumer"):
+                    endpoint = edge / unwanted.removeprefix("bad-")
+                    endpoint.unlink()
+                    endpoint.symlink_to(slaves[1])
+                elif unwanted == "link-to-dpu":
+                    edge.unlink()
+                    edge.symlink_to(slaves[0])
+                elif unwanted == "one-way-link":
+                    reciprocal.unlink()
+                elif unwanted == "two-cards":
+                    self.add_kms_node(root, slaves[1], 2)
+                else:
+                    second = root / "bus/platform/devices/CIXH50C0:01"
+                    second.mkdir()
+                    (second / "driver").symlink_to(root / "bus/platform/drivers/linlondp-cluster")
+                self.assertIsNone(session.linlon_cluster_card(root))
+
+    def test_linlon_character_device_requires_the_exact_primary_node(self):
+        sysfs, _, dpus, _ = self.linlon_fixture()
+        cluster = session.linlon_cluster_card(sysfs)
+        fake_os = MagicMock(wraps=os)
+        for mode, minor, expected in ((stat.S_IFREG, 1, False), (stat.S_IFCHR, 0, False), (stat.S_IFCHR, 1, True)):
+            fake_os.stat.return_value = SimpleNamespace(st_mode=mode, st_rdev=os.makedev(226, minor))
+            with self.subTest(mode=mode, minor=minor), patch.object(session, "os", fake_os):
+                self.assertEqual(session.matches_kms_card("/dev/dri/by-path/selected-card", cluster, sysfs), expected)
+        # A different primary node on the same DPU is still the wrong major/minor mapping.
+        link = sysfs / "dev/char/226:1"
+        link.unlink()
+        second = dpus[0] / "drm/card2"
+        second.mkdir()
+        (second / "device").symlink_to(dpus[0])
+        link.symlink_to(second)
+        with patch.object(session, "os", fake_os):
+            self.assertFalse(session.matches_kms_card("/dev/dri/card1", cluster, sysfs))
+
     def test_upper_plane_requires_live_mapping(self):
-        card = str(self.root / "card")
-        Path(card).touch()
-        args = type("Args", (), {"release": "full", "upper_plane": [card, "132", "2", "3", "1080p"]})
+        card = "/dev/dri/card1"
+        args = SimpleNamespace(release="full", upper_plane=[card, "132", "2", "3", "1080p"])
         topology = b"Connectors:\n3 8 connected HDMI-A-1\nPlanes:\n" + b"".join(
             f"{n} 0 0 0 0 0\n".encode() for n in range(100, 133))
         process = MagicMock()
         process.returncode = 0
         process.poll.return_value = 0
-        root = self.root / "sysfs"
-        (root / "0:0/device").mkdir(parents=True)
-        (root / "0:0/device/driver").symlink_to(root / "linlondp-cluster")
+        root, _, dpus, _ = self.linlon_fixture()
+        fake_os = MagicMock(wraps=os)
+        fake_os.access.return_value = True
+        fake_os.stat.return_value = SimpleNamespace(st_mode=stat.S_IFCHR, st_rdev=os.makedev(226, 1))
+        fake_path = lambda p: root if p == "/sys" else Path(p)
         small = topology[:topology.rindex(b"132")]
-        with patch.object(session, "Path", side_effect=lambda p: root if p == "/sys/dev/char" else Path(p)), \
+        with patch.object(session, "Path", side_effect=fake_path), patch.object(session, "os", fake_os), \
              patch.object(session, "run", return_value=(0, small)), \
              patch.object(session.shutil, "which", return_value="modetest"):
             self.assertEqual(session.upper_plane(args, self.root)["status"], "blocked")
         for live, expected in ((b"132 2 45 0 0\n", "passed"), (b"132 2 0 0 0\n", "failed")):
-            with patch.object(session, "Path", side_effect=lambda p: root if p == "/sys/dev/char" else Path(p)), \
+            with patch.object(session, "Path", side_effect=fake_path), patch.object(session, "os", fake_os), \
                  patch.object(session, "run", side_effect=[(0, topology), (0, live)]), \
                  patch.object(session.shutil, "which", return_value="modetest"), patch.object(session.time, "sleep"), \
                  patch.object(session.subprocess, "Popen") as popen, patch("builtins.input", side_effect=["show", "seen"]), \
                  contextlib.redirect_stdout(io.StringIO()):
                 popen.return_value.__enter__.return_value = process
                 self.assertEqual(session.upper_plane(args, self.root)["status"], expected)
+
+        def approve_after_unbind(prompt):
+            if "Enter upper" in prompt:
+                return "132 2 3 1080p"
+            (dpus[0] / "consumer:platform:CIXH50C0:00").unlink()
+            return "show"
+
+        with patch.object(session, "Path", side_effect=fake_path), patch.object(session, "os", fake_os), \
+             patch.object(session, "run", return_value=(0, topology)) as query, \
+             patch.object(session.shutil, "which", return_value="modetest"), \
+             patch.object(session.subprocess, "Popen") as popen, \
+             patch("builtins.input", side_effect=approve_after_unbind), contextlib.redirect_stdout(io.StringIO()):
+            receipt = session.upper_plane(SimpleNamespace(release="full", upper_plane=None), self.root)
+            self.assertEqual(receipt["status"], "blocked")
+            self.assertIn("changed before", receipt["detail"])
+            self.assertEqual(query.call_args.args[0], ["modetest", "-a", "-D", card, "-c", "-p"])
+            popen.assert_not_called()
 
     def test_cpu_optional_exports(self):
         cpu = self.sysfs / "cpu"

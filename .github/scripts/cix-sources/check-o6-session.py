@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -196,23 +197,75 @@ def render(folder):
     return result("passed" if "Validation: Success" in log else "failed", renderer[1] + "; see render.log")
 
 
+def linlon_cluster_card(sysfs=None):
+    sysfs = sysfs or Path("/sys")
+    platform = sysfs / "bus/platform"
+    devices = platform / "devices"
+    try:
+        cluster_driver = (platform / "drivers/linlondp-cluster").resolve(strict=True)
+        dpu_driver = (platform / "drivers/linlondp").resolve(strict=True)
+        masters = [p.resolve(strict=True) for p in devices.glob("CIXH50C0:*")
+                   if (p / "driver").is_symlink() and (p / "driver").resolve(strict=True) == cluster_driver]
+        if len(masters) != 1:
+            return None
+        master = masters[0]
+        dpus = set()
+        # The cluster adds these links while binding. DRM is allocated on
+        # its first DPU. The link ends are real devices, not the link itself.
+        prefix = "supplier:platform:"
+        for original in master.glob(prefix + "CIXH5010:*"):
+            dpu = (devices / original.name.removeprefix(prefix)).resolve(strict=True)
+            link = original.resolve(strict=True)
+            reciprocal = dpu / ("consumer:platform:" + master.name)
+            if (dpu in dpus or not all(p.is_symlink() for p in
+                                       (original, reciprocal, link / "supplier", link / "consumer", dpu / "driver"))
+                    or (link / "consumer").resolve(strict=True) != master
+                    or (link / "supplier").resolve(strict=True) != dpu
+                    or reciprocal.resolve(strict=True) != link
+                    or (dpu / "driver").resolve(strict=True) != dpu_driver):
+                return None
+            dpus.add(dpu)
+        cards = []
+        for entry in (sysfs / "class/drm").glob("card*"):
+            parent = entry / "device"
+            if re.fullmatch(r"card[0-9]+", entry.name) and parent.is_symlink():
+                dpu = parent.resolve(strict=True)
+                if dpu in dpus:
+                    cards.append((master, entry.resolve(strict=True), dpu))
+        return cards[0] if len(cards) == 1 else None
+    except (OSError, RuntimeError):
+        return None
+
+
+def matches_kms_card(card, cluster, sysfs=None):
+    _, drm_card, dpu = cluster
+    sysfs = sysfs or Path("/sys")
+    try:
+        node = os.stat(card)
+        if not stat.S_ISCHR(node.st_mode):
+            return False
+        sysdev = sysfs / "dev/char" / f"{os.major(node.st_rdev)}:{os.minor(node.st_rdev)}"
+        parent = sysdev / "device"
+        return (sysdev.is_symlink() and sysdev.resolve(strict=True) == drm_card
+                and parent.is_symlink() and parent.resolve(strict=True) == dpu)
+    except (OSError, RuntimeError):
+        return False
+
+
 def upper_plane(args, folder):
     if args.release.endswith("-ssdt"):
         return result("not_applicable", "native O6 1.2.4 has no Linlon cluster")
-    cards = [str(Path("/dev/dri") / p.name) for p in Path("/sys/class/drm").glob("card*")
-             if re.fullmatch(r"card\d+", p.name) and (p / "device/driver").resolve().name == "linlondp-cluster"]
+    cluster = linlon_cluster_card()
+    if cluster is None:
+        return result("blocked", "no unique DRM card on a DPU linked to the bound Linlon cluster")
     if args.upper_plane:
         card, plane, crtc, connector, mode = args.upper_plane
-    elif len(cards) == 1:
-        card = cards[0]
     else:
-        return result("blocked", "no unique Linlon cluster KMS card")
+        card = str(Path("/dev/dri") / cluster[1].name)
     if not shutil.which("modetest") or not os.access(card, os.R_OK | os.W_OK):
         return result("blocked", "modetest or access to the chosen KMS card is missing")
-    char_dev = os.stat(card).st_rdev
-    sysdev = Path("/sys/dev/char") / f"{os.major(char_dev)}:{os.minor(char_dev)}"
-    if (sysdev / "device/driver").resolve().name != "linlondp-cluster":
-        return result("blocked", "selected card is not bound to the Linlon cluster")
+    if not matches_kms_card(card, cluster):
+        return result("blocked", "selected character device does not resolve to the Linlon cluster DRM card")
     base = ["modetest", "-a", "-D", card]
     rc, raw = run(base + ["-c", "-p"], folder, "kms-query", capture=True)
     (folder / "kms-topology.txt").write_bytes(raw)
@@ -239,6 +292,8 @@ def upper_plane(args, folder):
           f"exclusive test seat, current mode {mode}, compatible CRTC, overlay/XR24 and display recovery.")
     if input("Type 'show' to commit the pattern for five seconds: ").strip() != "show":
         return result("blocked", "upper-plane display test not admitted by operator")
+    if linlon_cluster_card() != cluster or not matches_kms_card(card, cluster):
+        return result("blocked", "Linlon cluster DRM card identity changed before the modeset")
     cmd = base + ["-s", f"{connector}@{crtc}:{mode}", "-P", f"{plane}@{crtc}:128x128+32+32@XR24"]
     with (folder / "kms-commit.log").open("wb") as log:
         with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=log, stderr=log) as proc:
