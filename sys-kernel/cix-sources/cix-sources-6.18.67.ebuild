@@ -900,10 +900,10 @@ pkg_postinst() {
 	elog "(armchina_npu_r2p0) modules. Stop users and unload one before"
 	elog "loading the other; both expose /dev/aipu. R2P2 is unsupported."
 	elog "Maintained board profiles enable only the Sky1 Zhouyi V3 NPU and"
-	elog "CIX ISP operation. Unsupported NPU architecture and SoC sources"
-	elog "are not carried; R2P1 user-directed fixed-IOVA and BIND/REBIND remain"
-	elog "rejected. Accelerator workloads still need"
-	elog "qualification on the intended hardware and userspace stack."
+	elog "CIX ISP operation. R2P1 enables V3 ASID arenas by default."
+	elog "Fixed IOVA allocation and REBIND use driver-managed arenas."
+	elog "DMA-BUF BIND requires a supported buffer and mapping."
+	elog "Qualify accelerator workloads on the intended hardware and userspace."
 
 	if use acpi-table-upgrade; then
 		local linux_dir="linux-${PV%_p*}-cix"
