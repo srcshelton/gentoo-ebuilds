@@ -317,7 +317,7 @@ separate copies exist. The 6.18.67 and 7.3.8 ebuilds use versioned context refre
 | SCMI mailbox timeout | `30202-firmware-arm-scmi-scope-sky1-mailbox-timeout.patch` | Linux 6.18.67 and 7.3.8 give the Sky1 mailbox its 300 ms response budget on ACPI and DT. Other mailboxes use the upstream 30 ms default. The standard firmware timeout override takes precedence. |
 | ACPI power-domain indices | `30201-pmdomain-validate-acpi-onecell-references.patch` | Linux 6.18.67 and 7.3.8 validate the one-cell reference and index width before provider lookup. Legacy providers may omit the cell-count property. |
 | DisplayPort connection detection | `70203-drm-cix-propagate-dptx-connect-failures.patch` | On 6.18.67 and 7.3.8, Trilin confirms the sink capabilities before reporting a connector or starting MST. Link preparation propagates failed reads to its caller. |
-| Restricted Sky1 DMA350 candidate | `99980-dmaengine-arm-dma350-add-Sky1-restricted-mode.patch` | With `CONFIG_ARM_DMA350_CIX_RESTRICTED=y`, Linux withholds both integrated DMA350 controllers before hardware setup. Cadence I²S, five DP audio PCMs and other clients of those channels lose DMA. HDA and display scanout use independent paths. A clean boot is required. This mode cannot quiesce firmware-owned transfers. |
+| Restricted Sky1 DMA350 candidate | `99980-dmaengine-arm-dma350-add-Sky1-restricted-mode.patch` | With `CONFIG_ARM_DMA350_CIX_RESTRICTED=y`, Linux withholds both integrated DMA350 controllers before hardware setup. Cadence I²S, five DP audio PCMs and other clients of those channels lose DMA. HDA and display scanout use independent paths. The kernel release ends in `-dma350-restricted` and the Debian version in `+dma350.restricted`. Keep its `linux-libc-dev` out of shared APT suites. A clean boot is required. This mode cannot quiesce firmware-owned transfers. |
 | DMA350 status and stop | `30216-dmaengine-arm-dma350-report-submitted-cookies.patch`<br>`30217-dmaengine-arm-dma350-serialize-stop-and-interrupts.patch` | Linux 6.18.67 and 7.3.8 report submitted and paused transfers, serialize interrupt acknowledgements with descriptor ownership and retain command links on stop failure. A channel that fails both STOP and DISABLE can still access its client’s PCM buffer. |
 | Cadence HPA | `00304-pci-cadence-add-hpa-host-support.patch` | 6.18.66: retains the vendor HPA backport and stable Cadence probe error handling. |
 | SCMI lifetime | `0003-6.18.57-firmware-arm-scmi-add-audited-acpi-support.patch` | 6.18: preserves firmware-node ownership and mailbox transport lifetime fixes introduced with 6.18.57. |
@@ -446,7 +446,7 @@ when the source context differs.
 | `73000`-`73999` | HDA and ASoC audio |
 | `80000`-`89999` | networking and PCIe policy |
 | `90000`-`98999` | CIX SoC, board profiles, diagnostics, and platform hwmon |
-| `99000`-`99999` | temporary or explicitly experimental; none are currently retained |
+| `99000`-`99999` | temporary or explicitly experimental, including the opt-in DMA350 restriction |
 
 ## Further information
 

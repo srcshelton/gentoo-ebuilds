@@ -8,7 +8,9 @@ import json
 from pathlib import Path
 
 
-from cix_repo import MAINTAINED_LINES, UBUNTU_CONFIG_SEED_BY_LINE, release_ebuilds
+from cix_repo import (DMA350_RESTRICTED_DEB_SUFFIX, DMA350_RESTRICTED_SUFFIX,
+                      DMA350_RESTRICTED_VERSIONS, MAINTAINED_LINES,
+                      UBUNTU_CONFIG_SEED_BY_LINE, release_ebuilds)
 
 
 NPU_ABI_BY_LINE = {
@@ -75,10 +77,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--o6-ssdt-qualification", action="store_true",
                         help="also build the firmware 1.2 O6 64 KiB SSDT-only qualification images")
+    parser.add_argument("--dma350-restricted", action="store_true",
+                        help="build only the separately named restricted DMA350 candidates")
     return parser.parse_args()
 
 
-def select_ebuilds(package_dir: Path) -> list[dict[str, object]]:
+def select_ebuilds(package_dir: Path, *, dma350_restricted: bool = False) -> list[dict[str, object]]:
     ebuilds = release_ebuilds(package_dir)
     selected = []
     for line in MAINTAINED_LINES:
@@ -108,6 +112,12 @@ def select_ebuilds(package_dir: Path) -> list[dict[str, object]]:
             "ubuntu_config_seed": seed,
             "ubuntu_config_artifact": UBUNTU_CONFIG_ARTIFACT_BY_SEED[seed],
         })
+    if dma350_restricted:
+        if {row["pv"] for row in selected} != DMA350_RESTRICTED_VERSIONS:
+            raise SystemExit("Restricted DMA350 CI requires the Linux 6.18.67 and 7.3.8 candidates")
+        for row in selected:
+            row["dma350_restricted"] = True
+            row["deb_version"] = f"{row['deb_version']}{DMA350_RESTRICTED_DEB_SUFFIX}"
     return selected
 
 
@@ -150,6 +160,9 @@ def expand_build_matrix(
         for row in candidates:
             include.append(dict(row, board_package=row["board_package"] + "-ssdt",
                                 acpi_table_upgrade="ssdt", acpi_initramfs_profile="initramfs"))
+    for row in include:
+        if row.get("dma350_restricted"):
+            row["board_package"] = f"{row['board_package']}{DMA350_RESTRICTED_SUFFIX}"
     return {"include": include}
 
 
@@ -185,7 +198,7 @@ def expand_ubuntu_config_matrix(
 
 def main() -> None:
     args = parse_args()
-    selected = select_ebuilds(args.package_dir)
+    selected = select_ebuilds(args.package_dir, dma350_restricted=args.dma350_restricted)
     matrices = {
         "build": expand_build_matrix(selected, o6_ssdt_qualification=args.o6_ssdt_qualification),
         "validation": {"include": selected},

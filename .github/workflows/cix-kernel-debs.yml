@@ -47,6 +47,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       build_required: ${{ steps.changes.outputs.build_required }}
+      dma350_restricted: ${{ steps.matrix.outputs.dma350_restricted }}
       build_matrix: ${{ steps.matrix.outputs.build_matrix }}
       ubuntu_config_matrix: ${{ steps.matrix.outputs.ubuntu_config_matrix }}
       validation_matrix: ${{ steps.matrix.outputs.validation_matrix }}
@@ -67,11 +68,16 @@ jobs:
         shell: bash
         env:
           O6_SSDT_QUALIFICATION: ${{ github.event_name == 'push' && github.ref == 'refs/heads/codex/orion-release-integration' }}
+          DMA350_RESTRICTED: ${{ github.ref == 'refs/heads/codex/orion-dma350-restricted-candidate' }}
         run: |
           args=(--github-output "${GITHUB_OUTPUT}")
-          if [[ ${O6_SSDT_QUALIFICATION} == true ]]; then
+          if [[ ${O6_SSDT_QUALIFICATION} == true || ${DMA350_RESTRICTED} == true ]]; then
             args+=(--o6-ssdt-qualification)
           fi
+          if [[ ${DMA350_RESTRICTED} == true ]]; then
+            args+=(--dma350-restricted)
+          fi
+          echo "dma350_restricted=${DMA350_RESTRICTED}" >> "${GITHUB_OUTPUT}"
           .github/scripts/discover-cix-matrix.py "${args[@]}"
 
   preflight:
@@ -483,6 +489,7 @@ jobs:
       KERNEL_VERSION: ${{ matrix.version }}
       NPU_ABI: ${{ matrix.npu_abi }}
       UAPI_PREIMAGE_BOUNDARY: ${{ matrix.uapi_preimage_boundary }}
+      CIX_CI_DMA350_RESTRICTED: ${{ matrix.dma350_restricted == true }}
     steps:
       - name: Install prepare and focused-build dependencies
         shell: bash
@@ -617,7 +624,7 @@ jobs:
             "${NPU_ABI}"
 
   build:
-    name: Build ${{ matrix.version }} ${{ matrix.board_profile }} ${{ matrix.config_flavour }} firmware ${{ matrix.firmware }} debs${{ endsWith(matrix.board_package, '-ssdt') && ' (SSDT-only)' || '' }}
+    name: Build ${{ matrix.version }} ${{ matrix.board_profile }} ${{ matrix.config_flavour }} firmware ${{ matrix.firmware }} debs${{ (endsWith(matrix.board_package, '-ssdt') || endsWith(matrix.board_package, '-ssdt-dma350-restricted')) && ' (SSDT-only)' || '' }}${{ matrix.dma350_restricted == true && ' (DMA350 restricted)' || '' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
     needs:
@@ -639,6 +646,7 @@ jobs:
       KERNEL_VERSION: ${{ matrix.version }}
       BOARD_PROFILE: ${{ matrix.board_profile }}
       BOARD_PACKAGE: ${{ matrix.board_package }}
+      DMA350_RESTRICTED: ${{ matrix.dma350_restricted == true }}
       FIRMWARE_PROFILE: ${{ matrix.firmware }}
       ACPI_TABLE_UPGRADE_MODE: ${{ matrix.acpi_table_upgrade }}
       ACPI_INITRAMFS_PROFILE: ${{ matrix.acpi_initramfs_profile }}
@@ -992,6 +1000,10 @@ jobs:
             --set-str SYSTEM_TRUSTED_KEYS "" \
             --set-str SYSTEM_REVOCATION_KEYS ""
 
+          if [[ ${DMA350_RESTRICTED} == true ]]; then
+            "${source_dir}/scripts/config" --file "${build_dir}/.config" \
+              --enable ARM_DMA350 --enable ARM_DMA350_CIX_RESTRICTED
+          fi
           make -C "${source_dir}" O="${build_dir}" ARCH=arm64 olddefconfig
 
           require_config() {
@@ -1098,6 +1110,11 @@ jobs:
           # while a newly selected modular CIX consumer can resolve it to m.
           # Both states provide the required userspace governor.
           require_enabled_config DEVFREQ_GOV_USERSPACE
+          if [[ ${DMA350_RESTRICTED} == true ]]; then
+            require_config 'CONFIG_ARM_DMA350=y'
+            require_config 'CONFIG_ARM_DMA350_CIX_RESTRICTED=y'
+          fi
+
           for symbol in \
             PWM_SKY1 \
             BACKLIGHT_PWM \
@@ -1134,6 +1151,16 @@ jobs:
 
           mkdir -p "${artifact_dir}"
 
+          expected_release="${KERNEL_PV}-cix-${BOARD_PACKAGE}"
+          if [[ ${DMA350_RESTRICTED} == true ]]; then
+            release="$(make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
+              LOCALVERSION="-cix-${BOARD_PACKAGE}" kernelrelease)"
+            if [[ ${release} != "${expected_release}" ]]; then
+              echo "::error::Unexpected restricted kernel release ${release}; expected ${expected_release}" >&2
+              exit 1
+            fi
+          fi
+
           make -C "${source_dir}" \
             O="${build_dir}" \
             ARCH=arm64 \
@@ -1156,6 +1183,13 @@ jobs:
           for image_deb in "${image_debs[@]}"; do
             package_root="$(mktemp -d "${RUNNER_TEMP}/linux-image-deb.XXXXXX")"
             dpkg-deb -R "${image_deb}" "${package_root}"
+            if [[ ${DMA350_RESTRICTED} == true ]]; then
+              [[ "${image_deb##*/}" == "linux-image-${expected_release}_${KERNEL_DEB_VERSION}_arm64.deb" ]]
+              test -s "${package_root}/boot/vmlinuz-${expected_release}"
+              test -d "${package_root}/lib/modules/${expected_release}"
+              grep -qxF 'CONFIG_ARM_DMA350_CIX_RESTRICTED=y' \
+                "${package_root}/boot/config-${expected_release}"
+            fi
 
             install -D -m 0755 \
               "${GITHUB_WORKSPACE}/sys-kernel/cix-sources/files/kconfig_update.py" \
@@ -1273,6 +1307,7 @@ jobs:
       actions: write
     env:
       BUILD_MATRIX: ${{ needs.discover.outputs.build_matrix }}
+      ASSEMBLED_ARTIFACT: cix-kernel-debs${{ needs.discover.outputs.dma350_restricted == 'true' && '-dma350-restricted' || '' }}
     steps:
       - name: Check out overlay
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1313,7 +1348,7 @@ jobs:
         if: ${{ env.ACT != 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cix-kernel-debs
+          name: ${{ env.ASSEMBLED_ARTIFACT }}
           path: artifacts/packages/*
           if-no-files-found: error
           retention-days: 7
@@ -1322,7 +1357,7 @@ jobs:
         if: ${{ env.ACT == 'true' }}
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: cix-kernel-debs
+          name: ${{ env.ASSEMBLED_ARTIFACT }}
           path: artifacts/packages/*
           if-no-files-found: error
           retention-days: 7
@@ -1348,7 +1383,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     needs: assemble
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref != 'refs/heads/codex/orion-release-integration' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref != 'refs/heads/codex/orion-release-integration' && github.ref != 'refs/heads/codex/orion-dma350-restricted-candidate' }}
     permissions:
       contents: write
     steps:
