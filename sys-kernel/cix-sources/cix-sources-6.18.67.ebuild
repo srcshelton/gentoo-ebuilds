@@ -436,6 +436,7 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/30196-power-opp-accept-acpi-only-configurations.patch
 		"${FILESDIR}"/6.18.x/30200-pmdomain-read-provider-performance-state.patch
 		"${FILESDIR}"/6.18.x/30201-pmdomain-validate-acpi-onecell-references.patch
+		"${FILESDIR}"/6.18.x/30202-firmware-arm-scmi-scope-sky1-mailbox-timeout.patch
 		"${FILESDIR}"/30210-clk-cix-restore-audss-cru-context.patch
 		"${FILESDIR}"/6.18.x/30215-dmaengine-arm-dma350-handle-reset-failure-on-suspend.patch
 		"${FILESDIR}"/30216-dmaengine-arm-dma350-report-submitted-cookies.patch
