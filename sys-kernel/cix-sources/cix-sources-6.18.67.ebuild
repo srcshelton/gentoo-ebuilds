@@ -557,6 +557,7 @@ src_prepare() {
 	eapply "${FILESDIR}"/90219-arm64-add-orion-o6-hifi5-ownership-policy.patch || die
 	eapply "${FILESDIR}"/6.18.x/90220-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch || die
 	eapply "${FILESDIR}"/90221-arm64-require-orion-hifi5-exclusion-before-image-load.patch || die
+	eapply "${FILESDIR}"/6.18.x/99980-dmaengine-arm-dma350-add-Sky1-restricted-mode.patch || die
 
 	kernel-2_src_prepare
 
