@@ -72,6 +72,7 @@ CIX_CORE_PATCHES=(
 	"${FILESDIR}"/6.18.x/10000-6.18.66-arm64-stub-fdt.patch
 	"${FILESDIR}"/6.18.x/10010-6.18.66-arm64-stub-fdt-enable-kexec-file.patch
 	"${FILESDIR}"/10020-lld-timer-of-table-end-warning.patch
+	"${FILESDIR}"/6.18.x/10030-arm64-errata-extend-broken-amu-const-counter-workaround.patch
 	"${FILESDIR}"/6.18.x/10050-bpf-gate-struct-ops-on-kallsyms.patch
 	"${FILESDIR}"/6.18.x/10070-kconfig-separate-expert-and-debug-policy.patch
 )
@@ -434,8 +435,10 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/30195-firmware-arm-scmi-use-rational-perf-frequency-conversion.patch
 		"${FILESDIR}"/6.18.x/30196-power-opp-accept-acpi-only-configurations.patch
 		"${FILESDIR}"/6.18.x/30200-pmdomain-read-provider-performance-state.patch
+		"${FILESDIR}"/6.18.x/30201-pmdomain-validate-acpi-onecell-references.patch
 		"${FILESDIR}"/30210-clk-cix-restore-audss-cru-context.patch
 		"${FILESDIR}"/6.18.x/30215-dmaengine-arm-dma350-handle-reset-failure-on-suspend.patch
+		"${FILESDIR}"/30216-dmaengine-arm-dma350-report-submitted-cookies.patch
 		"${FILESDIR}"/6.18.x/30216-mailbox-cix-skip-shutdown-after-failed-startup.patch
 		"${FILESDIR}"/6.18.x/40042-platform-acpi-resolve-named-irq-resources.patch
 		# CIX-QUESTIONED-PATCH: stock-firmware log demotion; upgraded DSDTs remove the duplicate.
