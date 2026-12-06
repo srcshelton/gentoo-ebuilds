@@ -1,0 +1,64 @@
+ALSA: hda/realtek: split ORAPI 6P amp and stream setup from init verbs
+
+Apply the four ORAPI amp and stream verbs at PRE_PROBE before generic
+routing, as on the maintained 6.18.67 line. Keep the COEF sequence in
+the init list for resume and retain the shared no-auto-mic fixup.
+
+diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269.c
+--- a/sound/hda/codecs/realtek/alc269.c
++++ b/sound/hda/codecs/realtek/alc269.c
+@@ -4462,6 +4462,7 @@ enum {
+ 	ALC269_FIXUP_CIX_SKY1_ORAPI_6P,
+ 	ALC269_FIXUP_CIX_SKY1_ORAPI_6P_COEF,
+ 	ALC_FIXUP_SUPPRESS_AUTO_MIC,
++	ALC269_FIXUP_CIX_SKY1_ORAPI_6P_AMP,
+ };
+ 
+ /* A special fixup for Lenovo C940 and Yoga Duet 7;
+@@ -4558,6 +4559,26 @@ static void alc287_fixup_legion_s7_amp(struct hda_codec *codec,
+ 	snd_hda_sequence_write(codec, legion_amp_verbs);
+ }
+ 
++/*
++ * Program the ORAPI amp and stream setup once, before the generic parser's
++ * routing takes effect. Keep the COEF verbs in the init list for resume.
++ */
++static const struct hda_verb alc269_cix_orapi_6p_amp_verbs[] = {
++	{ 0x0c, AC_VERB_SET_AMP_GAIN_MUTE, 0x7080 },
++	{ 0x02, AC_VERB_SET_CHANNEL_STREAMID, 0x10 },
++	{ 0x0d, AC_VERB_SET_AMP_GAIN_MUTE, 0x7080 },
++	{ 0x03, AC_VERB_SET_CHANNEL_STREAMID, 0x10 },
++	{ }
++};
++
++static void alc269_cix_orapi_6p_amp_fixup(struct hda_codec *codec,
++				       const struct hda_fixup *fix,
++				       int action)
++{
++	if (action == HDA_FIXUP_ACT_PRE_PROBE)
++		snd_hda_sequence_write(codec, alc269_cix_orapi_6p_amp_verbs);
++}
++
+ static const struct hda_fixup alc269_fixups[] = {
+ 	[ALC298_FIXUP_RAZER_BLADE16_2025_PINS] = {
+ 		.type = HDA_FIXUP_PINS,
+@@ -7442,13 +7463,15 @@ static const struct hda_fixup alc269_fixups[] = {
+ 			{ 0x20, AC_VERB_SET_PROC_COEF,  0x8002 },
+ 			{ 0x20, AC_VERB_SET_COEF_INDEX, 0x15 },
+ 			{ 0x20, AC_VERB_SET_PROC_COEF,  0x8002 },
+-			{ 0x0c, AC_VERB_SET_AMP_GAIN_MUTE, 0x7080 },
+-			{ 0x02, AC_VERB_SET_CHANNEL_STREAMID, 0x10 },
+-			{ 0x0d, AC_VERB_SET_AMP_GAIN_MUTE, 0x7080 },
+-			{ 0x03, AC_VERB_SET_CHANNEL_STREAMID, 0x10 },
+ 			{ }
+ 		},
+ 		.chained = true,
++		.chain_id = ALC269_FIXUP_CIX_SKY1_ORAPI_6P_AMP,
++	},
++	[ALC269_FIXUP_CIX_SKY1_ORAPI_6P_AMP] = {
++		.type = HDA_FIXUP_FUNC,
++		.v.func = alc269_cix_orapi_6p_amp_fixup,
++		.chained = true,
+ 		.chain_id = ALC_FIXUP_SUPPRESS_AUTO_MIC,
+ 	},
+ 	[ALC_FIXUP_SUPPRESS_AUTO_MIC] = {

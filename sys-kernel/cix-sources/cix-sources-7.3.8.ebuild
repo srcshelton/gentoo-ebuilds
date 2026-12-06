@@ -247,8 +247,9 @@ src_prepare() {
 				return
 				;;
 			0071-DPTSW-26459-ALSA-hda-realtek-suppress-auto-mic-on-CI.patch)
-				# The audited HDA replacement 0013 owns the complete CIX board
-				# topology, including the dual-ADC auto-mic policy.
+				# 0013 owns the shared mic topology. Split the ORAPI amp
+				# setup from the codec init verbs on its own fixup chain.
+				eapply "${FILESDIR}"/7.3.x/0071-alsa-hda-realtek-split-orapi-6p-amp-verbs.patch || die
 				return
 				;;
 			0013-DPTSW-26459-sound-hda-rework-cix-ipbloq-based-on-mai.patch)
