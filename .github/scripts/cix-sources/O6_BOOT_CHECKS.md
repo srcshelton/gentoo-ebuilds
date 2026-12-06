@@ -29,7 +29,7 @@ Use the guarded fragment only at the command prompt.
 The separately named `-cix-o6-acpi-fw1.2-arm64-64k-ssdt` qualification
 images embed eleven supplemental tables from `o6/1.2/initramfs.list`.
 Production `-cix-o6-acpi-fw1.2-arm64-64k` images embed full replacements.
-For maintained 6.18.66 and 7.3.7 sources, `kconfig_update.py` selects an
+For current 6.18 and 7.3 sources, `kconfig_update.py` selects an
 exact-match kernel guard for each of the O6 1.2, O6 1.3 and O6N 1.2 full
 profiles. The kernel checks the DSDT, board SSDT, CPU SSDT, IORT and PPTT
 before applying the built-in ACPI upgrade. Competing executable tables or

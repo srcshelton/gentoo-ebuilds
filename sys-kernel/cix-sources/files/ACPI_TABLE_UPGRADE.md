@@ -36,20 +36,21 @@ contains the same SSDTs plus replacement tables such as DSDT, PPTT, the O6
 board SSDT, and optionally IORT. It also adds the Cadence xHCI overlay.
 Use a full profile only for the board and firmware shown.
 
-On Linux 7.2, the O6/O6N firmware-1.2 full profile also contains one
+On Linux 7.2 and 7.3, the O6/O6N firmware-1.2 full profile also contains one
 `MPAM.aml` table describing the DSU-120 cache-allocation controller. Linux's
 [arm64 MPAM documentation](https://docs.kernel.org/arch/arm64/mpam.html)
 describes the architecture support and its use of the
 [resctrl interface](https://docs.kernel.org/filesystems/resctrl.html).
-The table is inert when `CONFIG_ARM64_MPAM` is disabled. Enabling that kernel
-option together with `CONFIG_RESCTRL_FS` causes Linux to initialise the MPAM
-hardware and must be followed by the checks below.
+The table is inert when `CONFIG_ARM64_MPAM` is disabled. Linux 7.3 also
+requires `CONFIG_ARM64_MPAM_DRIVER` and `CONFIG_ACPI_MPAM` to enumerate
+this ACPI-described controller. Enable `CONFIG_RESCTRL_FS` to use the
+resctrl interface, then follow the checks below.
 
 | Board and firmware | SSDT-only profile | Full profile | Profile embedded in GitHub `.deb` packages |
 | --- | --- | --- | --- |
-| O6, Radxa 1.2.4 | 11 AML files | 15 files on Linux 6.18; 16 on Linux 7.2; one additional file with IORT | Full, with both IORT transformations |
+| O6, Radxa 1.2.4 | 11 AML files | 15 files on Linux 6.18; 16 on Linux 7.2 and 7.3; one additional file with IORT | Full, with both IORT transformations |
 | O6, Radxa 1.3.2 | 10 AML files | 13 files | Full |
-| O6N, Radxa 1.2.4 | 7 AML files | 10 files on Linux 6.18; 11 on Linux 7.2; one additional file with IORT | Full, with both IORT transformations |
+| O6N, Radxa 1.2.4 | 7 AML files | 10 files on Linux 6.18; 11 on Linux 7.2 and 7.3; one additional file with IORT | Full, with both IORT transformations |
 | O6N, Radxa 1.3.2 | 7 AML files | Not available | SSDT-only |
 
 The `arm64` and `arm64-64k` package variants use the same ACPI payload.
@@ -60,11 +61,11 @@ Their difference is the kernel page-size/configuration flavour.
 | Profile | AML files loaded from the built-in initramfs |
 | --- | --- |
 | O6 1.2 SSDT-only | `S1DMACLK.aml`, `S1AUD.aml`, `S1DMAR.aml`, `O6BPERF.aml`, `O6DSUP.aml`, `O6ECTZ.aml`, `O6GCRT.aml`, `O6RTS.aml`, `O6RBRR.aml`, `O6SCMI.aml`, `O6TZSNS.aml` |
-| O6 1.2 full | The eleven files above, plus `S1XHCSCT.aml`, `DSDT.aml`, `ORIONO6.aml`, `PPTT.aml`, optional `IORT.aml`, and on Linux 7.2 `MPAM.aml` |
+| O6 1.2 full | The eleven files above, plus `S1XHCSCT.aml`, `DSDT.aml`, `ORIONO6.aml`, `PPTT.aml`, optional `IORT.aml`, and on Linux 7.2 and 7.3 `MPAM.aml` |
 | O6 1.3 SSDT-only | `S1DMACLK.aml`, `S1AUD.aml`, `S1DMAR.aml`, `O6BPERF.aml`, `O6DSUP.aml`, `O6ECTZ.aml`, `O6RTS.aml`, `O6RBRR.aml`, `O6SCMI.aml`, `O6TZSNS.aml` |
 | O6 1.3 full | The ten files above, plus `S1XHCSCT.aml`, `DSDT.aml` and `ORIONO6.aml` |
 | O6N 1.2 SSDT-only | `S1DMACLK.aml`, `S1AUD.aml`, `S1DMAR.aml`, `O6NBPERF.aml`, `O6NDSUP.aml`, `O6NRBRR.aml`, `O6NSCMI.aml` |
-| O6N 1.2 full | The seven files above, plus `S1XHCSCT.aml`, `DSDT.aml`, `PPTT.aml`, optional `IORT.aml`, and on Linux 7.2 `MPAM.aml` |
+| O6N 1.2 full | The seven files above, plus `S1XHCSCT.aml`, `DSDT.aml`, `PPTT.aml`, optional `IORT.aml`, and on Linux 7.2 and 7.3 `MPAM.aml` |
 | O6N 1.3 SSDT-only | `S1DMACLK.aml`, `S1AUD.aml`, `S1DMAR.aml`, `O6NBPERF.aml`, `O6NDSUP.aml`, `O6NRBRR.aml`, `O6NSCMI.aml` |
 
 ## Changes supplied by the tables
@@ -160,9 +161,9 @@ Package names encode the board, ACPI interface, firmware family, page-size
 flavour, and kernel. Choose `o6` or `o6n` for the physical board, `fw1.2` or
 `fw1.3` for the installed Radxa firmware family, and `arm64` unless a 64 KiB
 page kernel (`arm64-64k`) is explicitly required. For example,
-`linux-image-6.18.66-cix-o6-acpi-fw1.2-arm64_6.18.66-2_arm64.deb` contains the
+`linux-image-6.18.67-cix-o6-acpi-fw1.2-arm64_6.18.67-1_arm64.deb` contains the
 O6 firmware-1.2 full profile. These images require an ACPI-configured board.
-The 1.2 packages include both IORT transformations, and the Linux 7.2
+The 1.2 packages include both IORT transformations, and the Linux 7.3
 full 1.2 profiles include MPAM. Identify CI artifacts by workflow run and
 source commit, since the same package name and version can recur in
 different builds.
@@ -171,15 +172,15 @@ Keep the distribution kernel installed and extract the assembled
 `cix-kernel-debs` artifact. Install only the selected image, for example:
 
 ```sh
-sudo apt install ./linux-image-6.18.66-cix-o6-acpi-fw1.2-arm64_6.18.66-2_arm64.deb
+sudo apt install ./linux-image-6.18.67-cix-o6-acpi-fw1.2-arm64_6.18.67-1_arm64.deb
 ```
 
 If external-module headers are needed, install the matching flavour package
 and its common headers package together:
 
 ```sh
-sudo apt install ./linux-headers-6.18.66-cix-common_6.18.66-2_arm64.deb \
-  ./linux-headers-6.18.66-cix-o6-acpi-fw1.2-arm64_6.18.66-2_arm64.deb
+sudo apt install ./linux-headers-6.18.67-cix-common_6.18.67-1_arm64.deb \
+  ./linux-headers-6.18.67-cix-o6-acpi-fw1.2-arm64_6.18.67-1_arm64.deb
 ```
 
 The assembled artifact contains all variants; avoid broad installation
