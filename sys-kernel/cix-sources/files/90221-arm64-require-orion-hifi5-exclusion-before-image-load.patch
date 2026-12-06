@@ -1,29 +1,160 @@
+diff --git a/arch/arm64/kernel/setup.c b/arch/arm64/kernel/setup.c
+--- a/arch/arm64/kernel/setup.c
++++ b/arch/arm64/kernel/setup.c
+@@ -323,6 +323,12 @@
+ 	efi_init();
+ 
+ 	if (!efi_enabled(EFI_BOOT)) {
++		unsigned long root = of_get_flat_dt_root();
++
++		if (IS_ENABLED(CONFIG_ARCH_CIX) &&
++		    (of_flat_dt_is_compatible(root, "radxa,orion-o6") ||
++		     of_flat_dt_is_compatible(root, "radxa,orion-o6n")))
++			panic("CIX HiFi5: Orion DT boot requires a verified EFI memory map");
+ 		if ((u64)_text % MIN_KIMG_ALIGN)
+ 			pr_warn(FW_BUG "Kernel image misaligned at boot, please fix your bootloader!");
+ 		WARN_TAINT(mmu_enabled_at_boot, TAINT_FIRMWARE_WORKAROUND,
 diff --git a/arch/arm64/mm/cix-hifi5.c b/arch/arm64/mm/cix-hifi5.c
 --- a/arch/arm64/mm/cix-hifi5.c
 +++ b/arch/arm64/mm/cix-hifi5.c
-@@ -131,9 +131,7 @@
+@@ -8,7 +8,7 @@
+ #include <linux/soc/cix/cix_hifi5_smbios.h>
+ #include <asm/early_ioremap.h>
+ 
+-static int __init orion_early_match_board(void)
++static int __init orion_early_match_board(enum cix_hifi5_profile *profile)
+ {
+ 	const struct cix_hifi5_efi_map map = {
+ 		efi.memmap.map, efi.memmap.map_end - efi.memmap.map,
+@@ -38,16 +38,16 @@
+ 		p = early_memremap_ro(addr, len);
+ 		if (!p)
+ 			return -ENODATA;
+-		match = cix_hifi5_smbios_match(p, len);
++		match = cix_hifi5_smbios_match(p, len, profile);
+ 		early_memunmap(p, len);
+ 		return match;
+ 	}
+ 	return -ENODATA;
+ }
+ 
+-static bool __init orion_hifi5_overlap(u64 base, u64 size)
++static bool __init orion_hifi5_overlap(u64 base, u64 size, u64 aperture)
+ {
+-	return size && base < CIX_HIFI5_AUDIO_BASE + CIX_HIFI5_AUDIO_SIZE &&
++	return size && base < CIX_HIFI5_AUDIO_BASE + aperture &&
+ 	       (base >= CIX_HIFI5_AUDIO_BASE || size > CIX_HIFI5_AUDIO_BASE - base);
+ }
+ 
+@@ -56,13 +56,13 @@
+  * map or release them. Anonymous no-map holes and the stock private vring
+  * buffer are compatible with the quarantine. Dynamic pools allocate later.
+  */
+-static bool __init orion_hifi5_dt_conflict(void)
++static bool __init orion_hifi5_dt_conflict(u64 aperture)
+ {
+ 	const void *fdt = initial_boot_params;
+ 	int parent, node, naddr, nsize, count, n;
+ 	u64 base, size;
+ 
+-	if (IS_ENABLED(CONFIG_CRASH_DUMP) && orion_hifi5_overlap(elfcorehdr_addr, elfcorehdr_size))
++	if (IS_ENABLED(CONFIG_CRASH_DUMP) && orion_hifi5_overlap(elfcorehdr_addr, elfcorehdr_size, aperture))
+ 		return true;
+ 	if (!fdt)
+ 		return true;
+@@ -70,7 +70,7 @@
+ 	if (count < 0)
+ 		return true;
+ 	for (n = 0; n < count; n++)
+-		if (fdt_get_mem_rsv(fdt, n, &base, &size) || orion_hifi5_overlap(base, size))
++		if (fdt_get_mem_rsv(fdt, n, &base, &size) || orion_hifi5_overlap(base, size, aperture))
+ 			return true;
+ 	parent = fdt_path_offset(fdt, "/reserved-memory");
+ 	if (parent == -FDT_ERR_NOTFOUND)
+@@ -98,7 +98,7 @@
+ 		for (; len > 0; len -= (naddr + nsize) * sizeof(*reg)) {
+ 			base = dt_mem_next_cell(naddr, &reg);
+ 			size = dt_mem_next_cell(nsize, &reg);
+-			if (!orion_hifi5_overlap(base, size))
++			if (!orion_hifi5_overlap(base, size, aperture))
+ 				continue;
+ 			if (!fdt_getprop(fdt, node, "no-map", NULL) ||
+ 			    fdt_getprop(fdt, node, "reusable", NULL) ||
+@@ -117,23 +117,21 @@
+ 	return node != -FDT_ERR_NOTFOUND;
+ }
+ 
+-/*
+- * Stock Orion O6 1.2.1 through 1.2.4 advertise the fixed DSP audio aperture as
+- * conventional RAM. Quarantine it before paging and before CMA setup.
+- */
++/* Verify EFI ownership before paging, CMA and DT reserved-memory initializers. */
+ bool __init cix_orion_reserve_hifi5(void)
+ {
+-	const phys_addr_t base = CIX_HIFI5_AUDIO_BASE, size = CIX_HIFI5_AUDIO_SIZE;
+-	const phys_addr_t end = base + size;
++	const phys_addr_t base = CIX_HIFI5_AUDIO_BASE;
++	enum cix_hifi5_profile profile = CIX_HIFI5_UNKNOWN;
++	phys_addr_t size, end;
+ 	enum cix_hifi5_map state;
+ 	phys_addr_t start, limit;
+ 	bool mapped = false;
  	u64 i;
  	int match;
  
 -	if (!efi_enabled(EFI_BOOT))
 -		return false;
 -	match = orion_early_match_board();
-+	match = efi_enabled(EFI_BOOT) ? orion_early_match_board() : -ENODATA;
++	match = efi_enabled(EFI_BOOT) ? orion_early_match_board(&profile) : -ENODATA;
++	if (match == -EOPNOTSUPP)
++		panic("CIX HiFi5: unsupported Orion firmware memory handoff");
  	if (match < 0) {
  		unsigned long root = of_get_flat_dt_root();
  		bool target_dt = of_flat_dt_is_compatible(root, "radxa,orion-o6") ||
-@@ -174,23 +172,6 @@
- 			pr_info("CIX HiFi5: Orion O6N audio aperture 0xcde00000-0xcfffffff excluded from Linux RAM (firmware)\n");
- 		return true;
+@@ -150,47 +148,24 @@
+ 	if (!match)
+ 		return false;
+ 
++	size = cix_hifi5_aperture_size(profile);
++	end = base + size;
+ 	state = cix_hifi5_classify_map(efi.memmap.map, efi.memmap.map_end - efi.memmap.map,
+-				       efi.memmap.desc_size, efi.memmap.desc_version);
++				       efi.memmap.desc_size, efi.memmap.desc_version, profile);
+ 	for_each_mem_range(i, &start, &limit) {
+ 		if (start < end && limit > base) {
+ 			mapped = true;
+ 			break;
+ 		}
  	}
--	if (state != CIX_HIFI5_CONVENTIONAL)
+-	if (memblock_is_region_reserved(base, size) || orion_hifi5_dt_conflict())
 -		goto conflict;
+-	if (!mapped && state == CIX_HIFI5_CLAIMED) {
+-		if (match == 1)
+-			pr_info("CIX HiFi5: Orion O6 audio aperture 0xcde00000-0xcfffffff excluded from Linux RAM (EFI claim)\n");
+-		else
+-			pr_info("CIX HiFi5: Orion O6N audio aperture 0xcde00000-0xcfffffff excluded from Linux RAM (EFI claim)\n");
+-		return true;
+-	}
+-	if (!mapped && state == CIX_HIFI5_FIRMWARE) {
+-		if (match == 1)
+-			pr_info("CIX HiFi5: Orion O6 audio aperture 0xcde00000-0xcfffffff excluded from Linux RAM (firmware)\n");
+-		else
+-			pr_info("CIX HiFi5: Orion O6N audio aperture 0xcde00000-0xcfffffff excluded from Linux RAM (firmware)\n");
+-		return true;
+-	}
+-	if (state != CIX_HIFI5_CONVENTIONAL)
++	if (memblock_is_region_reserved(base, size) || orion_hifi5_dt_conflict(size))
+ 		goto conflict;
 -	if (!mapped) {
 -		/* kdump and mem= may restrict the entire aperture out of RAM. */
 -		pr_info("CIX HiFi5: Orion %s audio aperture outside this kernel's mapped RAM\n",
 -			match == 1 ? "O6" : "O6N");
--		return true;
--	}
++	if (!mapped && (state == CIX_HIFI5_CLAIMED || state == CIX_HIFI5_FIRMWARE)) {
++		pr_info("CIX HiFi5: Orion %s audio aperture 0x%llx-0x%llx excluded from Linux RAM (%s)\n",
++			match == 1 ? "O6" : "O6N", (u64)base, (u64)end - 1,
++			state == CIX_HIFI5_CLAIMED ? "EFI claim" : "firmware");
+ 		return true;
+ 	}
 -	if (!memblock_is_region_memory(base, size) || !memblock_is_map_memory(base) ||
 -	    memblock_mark_nomap(base, size))
 -		goto conflict;
@@ -39,7 +170,67 @@ diff --git a/arch/arm64/mm/cix-hifi5.c b/arch/arm64/mm/cix-hifi5.c
 diff --git a/drivers/firmware/efi/libstub/arm64.c b/drivers/firmware/efi/libstub/arm64.c
 --- a/drivers/firmware/efi/libstub/arm64.c
 +++ b/drivers/firmware/efi/libstub/arm64.c
-@@ -100,11 +100,9 @@
+@@ -23,19 +23,20 @@
+ static u64 orion_map[SZ_16K / sizeof(u64)];
+ 
+ static enum cix_hifi5_map orion_expected_map;
++static enum cix_hifi5_profile orion_profile;
+ 
+ bool efi_orion_check_hifi5_map(struct efi_boot_memmap *map)
+ {
+ 	return !orion_expected_map ||
+ 	       cix_hifi5_classify_map(map->map, map->map_size, map->desc_size,
+-				      map->desc_ver) == orion_expected_map;
++				      map->desc_ver, orion_profile) == orion_expected_map;
+ }
+ 
+-static bool orion_image_overlaps(unsigned long start, unsigned long size)
++static bool orion_image_overlaps(unsigned long start, unsigned long size, u64 aperture)
+ {
+ 	unsigned long base = CIX_HIFI5_AUDIO_BASE;
+ 
+-	return start < base + CIX_HIFI5_AUDIO_SIZE && (start >= base || size > base - start);
++	return size && start < base + aperture && (start >= base || size > base - start);
+ }
+ 
+ /* If our linked map buffer is unsafe, only a positively different board may proceed. */
+@@ -63,7 +64,7 @@
+ 	return status == EFI_SUCCESS && map->bytes <= size;
+ }
+ 
+-static int orion_match_board(const struct cix_hifi5_efi_map *map)
++static int orion_match_board(const struct cix_hifi5_efi_map *map, enum cix_hifi5_profile *profile)
+ {
+ 	const u8 *entries[] = { get_efi_config_table(SMBIOS3_TABLE_GUID),
+ 				get_efi_config_table(SMBIOS_TABLE_GUID) };
+@@ -78,7 +79,7 @@
+ 		len = min_t(u32, len, SZ_64K);
+ 		if (!cix_hifi5_table_fits(map, addr, len))
+ 			return -ENODATA;
+-		return cix_hifi5_smbios_match((const u8 *)(unsigned long)addr, len);
++		return cix_hifi5_smbios_match((const u8 *)(unsigned long)addr, len, profile);
+ 	}
+ 	return -ENODATA;
+ }
+@@ -87,60 +88,58 @@
+  * Use a bounded EFI stack buffer only for identity when the linked buffer
+  * overlaps. A positively different machine retains its normal entry path.
+  */
+-static noinline bool orion_other_board_from_stack(void)
++static noinline int orion_match_from_stack(enum cix_hifi5_profile *profile)
+ {
+ 	u64 scratch[(SZ_2K - 128) / sizeof(u64)];
+ 	struct cix_hifi5_efi_map map;
+ 
+-	if (orion_other_board())
+-		return true;
+-	return !orion_image_overlaps((unsigned long)scratch, sizeof(scratch)) &&
+-	       orion_memory_map(&map, scratch, sizeof(scratch)) && orion_match_board(&map) == 0;
++	if (!orion_image_overlaps((unsigned long)scratch, sizeof(scratch), CIX_HIFI5_NATIVE_13_SIZE) &&
++	    orion_memory_map(&map, scratch, sizeof(scratch)))
++		return orion_match_board(&map, profile);
++	return orion_other_board() ? 0 : -ENODATA;
+ }
  
  efi_status_t efi_orion_claim_hifi5(efi_loaded_image_t *image)
  {
@@ -48,10 +239,42 @@ diff --git a/drivers/firmware/efi/libstub/arm64.c b/drivers/firmware/efi/libstub
  	struct cix_hifi5_efi_map map;
  	enum cix_hifi5_map state;
 -	efi_status_t status;
++	enum cix_hifi5_profile profile = CIX_HIFI5_UNKNOWN;
++	u64 aperture;
  	int match;
  
- 	if (orion_image_overlaps((unsigned long)orion_map, sizeof(orion_map)))
-@@ -125,22 +123,11 @@
+-	if (orion_image_overlaps((unsigned long)orion_map, sizeof(orion_map)))
+-		return orion_other_board_from_stack() ? EFI_SUCCESS : EFI_LOAD_ERROR;
+-	match = orion_memory_map(&map, orion_map, sizeof(orion_map)) ? orion_match_board(&map) : -ENODATA;
+-	if (match < 0 && (IS_ENABLED(CONFIG_CIX_RADXA_ORION_O6) ||
+-			  IS_ENABLED(CONFIG_CIX_RADXA_ORION_O6N)))
++	if (orion_image_overlaps((unsigned long)orion_map, sizeof(orion_map), CIX_HIFI5_NATIVE_13_SIZE)) {
++		match = orion_match_from_stack(&profile);
++		if (!match)
++			return EFI_SUCCESS;
++		if (match < 0 || orion_image_overlaps((unsigned long)orion_map, sizeof(orion_map),
++						     cix_hifi5_aperture_size(profile)))
++			return EFI_LOAD_ERROR;
++	}
++	match = orion_memory_map(&map, orion_map, sizeof(orion_map)) ?
++		orion_match_board(&map, &profile) : -ENODATA;
++	if (match == -EOPNOTSUPP || (match < 0 && (IS_ENABLED(CONFIG_CIX_RADXA_ORION_O6) ||
++						 IS_ENABLED(CONFIG_CIX_RADXA_ORION_O6N))))
+ 		return EFI_UNSUPPORTED;
+ 	if (match <= 0)
+ 		return EFI_SUCCESS;
+ 
+ 	/* Check the true linked extent too; some loaders report a bogus base. */
+-	if (orion_image_overlaps((unsigned long)_text, _end - _text) ||
+-	    orion_image_overlaps(image_start, image->image_size))
++	aperture = cix_hifi5_aperture_size(profile);
++	if (orion_image_overlaps((unsigned long)_text, _end - _text, aperture) ||
++	    orion_image_overlaps(image_start, image->image_size, aperture))
+ 		return EFI_LOAD_ERROR;
+-	state = cix_hifi5_classify_map(map.data, map.bytes, map.stride, map.version);
++	state = cix_hifi5_classify_map(map.data, map.bytes, map.stride, map.version, profile);
+ 	if (state == CIX_HIFI5_CLAIMED || state == CIX_HIFI5_FIRMWARE) {
++		orion_profile = profile;
  		orion_expected_map = state;
  		return EFI_SUCCESS;
  	}
@@ -79,3 +302,194 @@ diff --git a/drivers/firmware/efi/libstub/arm64.c b/drivers/firmware/efi/libstub
  }
  #endif
  
+diff --git a/include/linux/soc/cix/cix_hifi5_efi.h b/include/linux/soc/cix/cix_hifi5_efi.h
+--- a/include/linux/soc/cix/cix_hifi5_efi.h
++++ b/include/linux/soc/cix/cix_hifi5_efi.h
+@@ -6,15 +6,22 @@
+ 
+ #define CIX_HIFI5_AUDIO_BASE	0xcde00000ULL
+ #define CIX_HIFI5_AUDIO_SIZE	0x02200000ULL
++#define CIX_HIFI5_NATIVE_13_SIZE	0x03200000ULL
+ #define CIX_HIFI5_EFI_TYPE	0x80004358U
+ #define CIX_O6_BOARD		"Radxa Orion O6"
+ #define CIX_O6N_BOARD		"Radxa Orion O6N"
+ #define CIX_BIOS_VENDOR		"Radxa Computer (Shenzhen) Co., Ltd."
+ 
+-static inline bool cix_hifi5_legacy_version(const char *v)
++enum cix_hifi5_profile {
++	CIX_HIFI5_UNKNOWN,
++	CIX_HIFI5_LEGACY_12,
++	CIX_HIFI5_NATIVE_12,
++	CIX_HIFI5_NATIVE_13,
++};
++
++static inline u64 cix_hifi5_aperture_size(enum cix_hifi5_profile profile)
+ {
+-	return !strcmp(v, "1.2.1") || !strcmp(v, "1.2.2") ||
+-	       !strcmp(v, "1.2.3") || !strcmp(v, "1.2.4");
++	return profile == CIX_HIFI5_NATIVE_13 ? CIX_HIFI5_NATIVE_13_SIZE : CIX_HIFI5_AUDIO_SIZE;
+ }
+ 
+ enum cix_hifi5_map {
+@@ -26,14 +33,16 @@
+ 
+ /* No descriptor, including a second copy of our private type, may overlap. */
+ static inline enum cix_hifi5_map
+-cix_hifi5_classify_map(const void *map, unsigned long bytes, unsigned long stride, u32 version)
++cix_hifi5_classify_map(const void *map, unsigned long bytes, unsigned long stride, u32 version,
++		       enum cix_hifi5_profile profile)
+ {
+-	const u64 base = CIX_HIFI5_AUDIO_BASE, end = base + CIX_HIFI5_AUDIO_SIZE;
++	const u64 base = CIX_HIFI5_AUDIO_BASE, end = base + cix_hifi5_aperture_size(profile);
+ 	enum cix_hifi5_map state = CIX_HIFI5_CONFLICT;
+ 	u64 fw_end = base;
++	bool legacy = profile == CIX_HIFI5_LEGACY_12;
+ 	bool below = false, above = false;
+ 
+-	if (!map || !IS_ALIGNED((unsigned long)map, sizeof(u64)) || !bytes || stride < sizeof(efi_memory_desc_t) ||
++	if (profile == CIX_HIFI5_UNKNOWN || !map || !IS_ALIGNED((unsigned long)map, sizeof(u64)) || !bytes || stride < sizeof(efi_memory_desc_t) ||
+ 	    !IS_ALIGNED(stride, sizeof(u64)) || bytes % stride ||
+ 	    version != EFI_MEMORY_DESCRIPTOR_VERSION)
+ 		return CIX_HIFI5_CONFLICT;
+@@ -44,7 +53,7 @@
+ 		if (!IS_ALIGNED(start, EFI_PAGE_SIZE) || !md->num_pages || md->num_pages > (U64_MAX - start) >> EFI_PAGE_SHIFT)
+ 			return CIX_HIFI5_CONFLICT;
+ 		limit = start + (md->num_pages << EFI_PAGE_SHIFT);
+-		if (md->type == CIX_HIFI5_EFI_TYPE && (start != base || limit != end))
++		if (md->type == CIX_HIFI5_EFI_TYPE && (!legacy || start != base || limit != end))
+ 			return CIX_HIFI5_CONFLICT;
+ 		below |= limit == base;
+ 		above |= start == end;
+@@ -52,13 +61,13 @@
+ 			continue;
+ 		if (md->attribute & (EFI_MEMORY_RUNTIME | EFI_MEMORY_SP))
+ 			return CIX_HIFI5_CONFLICT;
+-		if (md->type == EFI_RESERVED_TYPE || md->type == EFI_UNUSABLE_MEMORY) {
++		if (md->type == EFI_RESERVED_TYPE || (legacy && md->type == EFI_UNUSABLE_MEMORY)) {
+ 			if (state != CIX_HIFI5_CONFLICT || max(start, base) != fw_end)
+ 				return CIX_HIFI5_CONFLICT;
+ 			fw_end = min(end, limit);
+ 			continue;
+ 		}
+-		if (fw_end != base || state != CIX_HIFI5_CONFLICT ||
++		if (!legacy || fw_end != base || state != CIX_HIFI5_CONFLICT ||
+ 		    start > base || limit < end || !(md->attribute & EFI_MEMORY_WB))
+ 			return CIX_HIFI5_CONFLICT;
+ 		if (md->type == CIX_HIFI5_EFI_TYPE)
+@@ -68,7 +77,7 @@
+ 		else
+ 			return CIX_HIFI5_CONFLICT;
+ 	}
+-	if (fw_end == end || (state == CIX_HIFI5_CONFLICT && fw_end == base && below && above))
++	if (fw_end == end || (legacy && state == CIX_HIFI5_CONFLICT && fw_end == base && below && above))
+ 		return CIX_HIFI5_FIRMWARE;
+ 	return state;
+ }
+diff --git a/include/linux/soc/cix/cix_hifi5_smbios.h b/include/linux/soc/cix/cix_hifi5_smbios.h
+--- a/include/linux/soc/cix/cix_hifi5_smbios.h
++++ b/include/linux/soc/cix/cix_hifi5_smbios.h
+@@ -13,7 +13,7 @@
+ 
+ static inline bool cix_hifi5_table_fits(const struct cix_hifi5_efi_map *map, u64 addr, u32 len)
+ {
+-	const u64 base = CIX_HIFI5_AUDIO_BASE, end = base + CIX_HIFI5_AUDIO_SIZE;
++	const u64 base = CIX_HIFI5_AUDIO_BASE, end = base + CIX_HIFI5_NATIVE_13_SIZE;
+ 	const void *p = map->data;
+ 	unsigned long bytes = map->bytes;
+ 
+@@ -71,20 +71,56 @@
+ 	if (!index)
+ 		return NULL;
+ 	while (--index && *p)
+-		p += strlen(p) + 1;
++		p += strlen((const char *)p) + 1;
+ 	return *p ? (const char *)p : NULL;
+ }
+ 
++/* Release identities generated by the firmware builder may append these options. */
++static inline bool cix_hifi5_build_suffix(const char *s)
++{
++	unsigned int i;
++
++	if (!strncmp(s, "+fixes", 6))
++		s += 6;
++	if (!strncmp(s, "+experimental", 13))
++		s += 13;
++	if (!*s)
++		return true;
++	if (strncmp(s, "+mask", 5))
++		return false;
++	s += 5;
++	for (i = 0; i < 8; i++)
++		if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f') ||
++		      (s[i] >= 'A' && s[i] <= 'F')))
++			return false;
++	return !s[i];
++}
++
++static inline enum cix_hifi5_profile
++cix_hifi5_profile_for(int board, const char *vendor, const char *version)
++{
++	if (strcmp(vendor, CIX_BIOS_VENDOR) || strlen(version) < 5 ||
++	    !cix_hifi5_build_suffix(version + 5))
++		return CIX_HIFI5_UNKNOWN;
++	if (!strncmp(version, "1.3.", 4) && version[4] >= '0' && version[4] <= '3')
++		return CIX_HIFI5_NATIVE_13;
++	if (strncmp(version, "1.2.", 4) || version[4] < '1' || version[4] > '4' ||
++	    (board == 2 && version[4] != '4'))
++		return CIX_HIFI5_UNKNOWN;
++	return version[5] ? CIX_HIFI5_NATIVE_12 : CIX_HIFI5_LEGACY_12;
++}
++
+ /* Validate the complete string area before inspecting any record fields. */
+-static inline int cix_hifi5_smbios_match(const u8 *p, u32 len)
++static inline int cix_hifi5_smbios_match(const u8 *p, u32 len,
++					 enum cix_hifi5_profile *profile)
+ {
++	const char *vendor = NULL, *version = NULL;
+ 	int board = 0;
+-	bool bios = false, v124 = false;
+ 	const u8 *end = p + len;
+ 
+ 	while (end - p >= 4) {
+ 		const u8 *next, *strings;
+-		const char *v, *name;
++		const char *name;
+ 
+ 		if (p[1] < 4 || p[1] > end - p)
+ 			return -ENODATA;
+@@ -94,14 +130,8 @@
+ 		if (end - next < 2)
+ 			return -ENODATA;
+ 		if (p[1] >= 6 && p[0] == 0) {
+-			v = cix_hifi5_dmi_string(strings, p[4]);
+-			name = cix_hifi5_dmi_string(strings, p[5]);
+-			if (v && name) {
+-				if (strcmp(v, CIX_BIOS_VENDOR) || !cix_hifi5_legacy_version(name))
+-					return 0;
+-				bios = true;
+-				v124 = !strcmp(name, "1.2.4");
+-			}
++			vendor = cix_hifi5_dmi_string(strings, p[4]);
++			version = cix_hifi5_dmi_string(strings, p[5]);
+ 		} else if (p[1] >= 6 && p[0] == 2) {
+ 			name = cix_hifi5_dmi_string(strings, p[5]);
+ 			if (name) {
+@@ -113,12 +143,14 @@
+ 					return 0;
+ 			}
+ 		}
+-		if (board && bios)
+-			return board == 2 && !v124 ? 0 : board;
++		if (board && vendor && version) {
++			*profile = cix_hifi5_profile_for(board, vendor, version);
++			return *profile == CIX_HIFI5_UNKNOWN ? -EOPNOTSUPP : board;
++		}
+ 		if (p[0] == 127)
+ 			break;
+ 		p = next + 2;
+ 	}
+-	return -ENODATA;
++	return board ? -EOPNOTSUPP : -ENODATA;
+ }
+ #endif
