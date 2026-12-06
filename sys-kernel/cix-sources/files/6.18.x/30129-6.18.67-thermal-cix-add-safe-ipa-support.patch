@@ -1,5 +1,4 @@
 diff --git a/drivers/acpi/processor_thermal.c b/drivers/acpi/processor_thermal.c
-index c7b1dc5687ecccceb7e3dcbdc861f54701aed58a..d98bbda209ad55fe1eaf7d20112a1e6c1a35ee8e 100644
 --- a/drivers/acpi/processor_thermal.c
 +++ b/drivers/acpi/processor_thermal.c
 @@ -12,11 +12,19 @@
@@ -948,7 +947,6 @@ index c7b1dc5687ecccceb7e3dcbdc861f54701aed58a..d98bbda209ad55fe1eaf7d20112a1e6c
  
  int acpi_processor_thermal_init(struct acpi_processor *pr,
 diff --git a/drivers/acpi/thermal.c b/drivers/acpi/thermal.c
-index 0fdd1fabefcf406692d1f245c3a84426d0c939f6..fe4438b73b45d9292799c0097764d9377cd6d1d1 100644
 --- a/drivers/acpi/thermal.c
 +++ b/drivers/acpi/thermal.c
 @@ -28,12 +28,16 @@
@@ -1231,7 +1229,6 @@ index 0fdd1fabefcf406692d1f245c3a84426d0c939f6..fe4438b73b45d9292799c0097764d937
  
  MODULE_IMPORT_NS("ACPI_THERMAL");
 diff --git a/drivers/cpufreq/cppc_cpufreq.c b/drivers/cpufreq/cppc_cpufreq.c
-index 82bd52d9047c72584ffcbc4121c07664df5bfc08..fe8ac6289826906d241b6bfe19da5912adec4659 100644
 --- a/drivers/cpufreq/cppc_cpufreq.c
 +++ b/drivers/cpufreq/cppc_cpufreq.c
 @@ -18,6 +18,7 @@
@@ -1719,7 +1716,6 @@ index 82bd52d9047c72584ffcbc4121c07664df5bfc08..fe8ac6289826906d241b6bfe19da5912
  	return 0;
  
 diff --git a/drivers/thermal/Kconfig b/drivers/thermal/Kconfig
-index a09c188b9ad11377afe232d89c60504eb7000417..c335b97d7deabe216e31f0e22828488ed7c25a39 100644
 --- a/drivers/thermal/Kconfig
 +++ b/drivers/thermal/Kconfig
 @@ -174,6 +174,24 @@ config THERMAL_GOV_POWER_ALLOCATOR
@@ -1748,7 +1744,6 @@ index a09c188b9ad11377afe232d89c60504eb7000417..c335b97d7deabe216e31f0e22828488e
  	bool "Generic cpu cooling support"
  	depends on THERMAL_OF
 diff --git a/drivers/thermal/gov_power_allocator.c b/drivers/thermal/gov_power_allocator.c
-index 215c0cbd011b5eb6cbb555c2157d900321a6a8ca..710449978e67e84e503a367d5d8732c873e8e501 100644
 --- a/drivers/thermal/gov_power_allocator.c
 +++ b/drivers/thermal/gov_power_allocator.c
 @@ -53,6 +53,7 @@ static inline s64 div_frac(s64 x, s64 y)
@@ -1907,7 +1902,6 @@ index 215c0cbd011b5eb6cbb555c2157d900321a6a8ca..710449978e67e84e503a367d5d8732c8
  
  	if (!params->trip_max)
 diff --git a/include/acpi/cppc_acpi.h b/include/acpi/cppc_acpi.h
-index 382a74430e7484a6d3a2e003b5c6f8d81f1d1be1..72973c945ccf950af5cf92da522c285fd667513f 100644
 --- a/include/acpi/cppc_acpi.h
 +++ b/include/acpi/cppc_acpi.h
 @@ -137,6 +137,8 @@ struct cppc_perf_fb_ctrs {
@@ -1948,7 +1942,6 @@ index 382a74430e7484a6d3a2e003b5c6f8d81f1d1be1..72973c945ccf950af5cf92da522c285f
  extern int cppc_get_desired_perf(int cpunum, u64 *desired_perf);
  extern int cppc_get_nominal_perf(int cpunum, u64 *nominal_perf);
 diff --git a/include/linux/thermal.h b/include/linux/thermal.h
-index 8c60801e836f82cc0776e3e47e0421f83c15b509..823aee40ba459f9f23fd082cff1f62ed76729021 100644
 --- a/include/linux/thermal.h
 +++ b/include/linux/thermal.h
 @@ -66,6 +66,7 @@ enum thermal_notify_event {

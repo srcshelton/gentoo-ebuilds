@@ -1,5 +1,4 @@
 diff --git a/drivers/net/wireless/realtek/rtw89/core.c b/drivers/net/wireless/realtek/rtw89/core.c
-index 6bc1d7c566abb7c018c7a6f90865002c1c7b0b0e..a199f530014fd96bb1db36c2c4afa850c575bb7f 100644
 --- a/drivers/net/wireless/realtek/rtw89/core.c
 +++ b/drivers/net/wireless/realtek/rtw89/core.c
 @@ -6126,6 +6126,26 @@ static int rtw89_chip_board_info_setup(struct rtw89_dev *rtwdev)

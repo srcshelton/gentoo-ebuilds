@@ -12,11 +12,9 @@ refuses unproven active lane transitions.
 Source: cixtech/cix-linux-main commit
 19f2947303670f2e5734d6a96ffc72a80fd9b942.
 
-diff --git a/drivers/phy/Kconfig b/drivers/phy/Kconfig
-index d142e16bb1562e17c3706cc37f8cab975a7c04a8..4441b4ffec8f818449499202b7a8b11dc80c0044 100644
 --- a/drivers/phy/Kconfig
 +++ b/drivers/phy/Kconfig
-@@ -176,6 +176,7 @@ source "drivers/phy/axiado/Kconfig"
+@@ -176,6 +176,7 @@
  source "drivers/phy/broadcom/Kconfig"
  source "drivers/phy/cadence/Kconfig"
  source "drivers/phy/canaan/Kconfig"
@@ -24,11 +22,9 @@ index d142e16bb1562e17c3706cc37f8cab975a7c04a8..4441b4ffec8f818449499202b7a8b11d
  source "drivers/phy/eswin/Kconfig"
  source "drivers/phy/freescale/Kconfig"
  source "drivers/phy/hisilicon/Kconfig"
-diff --git a/drivers/phy/Makefile b/drivers/phy/Makefile
-index d7aa516bcc49e7662c9c9db421833fe591dfbc05..6fd0f39100188fd7215996d46423b0e69d5133a8 100644
 --- a/drivers/phy/Makefile
 +++ b/drivers/phy/Makefile
-@@ -27,6 +27,7 @@ obj-$(CONFIG_GENERIC_PHY)		+= allwinner/	\
+@@ -27,6 +27,7 @@
  					   broadcom/	\
  					   cadence/	\
  					   canaan/	\
@@ -36,9 +32,6 @@ index d7aa516bcc49e7662c9c9db421833fe591dfbc05..6fd0f39100188fd7215996d46423b0e6
  					   eswin/	\
  					   freescale/	\
  					   hisilicon/	\
-diff --git a/drivers/phy/cix/Kconfig b/drivers/phy/cix/Kconfig
-new file mode 100644
-index 0000000000000000000000000000000000000000..ed52ffca966f83b1123ba8778bfcc75b14652856
 --- /dev/null
 +++ b/drivers/phy/cix/Kconfig
 @@ -0,0 +1,15 @@
@@ -57,17 +50,11 @@ index 0000000000000000000000000000000000000000..ed52ffca966f83b1123ba8778bfcc75b
 +	  by CIXH2033 firmware nodes and Device Tree compatibles.
 +	  It also publishes Type-C orientation and mode-switch providers when
 +	  those controls are described by firmware.
-diff --git a/drivers/phy/cix/Makefile b/drivers/phy/cix/Makefile
-new file mode 100644
-index 0000000000000000000000000000000000000000..e29993839b0f2dad54942d5965c10fa864928f05
 --- /dev/null
 +++ b/drivers/phy/cix/Makefile
 @@ -0,0 +1,2 @@
 +# SPDX-License-Identifier: GPL-2.0
 +obj-$(CONFIG_PHY_CIX_USBDP)	+= phy-cix-usbdp.o
-diff --git a/drivers/phy/cix/phy-cix-usbdp.c b/drivers/phy/cix/phy-cix-usbdp.c
-new file mode 100644
-index 0000000000000000000000000000000000000000..a95a79bbd04a587557b12997e369e1fd9a302959
 --- /dev/null
 +++ b/drivers/phy/cix/phy-cix-usbdp.c
 @@ -0,0 +1,1712 @@
@@ -1783,9 +1770,6 @@ index 0000000000000000000000000000000000000000..a95a79bbd04a587557b12997e369e1fd
 +MODULE_AUTHOR("Chao Zeng <chao.zeng@cixteck.com>");
 +MODULE_DESCRIPTION("Cix USBDP Combo PHY driver");
 +MODULE_LICENSE("GPL");
-diff --git a/drivers/phy/cix/phy-cix-usbdp.h b/drivers/phy/cix/phy-cix-usbdp.h
-new file mode 100644
-index 0000000000000000000000000000000000000000..5c8683cc8437cd8ff626ac498661f1f5515ac601
 --- /dev/null
 +++ b/drivers/phy/cix/phy-cix-usbdp.h
 @@ -0,0 +1,347 @@

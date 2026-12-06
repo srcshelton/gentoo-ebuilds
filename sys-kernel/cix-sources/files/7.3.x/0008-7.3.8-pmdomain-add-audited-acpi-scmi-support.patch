@@ -1,5 +1,4 @@
 diff --git a/drivers/acpi/device_pm.c b/drivers/acpi/device_pm.c
-index d975700936e87ff28ccfcd3e804bfa94407da62b..9560c0ca38017741fbb16022f7465d1ecd3e438c 100644
 --- a/drivers/acpi/device_pm.c
 +++ b/drivers/acpi/device_pm.c
 @@ -1513,6 +1513,17 @@ int acpi_dev_pm_attach(struct device *dev, bool power_on)
@@ -21,7 +20,6 @@ index d975700936e87ff28ccfcd3e804bfa94407da62b..9560c0ca38017741fbb16022f7465d1e
   * acpi_storage_d3 - Check if D3 should be used in the suspend path
   * @dev: Device to check
 diff --git a/drivers/base/power/common.c b/drivers/base/power/common.c
-index 9bef9248a70529bffaaae7ab73e27048eef11aff..8fa83fa4a6be334d8469c671e22214632f619d1c 100644
 --- a/drivers/base/power/common.c
 +++ b/drivers/base/power/common.c
 @@ -118,6 +118,17 @@ int dev_pm_domain_attach(struct device *dev, u32 flags)
@@ -61,7 +59,6 @@ index 9bef9248a70529bffaaae7ab73e27048eef11aff..8fa83fa4a6be334d8469c671e2221463
  
  	return genpd_dev_pm_attach_by_name(dev, name);
 diff --git a/drivers/pmdomain/arm/scmi_perf_domain.c b/drivers/pmdomain/arm/scmi_perf_domain.c
-index e390f902a44426514a6cd9cd610e82ed67f0e9a0..7989d36c8b521c629b398df35b59476a006179b8 100644
 --- a/drivers/pmdomain/arm/scmi_perf_domain.c
 +++ b/drivers/pmdomain/arm/scmi_perf_domain.c
 @@ -5,11 +5,13 @@
@@ -243,7 +240,6 @@ index e390f902a44426514a6cd9cd610e82ed67f0e9a0..7989d36c8b521c629b398df35b59476a
  
  static const struct scmi_device_id scmi_id_table[] = {
 diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
-index 052ec478dfcc4ced0b2850a6775ea29d464e972a..a4c2e6ddb21feb64ba10d51d504ec202cc1d5d31 100644
 --- a/drivers/pmdomain/core.c
 +++ b/drivers/pmdomain/core.c
 @@ -6,6 +6,7 @@
@@ -868,7 +864,6 @@ index 052ec478dfcc4ced0b2850a6775ea29d464e972a..a4c2e6ddb21feb64ba10d51d504ec202
  /***        debugfs support        ***/
  
 diff --git a/include/linux/acpi.h b/include/linux/acpi.h
-index f7e3efd328f795b9db3f84321bcc2cbe2ceb82eb..ff9581318fde175df77fe7a23088e925651f3d2e 100644
 --- a/include/linux/acpi.h
 +++ b/include/linux/acpi.h
 @@ -1237,6 +1237,7 @@ int acpi_dev_resume(struct device *dev);
@@ -892,7 +887,6 @@ index f7e3efd328f795b9db3f84321bcc2cbe2ceb82eb..ff9581318fde175df77fe7a23088e925
  {
  	return false;
 diff --git a/include/linux/pm_domain.h b/include/linux/pm_domain.h
-index f925614aebdbc9146c05ac834894ef42a43376b7..11eb540d1ad8106717fbd279d5b2cb3a61a896d1 100644
 --- a/include/linux/pm_domain.h
 +++ b/include/linux/pm_domain.h
 @@ -440,7 +440,7 @@ static inline void dev_pm_genpd_suspend(struct device *dev) {}

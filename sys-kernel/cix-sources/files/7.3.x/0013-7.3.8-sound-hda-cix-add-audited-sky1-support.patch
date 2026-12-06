@@ -1,5 +1,4 @@
 diff --git a/MAINTAINERS b/MAINTAINERS
-index 9c6ec0c8229979a16f3df91e25e477325513faaf..71bb8b1e9dafb369e34635bee02a3d3102ca06e7 100644
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
 @@ -2833,6 +2833,7 @@ F:	drivers/irqchip/irq-sky1-pdc.c
@@ -11,7 +10,6 @@ index 9c6ec0c8229979a16f3df91e25e477325513faaf..71bb8b1e9dafb369e34635bee02a3d31
  
  ARM/CLKDEV SUPPORT
 diff --git a/include/sound/hdaudio.h b/include/sound/hdaudio.h
-index 6da4cf4076542bcb98608794f3274f7266397614..ea4ddd40fa881d611ee725f523201bae99108106 100644
 --- a/include/sound/hdaudio.h
 +++ b/include/sound/hdaudio.h
 @@ -384,7 +384,7 @@ struct hdac_bus {
@@ -24,7 +22,6 @@ index 6da4cf4076542bcb98608794f3274f7266397614..ea4ddd40fa881d611ee725f523201bae
  };
  
 diff --git a/sound/core/Kconfig b/sound/core/Kconfig
-index 4e7bc370ffd7f2f073d7cd970690fb4a9f07acfb..41b760abe83dcc33f5a90d53a2d6170baea90ac7 100644
 --- a/sound/core/Kconfig
 +++ b/sound/core/Kconfig
 @@ -260,7 +260,7 @@ config SND_VMASTER
@@ -37,7 +34,6 @@ index 4e7bc370ffd7f2f073d7cd970690fb4a9f07acfb..41b760abe83dcc33f5a90d53a2d6170b
  config SND_CTL_LED
  	tristate
 diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269.c
-index ae2cfdc337b6c2290a181095f7b82d27bad8de51..719df70ec4057f115d7a42fb17246826470928d5 100644
 --- a/sound/hda/codecs/realtek/alc269.c
 +++ b/sound/hda/codecs/realtek/alc269.c
 @@ -2933,6 +2933,15 @@ static void alc256_fixup_chromebook(struct hda_codec *codec,
@@ -232,7 +228,6 @@ index ae2cfdc337b6c2290a181095f7b82d27bad8de51..719df70ec4057f115d7a42fb17246826
  };
  #define ALC225_STANDARD_PINS \
 diff --git a/sound/hda/controllers/Kconfig b/sound/hda/controllers/Kconfig
-index 26ca69b09a9c3b27999d91d984e34a8c4e2453d9..48bf326e0f86b7c014fd5d059f5ca2404e0d933f 100644
 --- a/sound/hda/controllers/Kconfig
 +++ b/sound/hda/controllers/Kconfig
 @@ -36,10 +36,11 @@ config SND_HDA_CIX_IPBLOQ
@@ -250,7 +245,6 @@ index 26ca69b09a9c3b27999d91d984e34a8c4e2453d9..48bf326e0f86b7c014fd5d059f5ca240
  
  	  To compile this driver as a module, choose M here: the module
 diff --git a/sound/hda/controllers/cix-ipbloq.c b/sound/hda/controllers/cix-ipbloq.c
-index c1084a915c1363f1f8f066162bd0586888dc012e..7e3b327e14b6ff239669f318d80ea8263be8fabc 100644
 --- a/sound/hda/controllers/cix-ipbloq.c
 +++ b/sound/hda/controllers/cix-ipbloq.c
 @@ -1,7 +1,11 @@

@@ -9,6 +9,11 @@
     "commit": "4700e3adf3b24b39dd4929e9c6d62811ba3ccea8",
     "reason": "The 6.18.65 stable preimage requires refreshed context. The 6.18.57-qualified predecessor remains in the older ebuilds."
   },
+  "6.18.x/0003-6.18.67-firmware-arm-scmi-add-audited-acpi-support.patch": {
+    "boundary": "6.18.67",
+    "commit": "755d29ff030486698f705e99420a3a5ee83bdd2a",
+    "reason": "The stable SCMI preimage changed after 6.18.66. Older ebuilds select their own versioned SCMI replacement."
+  },
   "6.18.x/30125-6.18.65-acpi-table-upgrade-add-disable-and-exclude-options.patch": {
     "boundary": "6.18.65",
     "commit": "4700e3adf3b24b39dd4929e9c6d62811ba3ccea8",
@@ -18,5 +23,10 @@
     "boundary": "6.18.58",
     "commit": "034478d577c64b24c43955bc33a65b8db680b4cb",
     "reason": "6.18.58 thermal preimage requires a separate replacement; this commit adds the version-qualified patch and selects it only in the new 6.18.58 ebuild while retaining the previous ebuild's unqualified variant."
+  },
+  "7.3.x/0024-7.3.8-phy-cix-add-audited-usbdp-combo-phy.patch": {
+    "boundary": "7.3.8",
+    "commit": "755d29ff030486698f705e99420a3a5ee83bdd2a",
+    "reason": "The 7.3.8 PHY preimage needs refreshed context. The earlier release retains its separately selected replacement."
   }
 }

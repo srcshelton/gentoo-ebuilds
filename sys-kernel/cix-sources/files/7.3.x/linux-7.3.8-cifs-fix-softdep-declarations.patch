@@ -9,7 +9,6 @@ dependencies into one pre: declaration so module loading honours every
 entry.
 
 diff --git a/fs/smb/client/cifsfs.c b/fs/smb/client/cifsfs.c
-index 2ee99d71c0eda1b51aed25a9b6732979f139e956..1dbfc43abf15a9509356b47f6050f220e7f86fbf 100644
 --- a/fs/smb/client/cifsfs.c
 +++ b/fs/smb/client/cifsfs.c
 @@ -2328,10 +2328,6 @@ MODULE_DESCRIPTION

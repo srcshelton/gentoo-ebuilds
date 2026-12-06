@@ -3,11 +3,9 @@ power actor per CPPC policy, and fail closed when firmware telemetry or a
 restarted policy no longer satisfies the cached contract.  Keep the generic
 power allocator usable when an individual actor sample fails.
 
-diff --git a/MAINTAINERS b/MAINTAINERS
-index 69a03a4c6c358177a0ecaed5f3afa4081d8ee4f6..3603be3fc6c176a102d6dd819994675eaecca2e1 100644
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
-@@ -2834,6 +2834,7 @@ F:	drivers/mailbox/cix-mailbox.c
+@@ -2834,6 +2834,7 @@
  F:	drivers/remoteproc/cix_dsp_rproc.c
  F:	drivers/usb/cdns3/cdns3-sky1.*
  F:	include/linux/soc/cix/cix_hifi5.h
@@ -15,8 +13,6 @@ index 69a03a4c6c358177a0ecaed5f3afa4081d8ee4f6..3603be3fc6c176a102d6dd819994675e
  F:	sound/hda/controllers/cix-ipbloq.c
  F:	sound/soc/sof/cix/
  K:	\bcix\b
-diff --git a/drivers/acpi/processor_thermal.c b/drivers/acpi/processor_thermal.c
-index c7b1dc5687ecccceb7e3dcbdc861f54701aed58a..d3e0a92a675910f1d5fafebd5be40ad8c17b370e 100644
 --- a/drivers/acpi/processor_thermal.c
 +++ b/drivers/acpi/processor_thermal.c
 @@ -12,11 +12,21 @@
@@ -41,7 +37,7 @@ index c7b1dc5687ecccceb7e3dcbdc861f54701aed58a..d3e0a92a675910f1d5fafebd5be40ad8
  #include "internal.h"
  
  #ifdef CONFIG_CPU_FREQ
-@@ -41,6 +51,48 @@ static int cpufreq_thermal_reduction_pctg __read_mostly = 20;
+@@ -41,6 +51,48 @@
  
  static DEFINE_PER_CPU(unsigned int, cpufreq_thermal_reduction_step);
  
@@ -90,7 +86,7 @@ index c7b1dc5687ecccceb7e3dcbdc861f54701aed58a..d3e0a92a675910f1d5fafebd5be40ad8
  #define reduction_step(cpu) \
  	per_cpu(cpufreq_thermal_reduction_step, phys_package_first_cpu(cpu))
  
-@@ -61,15 +113,27 @@ static int phys_package_first_cpu(int cpu)
+@@ -61,15 +113,27 @@
  			return i;
  	return 0;
  }
@@ -104,14 +100,14 @@ index c7b1dc5687ecccceb7e3dcbdc861f54701aed58a..d3e0a92a675910f1d5fafebd5be40ad8
 -	struct cpufreq_policy *policy __free(put_cpufreq_policy) = cpufreq_cpu_get(cpu);
 +#ifdef CONFIG_CIX_THERMAL
 +	struct cix_thermal_actor_cache model;
- 
--	return policy != NULL;
++
 +	cix_thermal_actor_snapshot(cpu, &model);
 +	return model.active;
 +#else
 +	struct cpufreq_policy *policy = cpufreq_cpu_get(cpu);
 +	bool present = policy;
-+
+ 
+-	return policy != NULL;
 +	if (policy)
 +		cpufreq_cpu_put(policy);
 +
@@ -120,7 +116,7 @@ index c7b1dc5687ecccceb7e3dcbdc861f54701aed58a..d3e0a92a675910f1d5fafebd5be40ad8
  }
  
  static int cpufreq_get_max_state(unsigned int cpu)
-@@ -77,6 +141,10 @@ static int cpufreq_get_max_state(unsigned int cpu)
+@@ -77,6 +141,10 @@
  	if (!cpu_has_cpufreq(cpu))
  		return 0;
  
@@ -131,7 +127,7 @@ index c7b1dc5687ecccceb7e3dcbdc861f54701aed58a..d3e0a92a675910f1d5fafebd5be40ad8
  	return cpufreq_thermal_max_step;
  }
  
-@@ -85,38 +153,83 @@ static int cpufreq_get_cur_state(unsigned int cpu)
+@@ -85,38 +153,83 @@
  	if (!cpu_has_cpufreq(cpu))
  		return 0;
  
@@ -204,7 +200,7 @@ index c7b1dc5687ecccceb7e3dcbdc861f54701aed58a..d3e0a92a675910f1d5fafebd5be40ad8
 +#ifndef CONFIG_CIX_THERMAL
  	int i;
 +#endif
-+
+ 
 +#ifdef CONFIG_CIX_THERMAL
 +	pr = per_cpu(processors, cpu);
 +	if (unlikely(!pr))
@@ -212,7 +208,7 @@ index c7b1dc5687ecccceb7e3dcbdc861f54701aed58a..d3e0a92a675910f1d5fafebd5be40ad8
 +
 +	if (!cpufreq_update_thermal_limit(cpu, state, pr))
 +		return -EINVAL;
- 
++
 +	return 0;
 +#else
  	if (!cpu_has_cpufreq(cpu))
@@ -221,7 +217,7 @@ index c7b1dc5687ecccceb7e3dcbdc861f54701aed58a..d3e0a92a675910f1d5fafebd5be40ad8
  	reduction_step(cpu) = state;
  
  	/*
-@@ -134,10 +247,11 @@ static int cpufreq_set_cur_state(unsigned int cpu, int state)
+@@ -134,10 +247,11 @@
  		if (unlikely(!freq_qos_request_active(&pr->thermal_req)))
  			continue;
  
@@ -234,7 +230,7 @@ index c7b1dc5687ecccceb7e3dcbdc861f54701aed58a..d3e0a92a675910f1d5fafebd5be40ad8
  }
  
  static void acpi_thermal_cpufreq_config(void)
-@@ -157,22 +271,314 @@ static void acpi_thermal_cpufreq_config(void)
+@@ -157,22 +271,314 @@
  	cpufreq_thermal_max_step = (100 / cpufreq_pctg) - 2;
  }
  
@@ -549,7 +545,7 @@ index c7b1dc5687ecccceb7e3dcbdc861f54701aed58a..d3e0a92a675910f1d5fafebd5be40ad8
  		if (ret < 0) {
  			pr_err("Failed to add freq constraint for CPU%d (%d)\n",
  			       cpu, ret);
-@@ -186,6 +592,9 @@ void acpi_thermal_cpufreq_init(struct cpufreq_policy *policy)
+@@ -186,6 +592,9 @@
  void acpi_thermal_cpufreq_exit(struct cpufreq_policy *policy)
  {
  	unsigned int cpu;
@@ -559,7 +555,7 @@ index c7b1dc5687ecccceb7e3dcbdc861f54701aed58a..d3e0a92a675910f1d5fafebd5be40ad8
  
  	for_each_cpu(cpu, policy->related_cpus) {
  		struct acpi_processor *pr = per_cpu(processors, cpu);
-@@ -193,7 +602,19 @@ void acpi_thermal_cpufreq_exit(struct cpufreq_policy *policy)
+@@ -193,7 +602,19 @@
  		if (!pr)
  			continue;
  
@@ -579,7 +575,7 @@ index c7b1dc5687ecccceb7e3dcbdc861f54701aed58a..d3e0a92a675910f1d5fafebd5be40ad8
  
  		thermal_cooling_device_update(pr->cdev);
  	}
-@@ -277,6 +698,10 @@ processor_set_cur_state(struct thermal_cooling_device *cdev,
+@@ -277,6 +698,10 @@
  	struct acpi_processor *pr;
  	int result = 0;
  	int max_pstate;
@@ -590,7 +586,7 @@ index c7b1dc5687ecccceb7e3dcbdc861f54701aed58a..d3e0a92a675910f1d5fafebd5be40ad8
  
  	if (!device)
  		return -EINVAL;
-@@ -291,21 +716,373 @@ processor_set_cur_state(struct thermal_cooling_device *cdev,
+@@ -291,21 +716,373 @@
  		return -EINVAL;
  
  	if (state <= max_pstate) {
@@ -964,8 +960,6 @@ index c7b1dc5687ecccceb7e3dcbdc861f54701aed58a..d3e0a92a675910f1d5fafebd5be40ad8
  };
  
  int acpi_processor_thermal_init(struct acpi_processor *pr,
-diff --git a/drivers/acpi/thermal.c b/drivers/acpi/thermal.c
-index 57fb6a0efcdc5ccd9a1e0b58b7d0c33b6aa22d99..a144ad0d77e99d5f604baee4086b4e1c9c504bb8 100644
 --- a/drivers/acpi/thermal.c
 +++ b/drivers/acpi/thermal.c
 @@ -29,12 +29,19 @@
@@ -996,7 +990,7 @@ index 57fb6a0efcdc5ccd9a1e0b58b7d0c33b6aa22d99..a144ad0d77e99d5f604baee4086b4e1c
  
  /*
   * This exception is thrown out in two cases:
-@@ -132,6 +140,12 @@ struct acpi_thermal {
+@@ -132,6 +140,12 @@
  	bool invalid_temp_reported;
  	enum acpi_thermal_orion_o6_tmp_type orion_o6_tmp_type;
  	char *label;
@@ -1009,7 +1003,7 @@ index 57fb6a0efcdc5ccd9a1e0b58b7d0c33b6aa22d99..a144ad0d77e99d5f604baee4086b4e1c
  	struct acpi_thermal_trips trips;
  	struct thermal_zone_device *thermal_zone;
  	int kelvin_offset;	/* in millidegrees */
-@@ -179,6 +193,147 @@ out:
+@@ -179,6 +193,147 @@
  	return label;
  }
  
@@ -1157,7 +1151,7 @@ index 57fb6a0efcdc5ccd9a1e0b58b7d0c33b6aa22d99..a144ad0d77e99d5f604baee4086b4e1c
  /* --------------------------------------------------------------------------
                               Thermal Zone Management
     -------------------------------------------------------------------------- */
-@@ -754,6 +909,9 @@ static bool acpi_thermal_should_bind_cdev(struct thermal_zone_device *thermal,
+@@ -754,6 +909,9 @@
  	struct acpi_thermal_trip *acpi_trip = trip->priv;
  	struct device *cdev_dev = devfreq_cooling_get_device(cdev);
  	struct acpi_device *cdev_adev;
@@ -1167,7 +1161,7 @@ index 57fb6a0efcdc5ccd9a1e0b58b7d0c33b6aa22d99..a144ad0d77e99d5f604baee4086b4e1c
  	int i;
  
  	cdev_adev = cdev_dev ? ACPI_COMPANION(cdev_dev) : cdev->devdata;
-@@ -762,11 +920,26 @@ static bool acpi_thermal_should_bind_cdev(struct thermal_zone_device *thermal,
+@@ -762,11 +920,26 @@
  	if (!acpi_trip)
  		return false;
  
@@ -1195,7 +1189,7 @@ index 57fb6a0efcdc5ccd9a1e0b58b7d0c33b6aa22d99..a144ad0d77e99d5f604baee4086b4e1c
  	}
  
  	return false;
-@@ -818,6 +991,15 @@ static int acpi_thermal_register_thermal_zone(struct acpi_thermal *tz,
+@@ -818,6 +991,15 @@
  	};
  	int result;
  
@@ -1211,7 +1205,7 @@ index 57fb6a0efcdc5ccd9a1e0b58b7d0c33b6aa22d99..a144ad0d77e99d5f604baee4086b4e1c
  	if (trip_count)
  		tz->thermal_zone = thermal_zone_device_register_with_trips(
  					tz_type, trip_table, trip_count, tz,
-@@ -1036,6 +1218,10 @@ static int acpi_thermal_probe(struct platform_device *pdev)
+@@ -1036,6 +1218,10 @@
  
  	acpi_thermal_guess_offset(tz, crit_temp);
  
@@ -1222,7 +1216,7 @@ index 57fb6a0efcdc5ccd9a1e0b58b7d0c33b6aa22d99..a144ad0d77e99d5f604baee4086b4e1c
  	trip = trip_table;
  
  	if (crit_temp != THERMAL_TEMP_INVALID) {
-@@ -1056,6 +1242,11 @@ static int acpi_thermal_probe(struct platform_device *pdev)
+@@ -1056,6 +1242,11 @@
  
  		trip->type = THERMAL_TRIP_PASSIVE;
  		trip->temperature = acpi_thermal_temp(tz, acpi_trip->temp_dk);
@@ -1234,7 +1228,7 @@ index 57fb6a0efcdc5ccd9a1e0b58b7d0c33b6aa22d99..a144ad0d77e99d5f604baee4086b4e1c
  		trip->priv = acpi_trip;
  		trip++;
  	}
-@@ -1243,7 +1434,12 @@ static void __exit acpi_thermal_exit(void)
+@@ -1243,7 +1434,12 @@
  	destroy_workqueue(acpi_thermal_pm_queue);
  }
  
@@ -1247,8 +1241,6 @@ index 57fb6a0efcdc5ccd9a1e0b58b7d0c33b6aa22d99..a144ad0d77e99d5f604baee4086b4e1c
  module_exit(acpi_thermal_exit);
  
  MODULE_IMPORT_NS("ACPI_THERMAL");
-diff --git a/drivers/cpufreq/cppc_cpufreq.c b/drivers/cpufreq/cppc_cpufreq.c
-index fb0c27918e6301ae85514dfe555e4f0809cf6faf..59ee69419dc7dad35158dbb333d0977c3d678653 100644
 --- a/drivers/cpufreq/cppc_cpufreq.c
 +++ b/drivers/cpufreq/cppc_cpufreq.c
 @@ -19,6 +19,7 @@
@@ -1584,7 +1576,7 @@ index fb0c27918e6301ae85514dfe555e4f0809cf6faf..59ee69419dc7dad35158dbb333d0977c
  #ifdef CONFIG_ACPI_CPPC_CPUFREQ_FIE
  static enum {
  	FIE_UNSET = -1,
-@@ -433,6 +750,7 @@ static unsigned int cppc_cpufreq_get_transition_delay_us(unsigned int cpu)
+@@ -433,6 +750,7 @@
  #if defined(CONFIG_ARM64) && defined(CONFIG_ENERGY_MODEL)
  
  static DEFINE_PER_CPU(unsigned int, efficiency_class);
@@ -1592,7 +1584,7 @@ index fb0c27918e6301ae85514dfe555e4f0809cf6faf..59ee69419dc7dad35158dbb333d0977c
  
  /* Create an artificial performance state every CPPC_EM_CAP_STEP capacity unit. */
  #define CPPC_EM_CAP_STEP	(20)
-@@ -580,6 +898,62 @@ static void cppc_cpufreq_register_em(struct cpufreq_policy *policy)
+@@ -580,6 +898,62 @@
  			cpu_data->shared_cpu_map, 0);
  }
  
@@ -1655,7 +1647,7 @@ index fb0c27918e6301ae85514dfe555e4f0809cf6faf..59ee69419dc7dad35158dbb333d0977c
  static void populate_efficiency_class(void)
  {
  	struct acpi_madt_generic_interrupt *gicc;
-@@ -592,9 +966,13 @@ static void populate_efficiency_class(void)
+@@ -592,9 +966,13 @@
  		bitmap_set(used_classes, class, 1);
  	}
  
@@ -1670,7 +1662,7 @@ index fb0c27918e6301ae85514dfe555e4f0809cf6faf..59ee69419dc7dad35158dbb333d0977c
  		return;
  	}
  
-@@ -611,7 +989,11 @@ static void populate_efficiency_class(void)
+@@ -611,7 +989,11 @@
  		}
  		index++;
  	}
@@ -1682,7 +1674,7 @@ index fb0c27918e6301ae85514dfe555e4f0809cf6faf..59ee69419dc7dad35158dbb333d0977c
  }
  
  #else
-@@ -664,6 +1046,9 @@ static void cppc_cpufreq_put_cpu_data(struct cpufreq_policy *policy)
+@@ -664,6 +1046,9 @@
  {
  	struct cppc_cpudata *cpu_data = policy->driver_data;
  
@@ -1692,7 +1684,7 @@ index fb0c27918e6301ae85514dfe555e4f0809cf6faf..59ee69419dc7dad35158dbb333d0977c
  	free_cpumask_var(cpu_data->shared_cpu_map);
  	kfree(cpu_data);
  	policy->driver_data = NULL;
-@@ -753,6 +1138,22 @@ static int cppc_cpufreq_cpu_init(struct cpufreq_policy *policy)
+@@ -753,6 +1138,22 @@
  		goto out;
  	}
  
@@ -1715,11 +1707,9 @@ index fb0c27918e6301ae85514dfe555e4f0809cf6faf..59ee69419dc7dad35158dbb333d0977c
  	cppc_cpufreq_cpu_fie_init(policy);
  	return 0;
  
-diff --git a/drivers/thermal/Kconfig b/drivers/thermal/Kconfig
-index 810eeccedfbab29f001720d1711526e3a13a7710..159922829c65f21d16b659739b1516de0a12d9d5 100644
 --- a/drivers/thermal/Kconfig
 +++ b/drivers/thermal/Kconfig
-@@ -174,6 +174,24 @@ config THERMAL_GOV_POWER_ALLOCATOR
+@@ -174,6 +174,24 @@
  	  Enable this to manage platform thermals by dynamically
  	  allocating and limiting power to devices.
  
@@ -1744,11 +1734,9 @@ index 810eeccedfbab29f001720d1711526e3a13a7710..159922829c65f21d16b659739b1516de
  config CPU_THERMAL
  	bool "Generic cpu cooling support"
  	depends on THERMAL_OF
-diff --git a/drivers/thermal/gov_power_allocator.c b/drivers/thermal/gov_power_allocator.c
-index b5c254187628bd830c6cbccef44d542879f178be..55a6d7e9e4eb0a8c7f94fa572d654a69b42b8928 100644
 --- a/drivers/thermal/gov_power_allocator.c
 +++ b/drivers/thermal/gov_power_allocator.c
-@@ -53,6 +53,7 @@ static inline s64 div_frac(s64 x, s64 y)
+@@ -53,6 +53,7 @@
   * @granted_power:	granted power for this actor
   * @extra_actor_power:	extra power that this actor can receive
   * @weighted_req_power:	weighted requested power as input to IPA
@@ -1756,7 +1744,7 @@ index b5c254187628bd830c6cbccef44d542879f178be..55a6d7e9e4eb0a8c7f94fa572d654a69
   */
  struct power_actor {
  	u32 req_power;
-@@ -60,6 +61,7 @@ struct power_actor {
+@@ -60,6 +61,7 @@
  	u32 granted_power;
  	u32 extra_actor_power;
  	u32 weighted_req_power;
@@ -1764,7 +1752,7 @@ index b5c254187628bd830c6cbccef44d542879f178be..55a6d7e9e4eb0a8c7f94fa572d654a69
  };
  
  /**
-@@ -97,6 +99,12 @@ struct power_allocator_params {
+@@ -97,6 +99,12 @@
  	struct power_actor *power;
  };
  
@@ -1777,7 +1765,7 @@ index b5c254187628bd830c6cbccef44d542879f178be..55a6d7e9e4eb0a8c7f94fa572d654a69
  static bool power_actor_is_valid(struct thermal_instance *instance)
  {
  	return cdev_is_power_actor(instance->cdev);
-@@ -154,8 +162,12 @@ static void estimate_pid_constants(struct thermal_zone_device *tz,
+@@ -154,8 +162,12 @@
  	u32 temperature_threshold = control_temp;
  	s32 k_i;
  
@@ -1792,7 +1780,7 @@ index b5c254187628bd830c6cbccef44d542879f178be..55a6d7e9e4eb0a8c7f94fa572d654a69
  
  	/*
  	 * estimate_pid_constants() tries to find appropriate default
-@@ -408,6 +420,7 @@ static void allocate_power(struct thermal_zone_device *tz, int control_temp)
+@@ -408,6 +420,7 @@
  	struct power_allocator_params *params = tz->governor_data;
  	const struct thermal_trip_desc *td = trip_to_trip_desc(params->trip_max);
  	unsigned int num_actors = params->num_actors;
@@ -1800,7 +1788,7 @@ index b5c254187628bd830c6cbccef44d542879f178be..55a6d7e9e4eb0a8c7f94fa572d654a69
  	struct power_actor *power = params->power;
  	struct thermal_cooling_device *cdev;
  	struct thermal_instance *instance;
-@@ -416,7 +429,7 @@ static void allocate_power(struct thermal_zone_device *tz, int control_temp)
+@@ -416,7 +429,7 @@
  	u32 total_granted_power = 0;
  	u32 total_req_power = 0;
  	u32 power_range, weight;
@@ -1809,7 +1797,7 @@ index b5c254187628bd830c6cbccef44d542879f178be..55a6d7e9e4eb0a8c7f94fa572d654a69
  
  	if (!num_actors)
  		return;
-@@ -425,7 +438,7 @@ static void allocate_power(struct thermal_zone_device *tz, int control_temp)
+@@ -425,7 +438,7 @@
  	memset(power, 0, params->buffer_size);
  
  	list_for_each_entry(instance, &td->thermal_instances, trip_node) {
@@ -1818,7 +1806,7 @@ index b5c254187628bd830c6cbccef44d542879f178be..55a6d7e9e4eb0a8c7f94fa572d654a69
  
  		if (!power_actor_is_valid(instance))
  			continue;
-@@ -448,36 +461,37 @@ static void allocate_power(struct thermal_zone_device *tz, int control_temp)
+@@ -448,36 +461,37 @@
  		if (ret)
  			continue;
  
@@ -1866,7 +1854,7 @@ index b5c254187628bd830c6cbccef44d542879f178be..55a6d7e9e4eb0a8c7f94fa572d654a69
  				      max_allocatable_power, tz->temperature,
  				      control_temp - tz->temperature);
  }
-@@ -528,7 +542,11 @@ static void get_governor_trips(struct thermal_zone_device *tz,
+@@ -528,7 +542,11 @@
  		params->trip_switch_on = first_passive;
  		params->trip_max = last_passive;
  	} else if (first_passive) {
@@ -1879,7 +1867,7 @@ index b5c254187628bd830c6cbccef44d542879f178be..55a6d7e9e4eb0a8c7f94fa572d654a69
  		params->trip_max = first_passive;
  	} else {
  		params->trip_switch_on = NULL;
-@@ -778,14 +796,18 @@ static void power_allocator_manage(struct thermal_zone_device *tz)
+@@ -778,14 +796,18 @@
  {
  	struct power_allocator_params *params = tz->governor_data;
  	const struct thermal_trip *trip = params->trip_switch_on;
@@ -1903,11 +1891,9 @@ index b5c254187628bd830c6cbccef44d542879f178be..55a6d7e9e4eb0a8c7f94fa572d654a69
  	}
  
  	if (!params->trip_max)
-diff --git a/include/acpi/cppc_acpi.h b/include/acpi/cppc_acpi.h
-index a32b09ec33948f6f8a4400a6fb4916701fc021bd..8924cd487d773cbdf0d82102d5232a4633937613 100644
 --- a/include/acpi/cppc_acpi.h
 +++ b/include/acpi/cppc_acpi.h
-@@ -149,6 +149,8 @@ struct cppc_perf_fb_ctrs {
+@@ -149,6 +149,8 @@
  	u64 wraparound_time;
  };
  
@@ -1916,7 +1902,7 @@ index a32b09ec33948f6f8a4400a6fb4916701fc021bd..8924cd487d773cbdf0d82102d5232a46
  /* Per CPU container for runtime CPPC management. */
  struct cppc_cpudata {
  	struct cppc_perf_caps perf_caps;
-@@ -156,6 +158,9 @@ struct cppc_cpudata {
+@@ -156,6 +158,9 @@
  	struct cppc_perf_fb_ctrs perf_fb_ctrs;
  	unsigned int shared_type;
  	cpumask_var_t shared_cpu_map;
@@ -1926,9 +1912,6 @@ index a32b09ec33948f6f8a4400a6fb4916701fc021bd..8924cd487d773cbdf0d82102d5232a46
  };
  
  #ifdef CONFIG_ACPI_CPPC_LIB
-diff --git a/include/linux/soc/cix/cix_thermal.h b/include/linux/soc/cix/cix_thermal.h
-new file mode 100644
-index 0000000000000000000000000000000000000000..4535628467b57243903cab041b8b1f27be617902
 --- /dev/null
 +++ b/include/linux/soc/cix/cix_thermal.h
 @@ -0,0 +1,21 @@
@@ -1953,11 +1936,9 @@ index 0000000000000000000000000000000000000000..4535628467b57243903cab041b8b1f27
 +					    unsigned int other_cpu);
 +
 +#endif /* __LINUX_SOC_CIX_THERMAL_H */
-diff --git a/include/linux/thermal.h b/include/linux/thermal.h
-index 3fee96516de24b79773f12cac486721c00f124ce..872477cc6ec49941c2ee66c25e8be80897938976 100644
 --- a/include/linux/thermal.h
 +++ b/include/linux/thermal.h
-@@ -66,6 +66,7 @@ enum thermal_notify_event {
+@@ -66,6 +66,7 @@
   * @temperature: temperature value in miliCelsius
   * @hysteresis: relative hysteresis in miliCelsius
   * @type: trip point type
@@ -1965,7 +1946,7 @@ index 3fee96516de24b79773f12cac486721c00f124ce..872477cc6ec49941c2ee66c25e8be808
   * @priv: pointer to driver data associated with this trip
   * @flags: flags representing binary properties of the trip
   */
-@@ -73,6 +74,7 @@ struct thermal_trip {
+@@ -73,6 +74,7 @@
  	int temperature;
  	int hysteresis;
  	enum thermal_trip_type type;

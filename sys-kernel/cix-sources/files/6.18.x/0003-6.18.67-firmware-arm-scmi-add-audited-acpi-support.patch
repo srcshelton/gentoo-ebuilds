@@ -8,7 +8,6 @@ Source: cixtech/cix-linux-main commit
 19f2947303670f2e5734d6a96ffc72a80fd9b942.
 
 diff --git a/drivers/firmware/arm_scmi/bus.c b/drivers/firmware/arm_scmi/bus.c
-index 1115e8398668e7ecc2d670037909b93d5dccbd2b..8429087ae0def79449930620dc5f0f6da978c33d 100644
 --- a/drivers/firmware/arm_scmi/bus.c
 +++ b/drivers/firmware/arm_scmi/bus.c
 @@ -9,7 +9,8 @@
@@ -119,7 +118,6 @@ index 1115e8398668e7ecc2d670037909b93d5dccbd2b..8429087ae0def79449930620dc5f0f6d
  				       const char *name)
  {
 diff --git a/drivers/firmware/arm_scmi/common.h b/drivers/firmware/arm_scmi/common.h
-index 026e7772eea73f41aa39a1bf75ee22e87d092bec..a0f99be025720af6cc68daec9b6a023a0c446bb7 100644
 --- a/drivers/firmware/arm_scmi/common.h
 +++ b/drivers/firmware/arm_scmi/common.h
 @@ -17,6 +17,7 @@
@@ -181,7 +179,6 @@ index 026e7772eea73f41aa39a1bf75ee22e87d092bec..a0f99be025720af6cc68daec9b6a023a
  	.probe = __tag##_probe,						       \
  }
 diff --git a/drivers/firmware/arm_scmi/driver.c b/drivers/firmware/arm_scmi/driver.c
-index 59f120783658c67cd96d1975b0cba82c9a35bca0..9367c664b4a9bfbca93787e8339433dc51b493b7 100644
 --- a/drivers/firmware/arm_scmi/driver.c
 +++ b/drivers/firmware/arm_scmi/driver.c
 @@ -16,6 +16,7 @@
@@ -403,7 +400,6 @@ index 59f120783658c67cd96d1975b0cba82c9a35bca0..9367c664b4a9bfbca93787e8339433dc
  
  	bus_unregister_notifier(&scmi_bus_type, &info->bus_nb);
 diff --git a/drivers/firmware/arm_scmi/shmem.c b/drivers/firmware/arm_scmi/shmem.c
-index 11c347bff766763c61100f884432c2e4669e5918..e9c0ff1895917383321ac120e58845a32597baf1 100644
 --- a/drivers/firmware/arm_scmi/shmem.c
 +++ b/drivers/firmware/arm_scmi/shmem.c
 @@ -9,6 +9,8 @@
@@ -528,7 +524,6 @@ index 11c347bff766763c61100f884432c2e4669e5918..e9c0ff1895917383321ac120e58845a3
  	case 4:
  		*ops = &shmem_io_ops32;
 diff --git a/drivers/firmware/arm_scmi/transports/mailbox.c b/drivers/firmware/arm_scmi/transports/mailbox.c
-index 237e04c1a0f4378ad9695cdf674104aaacc77863..e1c5f54267d54dcffd8bea10d1f1baf98d4366cf 100644
 --- a/drivers/firmware/arm_scmi/transports/mailbox.c
 +++ b/drivers/firmware/arm_scmi/transports/mailbox.c
 @@ -6,12 +6,14 @@
@@ -686,7 +681,6 @@ index 237e04c1a0f4378ad9695cdf674104aaacc77863..e1c5f54267d54dcffd8bea10d1f1baf9
  
  MODULE_AUTHOR("Sudeep Holla <sudeep.holla@arm.com>");
 diff --git a/drivers/firmware/arm_scmi/transports/optee.c b/drivers/firmware/arm_scmi/transports/optee.c
-index dc0f46340153a190be4977f0cb71aab2696beb0c..aacf9f9c38b372a81619de067979b1d4e07420ef 100644
 --- a/drivers/firmware/arm_scmi/transports/optee.c
 +++ b/drivers/firmware/arm_scmi/transports/optee.c
 @@ -312,12 +312,16 @@ static int invoke_process_msg_channel(struct scmi_optee_channel *channel, size_t
@@ -719,7 +713,6 @@ index dc0f46340153a190be4977f0cb71aab2696beb0c..aacf9f9c38b372a81619de067979b1d4
  static int scmi_optee_service_probe(struct device *dev)
  {
 diff --git a/drivers/firmware/arm_scmi/transports/smc.c b/drivers/firmware/arm_scmi/transports/smc.c
-index 1fce3ccdeb7fcb3b4ae2006d784963de081611a1..f104317f29794454fe68f3e17809adf4602e6caa 100644
 --- a/drivers/firmware/arm_scmi/transports/smc.c
 +++ b/drivers/firmware/arm_scmi/transports/smc.c
 @@ -84,10 +84,10 @@ static irqreturn_t smc_msg_done_isr(int irq, void *data)
@@ -746,7 +739,6 @@ index 1fce3ccdeb7fcb3b4ae2006d784963de081611a1..f104317f29794454fe68f3e17809adf4
  
  MODULE_AUTHOR("Peng Fan <peng.fan@nxp.com>");
 diff --git a/drivers/firmware/arm_scmi/transports/virtio.c b/drivers/firmware/arm_scmi/transports/virtio.c
-index 326c4a93e44b91099a5fd8cb441da78e7af3078f..9fcc44445efe0bce25ecb0e01da35e6cbef4e506 100644
 --- a/drivers/firmware/arm_scmi/transports/virtio.c
 +++ b/drivers/firmware/arm_scmi/transports/virtio.c
 @@ -373,7 +373,7 @@ static unsigned int virtio_get_max_msg(struct scmi_chan_info *base_cinfo)
