@@ -2448,12 +2448,18 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                 Name (_DSD, Package (0x02)  // _DSD: Device-Specific Data
                 {
                     ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */, 
-                    Package (0x01)
+                    Package (0x02)
                     {
                         Package (0x02)
                         {
                             "reg", 
                             0x13
+                        },
+
+                        Package (0x02)
+                        {
+                            "#power-domain-cells",
+                            One
                         }
                     }
                 })
@@ -12554,7 +12560,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     Package (0x02)
                     {
                         "brightness-levels", 
-                        Package (0xFF)
+                        Package (0x0100)
                         {
                             Zero, 
                             One, 
@@ -12810,7 +12816,8 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                             0xFB, 
                             0xFC, 
                             0xFD, 
-                            0xFE
+                            0xFE,
+                            0xFF
                         }
                     }
                 }
