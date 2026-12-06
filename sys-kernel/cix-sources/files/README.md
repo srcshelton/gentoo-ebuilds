@@ -318,6 +318,7 @@ separate copies exist. The 6.18.67 and 7.3.8 ebuilds use versioned context refre
 | ACPI power-domain indices | `30201-pmdomain-validate-acpi-onecell-references.patch` | Linux 6.18.67 and 7.3.8 validate the one-cell reference and index width before provider lookup. Legacy providers may omit the cell-count property. |
 | DisplayPort connection detection | `70203-drm-cix-propagate-dptx-connect-failures.patch` | On 6.18.67 and 7.3.8, Trilin confirms the sink capabilities before reporting a connector or starting MST. Link preparation propagates failed reads to its caller. |
 | DMA350 status and stop | `30216-dmaengine-arm-dma350-report-submitted-cookies.patch`<br>`30217-dmaengine-arm-dma350-serialize-stop-and-interrupts.patch` | Linux 6.18.67 and 7.3.8 report submitted and paused transfers, serialize interrupt acknowledgements with descriptor ownership and retain command links on stop failure. A channel that fails both STOP and DISABLE can still access its client’s PCM buffer. |
+| Optional DMA350 restriction | `99980-dmaengine-arm-dma350-add-Sky1-restricted-mode.patch` | On Linux 6.18.67 and 7.3.8, `CONFIG_ARM_DMA350_CIX_RESTRICTED=y` withholds the Sky1 FCH and AUDSS DMA350 channels. The separately identified CI candidates use the `-dma350-restricted` release suffix and the `+dma350.restricted` Debian version suffix. Keep their `linux-libc-dev` packages out of shared APT suites. |
 | Cadence HPA | `00304-pci-cadence-add-hpa-host-support.patch` | 6.18.66: retains the vendor HPA backport and stable Cadence probe error handling. |
 | SCMI lifetime | `0003-6.18.57-firmware-arm-scmi-add-audited-acpi-support.patch` | 6.18: preserves firmware-node ownership and mailbox transport lifetime fixes introduced with 6.18.57. |
 | 6.18.66 audio | `0022-sound-soc-cix-retain-platform-base.patch`<br>`0071-alsa-hda-realtek-fix-cix-board-verb-order.patch` | Retains the audited ASoC base and scopes the Realtek verb ordering change to the ORAPI 6P codec. |
@@ -445,7 +446,7 @@ when the source context differs.
 | `73000`-`73999` | HDA and ASoC audio |
 | `80000`-`89999` | networking and PCIe policy |
 | `90000`-`98999` | CIX SoC, board profiles, diagnostics, and platform hwmon |
-| `99000`-`99999` | temporary or explicitly experimental; none are currently retained |
+| `99000`-`99999` | temporary or explicitly experimental, including the opt-in DMA350 restriction |
 
 ## Further information
 
