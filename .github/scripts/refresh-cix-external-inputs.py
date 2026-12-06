@@ -147,6 +147,8 @@ def main() -> None:
             validate_gentoo_metadata,
             args.work_dir,
         )
+        if refreshed["gentoo-sources"]:
+            components["gentoo-sources"]["source"] = GENTOO_URL
         refreshed["acpica"] = refresh_acpica(
             args.output_dir, args.work_dir, components["acpica"]["last_refreshed_at"],
         )

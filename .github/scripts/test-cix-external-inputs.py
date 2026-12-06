@@ -245,6 +245,7 @@ class RefreshTests(unittest.TestCase):
             self.assertEqual(after[name]["state"], "retained")
             self.assertEqual(after[name]["last_refreshed_at"],
                              before[name]["last_refreshed_at"])
+            self.assertEqual(after[name]["source"], before[name]["source"])
 
     def test_offline_refresh_compacts_older_artifact_without_network(self):
         with patch.object(REFRESH.urllib.request, "urlopen") as fetch:
@@ -266,6 +267,7 @@ class RefreshTests(unittest.TestCase):
                 self.refresh()
         records = load_json(self.output / "retention.json")["components"]
         self.assertEqual(records["gentoo-sources"]["state"], "refreshed")
+        self.assertEqual(records["gentoo-sources"]["source"], REFRESH.GENTOO_URL)
         self.assertEqual(records["acpica"]["state"], "refreshed")
 
     def test_retirement_refresh_does_not_retain_obsolete_versions(self):
@@ -407,20 +409,24 @@ class RefreshTests(unittest.TestCase):
         entries = load_json(self.output / "gentoo-sources/contents.json")
         for entry in entries:
             (package / entry["name"].replace("gentoo-", "cix-", 1)).touch()
-        if not list(package.glob("cix-sources-7.3.*.ebuild")):
-            (package / "cix-sources-7.3.7.ebuild").touch()
+        (package / "cix-sources-7.2.15.ebuild").touch()
         command = [
             sys.executable, SCRIPTS / "check-cix-source-versions.py",
             "--package-dir", package, "--upstream-json",
             self.output / "gentoo-sources/contents.json",
         ]
-        subprocess.run(command, check=True, capture_output=True)
-        for old in package.glob("cix-sources-6.18.*.ebuild"):
-            old.unlink()
-        (package / "cix-sources-6.18.0.ebuild").touch()
+        result = subprocess.run(command, check=True, capture_output=True, text=True)
+        self.assertIn("Linux 7.2: cix-sources 7.2.15, upstream absent; frozen recovery reference",
+                      result.stdout)
+        for line in ("6.18", "7.3"):
+            for old in package.glob(f"cix-sources-{line}.*.ebuild"):
+                old.unlink()
+            (package / f"cix-sources-{line}.0.ebuild").touch()
         result = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn("out of date: Linux 6.18:", result.stdout)
+        self.assertIn("out of date: Linux 7.3:", result.stdout)
+        self.assertNotIn("out of date: Linux 7.2:", result.stdout)
 
 
 class VersionCheckTests(unittest.TestCase):
