@@ -1,0 +1,10 @@
+--- a/common/common.h
++++ b/common/common.h
+@@ -11,6 +11,7 @@
+ #include <array>
+ #include <list>
+ #include <set>
++#include <fstream>
+ #include <sstream>
+ #include <string>
+ #include <string_view>

@@ -1,0 +1,18 @@
+--- a/llm/llama_server.go
++++ b/llm/llama_server.go
+@@ -443,10 +443,13 @@
+ 	}
+ 	// NumGPU == -1 (default): don't pass -ngl, let llama-server auto-detect
+ 
+-	// Thread count — only pass if user explicitly set it.
+-	// Default behavior: let llama-server auto-detect.
++	// Respect explicit request and LLAMA_ARG_THREADS overrides. Otherwise,
++	// use the process's effective CPU affinity on Linux: llama.cpp's default
++	// physical-core count currently includes CPUs outside container cpusets.
+ 	if launch.opts.NumThread > 0 {
+ 		params = append(params, "-t", strconv.Itoa(launch.opts.NumThread))
++	} else if runtime.GOOS == "linux" && os.Getenv("LLAMA_ARG_THREADS") == "" {
++		params = append(params, "-t", strconv.Itoa(runtime.NumCPU()))
+ 	}
+ 
+ 	params = appendMainGPUArgs(params, launch.opts)
