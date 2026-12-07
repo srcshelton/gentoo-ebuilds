@@ -468,6 +468,7 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/60061-usb-cdnsp-pci-own-core-per-bind.patch
 		"${FILESDIR}"/6.18.x/60062-usb-cdns3-preserve-role-switch-errors.patch
 		"${FILESDIR}"/6.18.x/60063-usb-cdns3-pass-resume-power-loss-snapshot.patch
+		"${FILESDIR}"/6.18.x/60064-usb-cdns3-avoid-recursive-runtime-resume.patch
 		"${FILESDIR}"/70020-drm-cix-gate-virtual-encoder-build.patch
 		# CIX-QUESTIONED-PATCH: optional extra DPTX stream-clock policy.
 		"${FILESDIR}"/6.18.x/70030-drm-cix-dptx-make-extra-stream-clocks-optional.patch

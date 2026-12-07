@@ -16,7 +16,7 @@ import tempfile
 
 def function(path: Path, name: str) -> str:
     source = path.read_text()
-    match = re.search(rf"^(?:static )?(?:int|bool|void|enum usb_role) "
+    match = re.search(rf"^(?:static )?(?:inline )?(?:int|bool|void|enum usb_role) "
                       rf"(?:__maybe_unused )?{name}\([^;]+?\)\n\{{.*?^\}}",
                       source, re.M | re.S)
     if not match:
@@ -39,6 +39,9 @@ FIXTURE = r'''
 #define mutex_unlock(x) ((void)(x))
 #define spin_lock_irqsave(lock, flags) ((void)(lock), (flags) = 0)
 #define spin_unlock_irqrestore(lock, flags) ((void)(lock), (void)(flags))
+#define RPM_TRANSPARENT 0x10
+#define PMSG_AUTO_RESUME 1
+#define PMSG_AUTO_SUSPEND 1
 #define PMSG_IS_AUTO(msg) (msg)
 #define dev_dbg(d, ...) ((void)(d))
 #define dev_err(d, ...) ((void)(d), errors++)
@@ -75,7 +78,11 @@ static int target_error, fallback_error, mode_error, resume_error;
 static int errors, marker_reads, marker_writes, role_starts, stops, resumes, active;
 static int pm_refs, reinit, restores, phy_on, phy_off, leaves, rollbacks;
 static bool role_saw_loss, change_marker_on_power_on;
-static bool id_high, vbus_present;
+static bool id_high, vbus_present, drop_signal, runtime_callback;
+static int id_reads, vbus_reads, pm_gets, pm_error;
+static bool system_pm_suspended;
+static bool pm_runtime_active(struct device *dev) { return !runtime_callback && !system_pm_suspended; }
+static bool device_may_wakeup(struct device *dev) { return false; }
 static struct marker marker;
 
 static uint32_t readl(uint32_t *value)
@@ -91,9 +98,27 @@ static void writel(uint32_t value, uint32_t *address)
 static struct cdns *dev_get_drvdata(struct device *dev) { return dev->data; }
 static bool cdns_is_host(struct cdns *c) { return c->dr_mode == USB_DR_MODE_HOST; }
 static bool cdns_is_device(struct cdns *c) { return c->dr_mode == USB_DR_MODE_PERIPHERAL; }
-static int cdns_get_id(struct cdns *c) { return id_high; }
-static int cdns_get_vbus(struct cdns *c) { return vbus_present; }
-static int pm_runtime_get_sync(struct device *dev) { return ++pm_refs; }
+static int cdns_get_id(struct cdns *c) { id_reads++; return id_high; }
+static int cdns_get_vbus(struct cdns *c)
+{
+    bool value = vbus_present;
+    vbus_reads++;
+    if (drop_signal) {
+        id_high = true;
+        vbus_present = false;
+    }
+    return value;
+}
+static int pm_runtime_get_active(struct device *dev, int flags)
+{
+    assert(!runtime_callback);
+    assert(flags == RPM_TRANSPARENT);
+    pm_gets++;
+    if (pm_error)
+        return pm_error;
+    pm_refs++;
+    return 0;
+}
 static void pm_runtime_put_sync(struct device *dev) { pm_refs--; }
 static int cdns_drd_host_on(struct cdns *c) { return mode_error; }
 static int cdns_drd_gadget_on(struct cdns *c) { return mode_error; }
@@ -136,6 +161,8 @@ static int set_platform_suspend(void *ptr, bool suspend, bool wake)
 CASES = r'''
 static int role_start(struct cdns *c)
 {
+    /* Host child registration and gadget start can synchronously resume the parent. */
+    assert(!runtime_callback);
     role_starts++;
     return c->role == USB_ROLE_NONE ? fallback_error : target_error;
 }
@@ -158,6 +185,8 @@ static void setup(void)
     pm_refs = reinit = restores = phy_on = phy_off = leaves = rollbacks = 0;
     role_saw_loss = change_marker_on_power_on = id_high = false;
     vbus_present = true;
+    drop_signal = runtime_callback = system_pm_suspended = false;
+    id_reads = vbus_reads = pm_gets = pm_error = 0;
     dev.data = &ctrl;
     ctrl = (struct cdns) {
         .dev = &dev, .version = CDNSP_CONTROLLER_V2, .in_lpm = true,
@@ -172,8 +201,76 @@ static void setup(void)
     roles[USB_ROLE_NONE].state = CDNS_ROLE_STATE_ACTIVE;
 }
 
+static void test_hw_role_switch(void)
+{
+    setup();
+    ctrl.in_lpm = false;
+    pm_error = -EIO;
+    assert(cdns_hw_role_switch(&ctrl) == -EIO);
+    assert(pm_gets == 1 && !pm_refs && !id_reads && !vbus_reads && !role_starts);
+
+    pm_error = 0;
+    assert(!cdns_hw_role_switch(&ctrl));
+    assert(pm_gets == 2 && !pm_refs && ctrl.role == USB_ROLE_HOST && role_starts == 1);
+
+    setup();
+    assert(cdns_hw_role_switch(&ctrl) == -EHOSTDOWN);
+    assert(pm_gets == 1 && !pm_refs && !id_reads && !vbus_reads);
+
+    setup();
+    ctrl.use_role_switch = true;
+    assert(!cdns_hw_role_switch(&ctrl));
+    assert(!pm_gets && !id_reads && !vbus_reads);
+}
+
+static void test_runtime(int (*suspend)(struct device *), int (*resume)(struct device *))
+{
+    setup();
+    ctrl.in_lpm = false;
+    runtime_callback = true;
+    assert(suspend(&dev) == -EBUSY);
+    assert(!ctrl.in_lpm && !rollbacks && !phy_off);
+    assert(!resume(&dev));
+    ctrl.in_lpm = true;
+    assert(resume(&dev) == -EBUSY);
+    assert(ctrl.in_lpm && !marker_reads && !marker_writes && !leaves && !pm_gets);
+
+    for (int i = 0; i < 3; i++) {
+        setup();
+        ctrl.in_lpm = false;
+        runtime_callback = true;
+        ctrl.use_role_switch = i == 0;
+        ctrl.dr_mode = i == 0 ? USB_DR_MODE_OTG :
+                       (i == 1 ? USB_DR_MODE_HOST : USB_DR_MODE_PERIPHERAL);
+        ctrl.role = i == 0 ? USB_ROLE_NONE :
+                    (i == 1 ? USB_ROLE_HOST : USB_ROLE_DEVICE);
+        roles[USB_ROLE_NONE].state = CDNS_ROLE_STATE_INACTIVE;
+        roles[ctrl.role].state = CDNS_ROLE_STATE_ACTIVE;
+        assert(!suspend(&dev) && ctrl.in_lpm);
+        assert(!resume(&dev) && !ctrl.in_lpm);
+        assert(!pm_gets && !role_starts && !id_reads && !vbus_reads);
+        assert(resumes == 1 && role_saw_loss && marker_writes == 1);
+    }
+}
+
 static void test_platform(int (*platform_resume)(struct device *, pm_message_t))
 {
+    setup();
+    system_pm_suspended = true;
+    assert(platform_resume(&dev, 0) == -EBUSY);
+    assert(ctrl.in_lpm && !role_starts && !marker_writes);
+    setup();
+    drop_signal = true;
+    assert(!platform_resume(&dev, 0));
+    assert(id_reads == 1 && vbus_reads == 1 && !pm_gets);
+    assert(ctrl.role == USB_ROLE_HOST && role_starts == 1 && marker_writes == 1);
+    setup();
+    roles[USB_ROLE_NONE].state = CDNS_ROLE_STATE_INACTIVE;
+    id_high = true;
+    vbus_present = false;
+    assert(!platform_resume(&dev, 0));
+    assert(roles[USB_ROLE_NONE].state == CDNS_ROLE_STATE_ACTIVE && role_starts == 1);
+    assert(!resumes && marker_writes == 1);
     setup();
     target_error = -EIO;
     assert(platform_resume(&dev, 0) == -EIO);
@@ -236,6 +333,7 @@ static void test_platform(int (*platform_resume)(struct device *, pm_message_t))
 '''
 
 PCI_CASES = r'''
+    test_runtime(cdnsp_plat_runtime_suspend, cdnsp_plat_runtime_resume);
     test_platform(cdnsp_controller_resume);
     setup();
     ctrl.use_role_switch = true;
@@ -248,6 +346,8 @@ PCI_CASES = r'''
 NO_DRD_CASES = r'''
     setup();
     ctrl.no_drd = true;
+    ctrl.dr_mode = USB_DR_MODE_PERIPHERAL;
+    ctrl.role = USB_ROLE_DEVICE;
     ctrl.otg_v0_regs = NULL;
     ctrl.otg_v1_regs = NULL;
     ctrl.otg_cdnsp_regs = NULL;
@@ -258,19 +358,25 @@ NO_DRD_CASES = r'''
 def main(tree: Path, line: str) -> None:
     driver = tree / "drivers/usb/cdns3"
 
-    source = FIXTURE + "".join(
+    source = FIXTURE + function(driver / "core.h", "cdns_hw_otg")
+    source += "".join(
         function(driver / "core.c", name)
         for name in ("cdns_role_start", "cdns_role_stop",
-                     "cdns_hw_role_state_machine", "cdns_hw_role_switch")
+                     "cdns_hw_role_state_machine", "cdns_switch_role", "cdns_hw_role_switch")
     )
     source += function(driver / "drd.c", "cdns_power_is_lost")
     source += function(driver / "core.c", "cdns_resume")
-    source += function(driver / "cdns3-plat.c", "cdns3_controller_resume")
+    platforms = ("cdns3", "cdnsp") if line == "6.18" else ("cdns3",)
+    for platform in platforms:
+        for suffix in ("controller_suspend", "controller_resume",
+                       "plat_runtime_suspend", "plat_runtime_resume"):
+            source += function(driver / f"{platform}-plat.c", f"{platform}_{suffix}")
     if line == "6.18":
-        source += function(driver / "cdnsp-plat.c", "cdnsp_controller_resume")
         source += function(driver / "cdnsp-pci.c", "cdnsp_pci_resume")
     source += CASES
-    source += "\nint main(void)\n{\n    test_platform(cdns3_controller_resume);\n"
+    source += "\nint main(void)\n{\n    test_hw_role_switch();\n"
+    source += "    test_runtime(cdns3_plat_runtime_suspend, cdns3_plat_runtime_resume);\n"
+    source += "    test_platform(cdns3_controller_resume);\n"
     source += PCI_CASES if line == "6.18" else NO_DRD_CASES
     source += "}\n"
 
