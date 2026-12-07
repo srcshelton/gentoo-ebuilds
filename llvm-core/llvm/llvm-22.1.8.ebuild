@@ -604,9 +604,9 @@ pkg_config() {
 
 		find "${EROOT}/usr/$(get_libdir)" -name "libLLVM*.so*" -type l \
 				-exec rm -v {} +
-		ln -s "../lib/llvm/${LLVM_MAJOR}/$(get_libdir)/${file}" \
-				"/usr/$(get_libdir)/" ||
-			die "Failed to link '${file}' into '/usr/$(get_libdir)/': ${?}"
+		ln -frs "../lib/llvm/${LLVM_MAJOR}/$(get_libdir)/${file}" \
+				"${EROOT}/usr/$(get_libdir)/" ||
+			die "Failed to link '${file}' into '${EROOT}/usr/$(get_libdir)/': ${?}"
 	done
 
 	return 0
