@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 import uuid
 
@@ -41,47 +42,86 @@ class PackageTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.work = Path(self.directory.name)
 
-    def test_orion_launcher_release_and_command_line(self):
-        prepare = ROOT / "sys-kernel/cix-sources/files/orion-o6-efi/prepare.py"
-        modules = self.work / "lib/grub/arm64-efi"
-        modules.mkdir(parents=True)
-        (modules / "o6launch.mod").touch()
-        tools = self.work / "bin"
-        tools.mkdir()
-        checker = tools / "grub-script-check"
-        checker.write_text("#!/bin/sh\nexit 0\n")
-        checker.chmod(0o755)
-        # Read the two members passed to GRUB so we can inspect the exact sealed inputs.
-        packer = tools / "grub-mkstandalone"
-        packer.write_text(
-            "#!/usr/bin/env python3\nimport sys\nfrom pathlib import Path\n"
-            "out = Path(sys.argv[sys.argv.index('-o') + 1])\n"
-            "out.write_text(''.join(Path(arg.split('=', 1)[1]).read_text() "
-            "for arg in sys.argv if arg.startswith('boot/grub/')))\n"
-        )
-        packer.chmod(0o755)
-        output = self.work / "boot.efi"
-        root = "12345678-1234-1234-1234-123456789abc"
-        base = [sys.executable, str(prepare), "--grub-prefix", str(self.work),
-                "--esp-uuid", "0123-4567", "--root-partuuid", root, "--image-sha256", "1" * 64,
-                "--initrd-sha256", "2" * 64, "--kernel-arg=isolcpus=0-1,6-11"]
-        releases = MATRIX.select_ebuilds(ROOT / "sys-kernel/cix-sources")
-        matrix = MATRIX.expand_build_matrix(releases, o6_ssdt_qualification=True)["include"]
-        for row in matrix:
-            if not row["board_package"].startswith("o6-acpi-fw1.2-"):
-                continue
-            release = f"{row['pv']}-cix-{row['board_package']}"
-            args = base + ["--release", release, str(output)]
-            subprocess.run(args, check=True, capture_output=True)
-            self.assertEqual(output.read_text().splitlines(), [
-                f"o6launch BOOT-O6 0123-4567 /{release}/Image /{release}/initrd.gz "
-                f"root=PARTUUID={root} isolcpus=0-1,6-11",
-                f"{'1' * 64}  /{release}/Image", f"{'2' * 64}  /{release}/initrd.gz"])
-            output.unlink()
-        for release in ("6.18.66", "7.3.7", "7.2.15"):
-            args = base + ["--release", f"{release}-cix-o6-acpi-fw1.2-arm64-64k", str(output)]
-            self.assertEqual(subprocess.run(args, capture_output=True).returncode, 2)
-        self.assertFalse(output.exists())
+    def test_gentoo_source_install_keeps_ordinary_payload(self):
+        package = ROOT / "sys-kernel/cix-sources"
+        for ebuild in sorted(package.glob("cix-sources-*.ebuild")):
+            version = ebuild.stem.removeprefix("cix-sources-")
+            kernel, _, revision = version.partition("-r")
+            source = ebuild.read_text()
+            phases = []
+            for name in ("src_install", "pkg_postinst"):
+                start = source.index(f"\n{name}() {{")
+                end = source.index("\n}\n", start) + 2
+                phases.append(source[start:end])
+            for acpi in ("no", "yes"):
+                with self.subTest(version=version, acpi=acpi):
+                    fixture = self.work / f"{version}-{acpi}"
+                    image = fixture / "image"
+                    build = fixture / "build"
+                    profiles = build / "cix-acpi-table-upgrade"
+                    for base in (profiles, *(profiles / board / suffix
+                                             for board in ("o6", "o6n")
+                                             for suffix in ("", "1.2", "1.3"))):
+                        aml = base / "initramfs/kernel/firmware/acpi"
+                        aml.mkdir(parents=True)
+                        (aml / "fixture.aml").touch()
+                        (base / "initramfs.list").write_text("fixture\n")
+                    script = r"""
+                        die() { exit 1; }
+                        use() { [[ $1 == acpi-table-upgrade && $acpi == yes ]]; }
+                        elog() { printf '%s\n' "${1-}"; }
+                        insinto() { destination=$ED$1; }
+                        doins() { mkdir -p "$destination"; cp "$@" "$destination/"; }
+                        kernel-2_src_install() {
+                            mkdir -p "$ED/usr/src/linux-$CKV"
+                            touch "$ED/usr/src/linux-$CKV/Makefile"
+                        }
+                        kernel-2_pkg_postinst() { :; }
+                    """ + "\n".join(phases) + "\nsrc_install\npkg_postinst\n"
+                    env = dict(os.environ, ED=str(image), T=str(build), CKV=kernel,
+                               PV=kernel, PR=f"r{revision or '0'}", acpi=acpi,
+                               FILESDIR=str(package / "files"))
+                    result = subprocess.run(["bash", "-ec", script], env=env,
+                                            check=True, capture_output=True, text=True)
+                    prefix = image / f"usr/src/linux-{kernel}-cix{f'-r{revision}' if revision else ''}"
+                    self.assertTrue((prefix / "Makefile").exists())
+                    self.assertFalse((prefix / "orion-o6-efi").exists())
+                    installed = prefix / "cix-acpi-table-upgrade"
+                    self.assertEqual(installed.exists(), acpi == "yes")
+                    if acpi == "yes":
+                        self.assertIn("Firmware-specific board initramfs", result.stdout)
+                        self.assertEqual(len(list(installed.rglob("fixture.aml"))), 7)
+                    else:
+                        self.assertEqual(result.stdout, "")
+
+    def test_debian_workflow_repackages_image_without_qualification_payload(self):
+        workflow = (ROOT / ".github/workflows/cix-kernel-debs.yml").read_text()
+        start = workflow.index('          for image_deb in "${image_debs[@]}"; do')
+        end = workflow.index('\n          done\n', start) + len('\n          done\n')
+        repackage = textwrap.dedent(workflow[start:end])
+        package_name = "linux-image-6.18.67-cix-o6-acpi-fw1.2-arm64"
+        package = self.work / "initial"
+        package.mkdir()
+        ASSEMBLE.write_control(package, {"Package": package_name, "Version": "6.18.67-1",
+                                        "Architecture": "arm64", "Maintainer": "CIX Test <test@example.invalid>",
+                                        "Description": "Test package"})
+        postinst = "#!/bin/sh\nrun-parts /etc/kernel/postinst.d\n"
+        (package / "DEBIAN/postinst").write_text(postinst)
+        (package / "DEBIAN/postinst").chmod(0o755)
+        (package / "boot").mkdir()
+        boot_image = package / "boot/vmlinuz"
+        boot_image.write_bytes(b"kernel image")
+        deb = ASSEMBLE.build_package(package, self.work)
+        env = dict(os.environ, RUNNER_TEMP=str(self.work), GITHUB_WORKSPACE=str(ROOT),
+                   BOARD_PROFILE="o6-acpi", KERNEL_EBUILD=str(ROOT / "sys-kernel/cix-sources/cix-sources-6.18.67.ebuild"))
+        subprocess.run(["bash", "-euc", 'image_debs=("$1")\n' + repackage, "bash", deb],
+                       env=env, check=True, capture_output=True)
+        installed = self.work / "repacked"
+        subprocess.run(["dpkg-deb", "-R", deb, installed], check=True, capture_output=True)
+        self.assertEqual((installed / "DEBIAN/postinst").read_text(), postinst)
+        self.assertEqual((installed / "boot/vmlinuz").read_bytes(), boot_image.read_bytes())
+        self.assertEqual({name for name, entry in ASSEMBLE.inventory(installed).items() if entry[0] == "file"},
+                         {"boot/vmlinuz", "usr/local/bin/kconfig_update.py"})
 
     def matrix(self, *, o6_ssdt_qualification=False):
         package = self.work / "ebuilds"

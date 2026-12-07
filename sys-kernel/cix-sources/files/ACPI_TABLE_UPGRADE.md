@@ -169,11 +169,8 @@ source commit, since the same package name and version can recur in
 different builds.
 
 Keep the distribution kernel installed and extract the assembled
-`cix-kernel-debs` artifact. On stock O6 1.2.1–1.2.4 and O6N 1.2.4,
-follow the [HiFi5 boot instructions](orion-o6-efi/README.md) before
-staging an Image or initrd. Ordinary EFI entries on affected firmware can
-load them into DSP memory before the kernel starts. With a verified
-native firmware reservation, install only the selected image, for example:
+`cix-kernel-debs` artifact. Install the image for the selected board and
+firmware family using the distribution’s ordinary package and boot procedure:
 
 ```sh
 sudo apt install ./linux-image-6.18.67-cix-o6-acpi-fw1.3-arm64_6.18.67-1_arm64.deb
@@ -190,6 +187,20 @@ sudo apt install ./linux-headers-6.18.67-cix-common_6.18.67-1_arm64.deb \
 The assembled artifact contains all variants; avoid broad installation
 wildcards. It also contains one verified `linux-libc-dev` package per kernel,
 shared across boards, page sizes, and firmware families.
+
+### Orion HiFi5 memory ownership
+
+On Linux 6.18.67 and 7.3.8, the raw and compressed EFI stubs check the firmware
+handoff. On identified Orion firmware with the legacy layout they can claim the
+34 MiB aperture at `0xcde00000–0xcfffffff` before relocating the kernel.
+A recognised firmware reservation is preserved. The native 1.3 layout covers
+50 MiB at `0xcde00000–0xd0ffffff`.
+
+Early arm64 setup checks the memory map and boot allocations before admitting
+HiFi5. An unsafe or unverifiable aperture disables the affected remoteproc,
+SOF and DSP DMA-heap paths. Linux continues booting. ACPI table upgrades describe
+devices and resources. The memory ownership check applies independently of
+which ACPI tables Linux loads.
 
 Do not install the artifact's `linux-libc-dev` merely to test the kernel; that
 would replace the system-wide userspace headers. Confirm that the bootloader

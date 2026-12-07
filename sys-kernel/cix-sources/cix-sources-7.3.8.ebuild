@@ -884,9 +884,6 @@ src_install() {
 	fi
 	mv "${ED}/usr/src/linux-${CKV}" "${ED%"/"}/${kernel_dir#"/"}" || die
 
-	insinto "${kernel_dir}/orion-o6-efi"
-	doins "${FILESDIR}"/orion-o6-efi/*
-
 	# Preserve the applied questioned-policy selection in source and binpkgs.
 	insinto "${kernel_dir}/cix-patch-policy"
 	for policy_marker in cix-dptx-extra-stream-clock-policy \
@@ -949,18 +946,6 @@ src_install() {
 
 pkg_postinst() {
 	kernel-2_pkg_postinst
-
-	elog "Stock O6/O6N 1.2 boot requires HiFi5 protection before loading the kernel or initrd."
-	elog "Review orion-o6-efi/README.md in the installed kernel source before staging a boot entry."
-
-	elog "The ArmChina NPU has separate R2P1 (armchina_npu) and R2P0"
-	elog "(armchina_npu_r2p0) modules. Stop users and unload one before"
-	elog "loading the other; both expose /dev/aipu. R2P2 is unsupported."
-	elog "Maintained board profiles enable only the Sky1 Zhouyi V3 NPU and"
-	elog "CIX ISP operation. R2P1 enables V3 ASID arenas by default."
-	elog "Fixed IOVA allocation and REBIND use driver-managed arenas."
-	elog "DMA-BUF BIND requires a supported buffer and mapping."
-	elog "Qualify accelerator workloads on the intended hardware and userspace."
 
 	if use acpi-table-upgrade; then
 		local linux_dir="linux-${PV%_p*}-cix"
