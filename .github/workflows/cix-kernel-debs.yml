@@ -591,6 +591,7 @@ jobs:
               --kernel-tree "${source_dir}" --work-dir "${work_root}/dpu-tests"
             python3 .github/scripts/test-cix-trm-restrictions.py \
               --kernel-tree "${source_dir}" --work-dir "${work_root}/trm-tests"
+            python3 .github/scripts/cix-sources/test-usb-resume.py "${source_dir}" "${KERNEL_LINE}"
           fi
 
           if grep -Fq '90221-arm64-require-orion-hifi5-exclusion-before-image-load.patch' "${KERNEL_EBUILD}"; then
