@@ -14,6 +14,7 @@ import urllib.request
 from pathlib import Path
 
 from cix_external_inputs import (
+    RELEVANT_GENTOO_LINES,
     UBUNTU_SEEDS,
     acpica_source,
     compact_metadata,
@@ -147,6 +148,10 @@ def main() -> None:
             validate_gentoo_metadata,
             args.work_dir,
         )
+        if refreshed["gentoo-sources"]:
+            components["gentoo-sources"].update(
+                source=GENTOO_URL, compaction_scope=sorted(RELEVANT_GENTOO_LINES),
+            )
         refreshed["acpica"] = refresh_acpica(
             args.output_dir, args.work_dir, components["acpica"]["last_refreshed_at"],
         )

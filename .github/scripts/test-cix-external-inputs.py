@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from cix_external_inputs import (
+    RELEVANT_GENTOO_LINES,
     acpica_source,
     compact_acpica_metadata,
     compact_gentoo_metadata,
@@ -245,8 +246,15 @@ class RefreshTests(unittest.TestCase):
             self.assertEqual(after[name]["state"], "retained")
             self.assertEqual(after[name]["last_refreshed_at"],
                              before[name]["last_refreshed_at"])
+            self.assertEqual(after[name]["source"], before[name]["source"])
+            self.assertEqual(after[name].get("compaction_scope"), before[name].get("compaction_scope"))
 
     def test_offline_refresh_compacts_older_artifact_without_network(self):
+        retention_path = self.fallback / "retention.json"
+        retention = load_json(retention_path)
+        retention["components"]["gentoo-sources"].pop("compaction_scope", None)
+        retention_path.write_text(json.dumps(retention), encoding="utf-8")
+        write_checksums(self.fallback)
         with patch.object(REFRESH.urllib.request, "urlopen") as fetch:
             self.refresh(offline=True)
         fetch.assert_not_called()
@@ -266,6 +274,8 @@ class RefreshTests(unittest.TestCase):
                 self.refresh()
         records = load_json(self.output / "retention.json")["components"]
         self.assertEqual(records["gentoo-sources"]["state"], "refreshed")
+        self.assertEqual(records["gentoo-sources"]["source"], REFRESH.GENTOO_URL)
+        self.assertEqual(records["gentoo-sources"]["compaction_scope"], sorted(RELEVANT_GENTOO_LINES))
         self.assertEqual(records["acpica"]["state"], "refreshed")
 
     def test_retirement_refresh_does_not_retain_obsolete_versions(self):
@@ -282,6 +292,7 @@ class RefreshTests(unittest.TestCase):
                         self.refresh()
                 record = load_json(self.output / "retention.json")["components"]["gentoo-sources"]
                 self.assertEqual(record["state"], "refreshed")
+                self.assertEqual(record["compaction_scope"], sorted(RELEVANT_GENTOO_LINES))
                 self.assertNotEqual(record["last_refreshed_at"],
                                     load_json(self.fallback / "retention.json")["components"]["gentoo-sources"]["last_refreshed_at"])
 
@@ -349,7 +360,7 @@ class RefreshTests(unittest.TestCase):
                 level = "notice" if state == "up to date" else "warning"
                 self.assertIn(f"::{level}::ACPICA: {state}.", stdout.getvalue())
 
-    def test_restore_prefers_newest_valid_acpica_without_replacing_other_inputs(self):
+    def restore_from_artifact(self, fallback, artifact, restored):
         gh = self.root / "gh"
         gh.write_text(
             '#!/bin/bash\n'
@@ -358,6 +369,19 @@ class RefreshTests(unittest.TestCase):
             'cp -R "$TEST_ARTIFACT" "$2"\n',
         )
         gh.chmod(0o755)
+        result = subprocess.run(
+            [SCRIPTS / "restore-cix-external-inputs.sh", fallback, restored],
+            env={
+                **os.environ, "CIX_EXTERNAL_INPUTS_OFFLINE": "0",
+                "GITHUB_REPOSITORY": "example/overlay",
+                "PATH": f"{self.root}:{os.environ['PATH']}", "TEST_ARTIFACT": str(artifact),
+            },
+            check=True, capture_output=True, text=True,
+        )
+        validate_directory(restored)
+        return result.stdout
+
+    def test_restore_prefers_newest_valid_acpica_without_replacing_other_inputs(self):
         invalid = self.root / "invalid-fallback"
         shutil.copytree(FALLBACK, invalid)
         with (invalid / "retention.json").open("a", encoding="utf-8") as output:
@@ -375,18 +399,68 @@ class RefreshTests(unittest.TestCase):
                 )
                 write_checksums(artifact)
                 restored = self.root / f"restored-{index}"
-                subprocess.run(
-                    [SCRIPTS / "restore-cix-external-inputs.sh", fallback, restored],
-                    env={
-                        **os.environ, "CIX_EXTERNAL_INPUTS_OFFLINE": "0",
-                        "GITHUB_REPOSITORY": "example/overlay",
-                        "PATH": f"{self.root}:{os.environ['PATH']}", "TEST_ARTIFACT": str(artifact),
-                    },
-                    check=True, capture_output=True,
-                )
-                validate_directory(restored)
+                self.restore_from_artifact(fallback, artifact, restored)
                 self.assertEqual(acpica_source(restored)[0], selected)
                 self.assertEqual(load_json(restored / "gentoo-sources/contents.json"), self.gentoo)
+
+    def test_restore_uses_gentoo_coverage_without_replacing_other_inputs(self):
+        invalid = self.root / "gentoo-invalid-fallback"
+        shutil.copytree(FALLBACK, invalid)
+        with (invalid / "gentoo-sources/contents.json").open("a", encoding="utf-8") as output:
+            output.write("\n")  # Break only the checksum.
+        scope = sorted(RELEVANT_GENTOO_LINES)
+        legacy = ("6.18.67",)
+        both = ("6.18.68", "7.3.9")
+        relative = Path("gentoo-sources/contents.json")
+        cases = (
+            ("legacy-missing-7.3", legacy, None, FALLBACK, True),
+            ("legacy-both", both, None, FALLBACK, False),
+            ("fresh-both", both, scope, FALLBACK, False),
+            ("fresh-7.3-absent", ("6.18.68",), scope, FALLBACK, False),
+            ("invalid-coverage-fallback", legacy, None, invalid, False),
+        )
+        for name, versions, declared_scope, fallback, use_fallback in cases:
+            with self.subTest(name=name):
+                artifact = self.root / f"{name}-artifact"
+                restored = self.root / f"{name}-restored"
+                shutil.copytree(FALLBACK, artifact)
+                entries = [{"name": f"gentoo-sources-{version}.ebuild"} for version in versions]
+                (artifact / relative).write_text(json.dumps(entries), encoding="utf-8")
+                retention_path = artifact / "retention.json"
+                retention = load_json(retention_path)
+                record = retention["components"]["gentoo-sources"]
+                record["source"] = REFRESH.GENTOO_URL
+                if declared_scope is None:
+                    del record["compaction_scope"]
+                else:
+                    record["compaction_scope"] = declared_scope
+                retention_path.write_text(json.dumps(retention), encoding="utf-8")
+                acpica = Path("acpica/latest-release.json")
+                (artifact / acpica).write_text(json.dumps(acpica_release("20991231")),
+                                                encoding="utf-8")
+                ubuntu = Path("ubuntu-configs/7.0/metadata.json")
+                seed = load_json(artifact / ubuntu)
+                seed["fixture_provenance"] = "online"
+                (artifact / ubuntu).write_text(json.dumps(seed), encoding="utf-8")
+                write_checksums(artifact)
+
+                report = self.restore_from_artifact(fallback, artifact, restored)
+                expected = fallback if use_fallback else artifact
+                self.assertEqual((restored / relative).read_bytes(), (expected / relative).read_bytes())
+                for component in (acpica, ubuntu):
+                    self.assertEqual((restored / component).read_bytes(), (artifact / component).read_bytes())
+                output_record = load_json(restored / "retention.json")["components"]["gentoo-sources"]
+                self.assertEqual(output_record,
+                                 load_json(expected / "retention.json")["components"]["gentoo-sources"])
+                if name == "invalid-coverage-fallback":
+                    self.assertIn("Gentoo coverage is unverified", report)
+                if name == "fresh-7.3-absent":
+                    result = subprocess.run([
+                        sys.executable, SCRIPTS / "check-cix-source-versions.py", "--package-dir",
+                        ROOT / "sys-kernel/cix-sources", "--upstream-json", restored / relative,
+                    ], text=True, capture_output=True)
+                    self.assertIn("Linux 7.3: cix-sources", result.stdout)
+                    self.assertIn("upstream absent; locally maintained", result.stdout)
 
     def test_restored_bundle_and_version_checker_cli(self):
         restored = self.root / "restored"
@@ -407,20 +481,24 @@ class RefreshTests(unittest.TestCase):
         entries = load_json(self.output / "gentoo-sources/contents.json")
         for entry in entries:
             (package / entry["name"].replace("gentoo-", "cix-", 1)).touch()
-        if not list(package.glob("cix-sources-7.3.*.ebuild")):
-            (package / "cix-sources-7.3.7.ebuild").touch()
+        (package / "cix-sources-7.2.15.ebuild").touch()
         command = [
             sys.executable, SCRIPTS / "check-cix-source-versions.py",
             "--package-dir", package, "--upstream-json",
             self.output / "gentoo-sources/contents.json",
         ]
-        subprocess.run(command, check=True, capture_output=True)
-        for old in package.glob("cix-sources-6.18.*.ebuild"):
-            old.unlink()
-        (package / "cix-sources-6.18.0.ebuild").touch()
+        result = subprocess.run(command, check=True, capture_output=True, text=True)
+        self.assertIn("Linux 7.2: cix-sources 7.2.15, upstream absent; frozen recovery reference",
+                      result.stdout)
+        for line in ("6.18", "7.3"):
+            for old in package.glob(f"cix-sources-{line}.*.ebuild"):
+                old.unlink()
+            (package / f"cix-sources-{line}.0.ebuild").touch()
         result = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn("out of date: Linux 6.18:", result.stdout)
+        self.assertIn("out of date: Linux 7.3:", result.stdout)
+        self.assertNotIn("out of date: Linux 7.2:", result.stdout)
 
 
 class VersionCheckTests(unittest.TestCase):

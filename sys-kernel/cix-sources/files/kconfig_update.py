@@ -562,6 +562,7 @@ INITRAMFS_COMPRESSION_SYMBOLS = (
 )
 
 ACPI_TABLE_UPGRADE_CHOICES = ("ssdt", "dsdt")
+ORION_PACKAGED_UPGRADE_SYMBOL = "ACPI_CIX_ORION_PACKAGED_UPGRADE"
 ACPI_TABLE_UPGRADE_INITRAMFS_SOURCE_FORMATS = {
     "ssdt": "/usr/src/linux/cix-acpi-table-upgrade/{board}/{firmware}/initramfs.list",
     "dsdt": "/usr/src/linux/cix-acpi-table-upgrade/{board}/{firmware}/initramfs-dsdt.list",
@@ -783,6 +784,25 @@ def default_acpi_table_upgrade_initramfs_source(
         board=acpi_table_upgrade_board(profile),
         firmware=firmware,
     )
+
+
+def uses_orion_packaged_acpi_archive(
+    kernel_tree: Path,
+    profile: str,
+    firmware: str | None,
+    upgrade: str | None,
+    initramfs_source: str | None,
+) -> bool:
+    if profile not in ("o6-acpi", "o6n-acpi") or firmware not in ("1.2", "1.3"):
+        return False
+    if upgrade not in ACPI_TABLE_UPGRADE_CHOICES:
+        return False
+    if upgrade == "dsdt" and not acpi_table_upgrade_has_dsdt_profile(profile, firmware):
+        return False
+
+    packaged_source = default_acpi_table_upgrade_initramfs_source(profile, upgrade, firmware)
+    tree_source = kernel_tree / Path(packaged_source).relative_to("/usr/src/linux")
+    return initramfs_source in (packaged_source, str(tree_source))
 
 
 def infer_firmware_profile() -> str | None:
@@ -2902,6 +2922,16 @@ def build_config_updates(
                 seen.add(symbol)
     else:
         raise ValueError(f"unknown ACPI table-upgrade mode: {acpi_table_upgrade}")
+
+    if symbol_types.get(ORION_PACKAGED_UPGRADE_SYMBOL) == "bool":
+        packaged_archive = uses_orion_packaged_acpi_archive(
+            kernel_tree,
+            profile,
+            firmware,
+            acpi_table_upgrade,
+            acpi_table_upgrade_initramfs_source,
+        )
+        updates.append((ORION_PACKAGED_UPGRADE_SYMBOL, "y" if packaged_archive else "n"))
 
     for board, family, guard in (
         ("o6-acpi", "1.2", "ACPI_CIX_O6_FW12_UPGRADE_GUARD"),

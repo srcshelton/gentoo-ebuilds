@@ -427,6 +427,8 @@ src_prepare() {
 		"${FILESDIR}"/30124-acpi-check-orion-native-full-profile-tables.patch
 		"${FILESDIR}"/6.18.x/30125-6.18.65-acpi-table-upgrade-add-disable-and-exclude-options.patch
 		"${FILESDIR}"/6.18.x/30126-acpi-wire-orion-full-upgrade-guard.patch
+		"${FILESDIR}"/6.18.x/30126a-acpi-guard-orion-xhci-overlay.patch
+		"${FILESDIR}"/6.18.x/30126b-acpi-honor-orion-firmware-veto.patch
 		"${FILESDIR}"/6.18.x/30127-acpi-thermal-filter-orion-o6-ectz-zero-readings.patch
 		"${FILESDIR}"/6.18.x/30128-6.18.58-acpi-thermal-retain-downstream-improvements.patch
 		"${FILESDIR}"/6.18.x/30129-6.18.67-thermal-cix-add-safe-ipa-support.patch
@@ -437,11 +439,15 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/30200-pmdomain-read-provider-performance-state.patch
 		"${FILESDIR}"/6.18.x/30201-pmdomain-validate-acpi-onecell-references.patch
 		"${FILESDIR}"/6.18.x/30202-firmware-arm-scmi-scope-sky1-mailbox-timeout.patch
+		"${FILESDIR}"/6.18.x/30203-pmdomain-scmi-retain-perf-consumer-lifetime.patch
 		"${FILESDIR}"/30210-clk-cix-restore-audss-cru-context.patch
 		"${FILESDIR}"/6.18.x/30215-dmaengine-arm-dma350-handle-reset-failure-on-suspend.patch
 		"${FILESDIR}"/30216-dmaengine-arm-dma350-report-submitted-cookies.patch
 		"${FILESDIR}"/30217-dmaengine-arm-dma350-serialize-stop-and-interrupts.patch
+		"${FILESDIR}"/30218-dmaengine-arm-dma350-preserve-terminal-errors.patch
+		"${FILESDIR}"/30219-dmaengine-arm-dma350-recognize-finite-transfer-completion.patch
 		"${FILESDIR}"/6.18.x/30216-mailbox-cix-skip-shutdown-after-failed-startup.patch
+		"${FILESDIR}"/6.18.x/30220-mailbox-cix-reserve-only-the-SCMI-register-window.patch
 		"${FILESDIR}"/6.18.x/40042-platform-acpi-resolve-named-irq-resources.patch
 		# CIX-QUESTIONED-PATCH: stock-firmware log demotion; upgraded DSDTs remove the duplicate.
 		"${FILESDIR}"/6.18.x/40046-acpi-demote-cix-sky1-ecam-duplicate-reservations.patch
@@ -493,6 +499,7 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/71150-cix-mvx-fix-single-planar-dmabuf-capture.patch
 		"${FILESDIR}"/6.18.x/71160-cix-mvx-harden-fault-and-lifecycle-recovery.patch
 		"${FILESDIR}"/6.18.x/71170-cix-mvx-reject-unsafe-suspend-and-pm-faults.patch
+		"${FILESDIR}"/6.18.x/71175-cix-mvx-map-only-firmware-text-pages.patch
 		"${FILESDIR}"/6.18.x/71500-misc-armchina-npu-import-sky1-driver.patch
 		"${FILESDIR}"/71510-misc-armchina-npu-harden-raw-register-io.patch
 		"${FILESDIR}"/71520-misc-armchina-npu-restrict-to-cix-sky1-v3.patch
@@ -557,7 +564,6 @@ src_prepare() {
 	eapply "${FILESDIR}"/90219-arm64-add-orion-o6-hifi5-ownership-policy.patch || die
 	eapply "${FILESDIR}"/6.18.x/90220-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch || die
 	eapply "${FILESDIR}"/90221-arm64-require-orion-hifi5-exclusion-before-image-load.patch || die
-	eapply "${FILESDIR}"/6.18.x/99980-dmaengine-arm-dma350-add-Sky1-restricted-mode.patch || die
 
 	kernel-2_src_prepare
 
@@ -898,10 +904,10 @@ pkg_postinst() {
 	elog "(armchina_npu_r2p0) modules. Stop users and unload one before"
 	elog "loading the other; both expose /dev/aipu. R2P2 is unsupported."
 	elog "Maintained board profiles enable only the Sky1 Zhouyi V3 NPU and"
-	elog "CIX ISP operation. Unsupported NPU architecture and SoC sources"
-	elog "are not carried; R2P1 user-directed fixed-IOVA and BIND/REBIND remain"
-	elog "rejected. Accelerator workloads still need"
-	elog "qualification on the intended hardware and userspace stack."
+	elog "CIX ISP operation. R2P1 enables V3 ASID arenas by default."
+	elog "Fixed IOVA allocation and REBIND use driver-managed arenas."
+	elog "DMA-BUF BIND requires a supported buffer and mapping."
+	elog "Qualify accelerator workloads on the intended hardware and userspace."
 
 	if use acpi-table-upgrade; then
 		local linux_dir="linux-${PV%_p*}-cix"

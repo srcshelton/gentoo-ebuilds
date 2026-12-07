@@ -12,9 +12,6 @@ import shutil
 import stat
 import subprocess
 
-from cix_repo import (DMA350_RESTRICTED_DEB_SUFFIX, DMA350_RESTRICTED_SUFFIX,
-                      DMA350_RESTRICTED_VERSIONS)
-
 
 def run(*args: str | Path) -> str:
     return subprocess.check_output([str(arg) for arg in args], text=True)
@@ -95,12 +92,9 @@ def build_package(root: Path, output: Path) -> Path:
     return target
 
 
-def split_headers(roots: list[Path], pv: str, version: str, output: Path,
-                  *, dma350_restricted: bool) -> dict:
+def split_headers(roots: list[Path], pv: str, version: str, output: Path) -> dict:
     """Keep every original path, replacing shared regular files with relative symlinks."""
     common_name = f"linux-headers-{pv}-cix-common"
-    if dma350_restricted:
-        common_name += DMA350_RESTRICTED_SUFFIX
     common = roots[0].parent / "common"
     common.mkdir()
     common_tree = common / "usr/src" / common_name
@@ -117,8 +111,6 @@ def split_headers(roots: list[Path], pv: str, version: str, output: Path,
         link = root / "lib/modules" / release / "build"
         if not link.is_symlink() or os.readlink(link) != f"/usr/src/{fields['Package']}":
             raise ValueError(f"unexpected module build link: {link}")
-        if dma350_restricted and (tree / "include/config/kernel.release").read_text().strip() != release:
-            raise ValueError(f"unexpected restricted kernel release in header tree: {tree}")
         trees.append(tree)
         originals.append(inventory(root))
         snapshots.append(inventory(tree))
@@ -205,16 +197,8 @@ def assemble(inputs: Path, output: Path, work: Path, matrix: dict) -> dict:
         raise ValueError("output and work directories must not already exist")
     if not matrix.get("include"):
         raise ValueError("empty build matrix")
-    modes = {row.get("dma350_restricted", False) for row in matrix["include"]}
-    if len(modes) != 1:
-        raise ValueError("cannot assemble both restricted and unrestricted variants")
-    dma350_restricted, = modes
     expected = {}
     for row in matrix["include"]:
-        if (row["board_package"].endswith(DMA350_RESTRICTED_SUFFIX) != dma350_restricted
-                or row["deb_version"].endswith(DMA350_RESTRICTED_DEB_SUFFIX) != dma350_restricted
-                or (dma350_restricted and row["pv"] not in DMA350_RESTRICTED_VERSIONS)):
-            raise ValueError(f"unexpected restricted package identity: {row['board_package']}")
         release = f"{row['pv']}-cix-{row['board_package']}"
         for kind in ("image", "headers"):
             name = f"linux-{kind}-{release}"
@@ -233,11 +217,6 @@ def assemble(inputs: Path, output: Path, work: Path, matrix: dict) -> dict:
         elif name in expected and name not in packages:
             if fields["Version"] != expected[name]["deb_version"]:
                 raise ValueError(f"unexpected package version: {deb}")
-            if dma350_restricted:
-                row = expected[name]
-                parent = f"cix-kernel-build-{row['version']}-{row['board_package']}"
-                if deb.parent.name != parent or deb.name != f"{name}_{row['deb_version']}_arm64.deb":
-                    raise ValueError(f"unexpected restricted artifact path: {deb}")
             packages[name] = deb
         else:
             raise ValueError(f"unexpected or duplicate package: {deb}")
@@ -289,8 +268,7 @@ def assemble(inputs: Path, output: Path, work: Path, matrix: dict) -> dict:
                 raise ValueError(f"userspace headers differ for {version}: {differing[:10]}")
             else:
                 shutil.rmtree(libc_root)
-        report[version] = split_headers(headers, pv, version, output,
-                                        dma350_restricted=dma350_restricted)
+        report[version] = split_headers(headers, pv, version, output)
         fields = read_control((canonical_libc / "DEBIAN/control").read_text(encoding="utf-8"))
         fields["Source"] = "linux-cix"
         write_control(canonical_libc, fields)

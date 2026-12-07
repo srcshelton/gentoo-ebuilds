@@ -7,9 +7,14 @@
       "state": "refreshed"
     },
     "gentoo-sources": {
-      "last_checked_at": "2026-09-21T17:37:11.703993+00:00",
-      "last_refreshed_at": "2026-09-21T17:37:11.703993+00:00",
-      "source": "https://api.github.com/repos/gentoo/gentoo/contents/sys-kernel/gentoo-sources?ref=master",
+      "compaction_scope": [
+        "6.18",
+        "7.2",
+        "7.3"
+      ],
+      "last_checked_at": "2026-12-06T23:07:26+00:00",
+      "last_refreshed_at": "2026-12-06T23:07:26+00:00",
+      "source": "https://api.github.com/repos/gentoo/gentoo/contents/sys-kernel/gentoo-sources?ref=429f3d96a49f3115a6ec49e9cdf5d519b5242e83",
       "state": "refreshed"
     },
     "ubuntu-config-6.17": {
@@ -25,6 +30,6 @@
       "state": "refreshed"
     }
   },
-  "generated_at": "2026-11-17T12:11:33+00:00",
+  "generated_at": "2026-12-06T23:07:26+00:00",
   "schema_version": 1
 }

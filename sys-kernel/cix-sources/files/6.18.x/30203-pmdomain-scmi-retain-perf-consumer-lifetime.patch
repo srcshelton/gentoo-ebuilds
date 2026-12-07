@@ -1,0 +1,1094 @@
+diff --git a/drivers/firmware/arm_scmi/common.h b/drivers/firmware/arm_scmi/common.h
+--- a/drivers/firmware/arm_scmi/common.h
++++ b/drivers/firmware/arm_scmi/common.h
+@@ -9,6 +9,7 @@
+ #ifndef _SCMI_COMMON_H
+ #define _SCMI_COMMON_H
+ 
++#include <linux/acpi.h>
+ #include <linux/bitfield.h>
+ #include <linux/completion.h>
+ #include <linux/device.h>
+@@ -157,6 +158,18 @@ struct scmi_device *scmi_device_create(struct fwnode_handle *np,
+ 				       const char *name);
+ void scmi_device_destroy(struct device *parent, int protocol, const char *name);
+ 
++/* The CIX ACPI mailbox binding describes protocols on child devices. */
++static inline bool scmi_legacy_cix_mailbox(const struct fwnode_handle *fwnode)
++{
++#ifdef CONFIG_ACPI
++	struct acpi_device *adev = to_acpi_device_node(fwnode);
++
++	return adev && !strcmp(acpi_device_hid(adev), "CIXHA006");
++#else
++	return false;
++#endif
++}
++
+ int scmi_protocol_acquire(const struct scmi_handle *handle, u8 protocol_id);
+ void scmi_protocol_release(const struct scmi_handle *handle, u8 protocol_id);
+ 
+diff --git a/drivers/firmware/arm_scmi/driver.c b/drivers/firmware/arm_scmi/driver.c
+--- a/drivers/firmware/arm_scmi/driver.c
++++ b/drivers/firmware/arm_scmi/driver.c
+@@ -2594,9 +2594,45 @@ static void scmi_clear_handle(struct scmi_device *scmi_dev)
+ 	scmi_dev->handle = NULL;
+ }
+ 
++static void scmi_release_perf_handle(void *data)
++{
++	scmi_clear_handle(data);
++}
++
+ static void scmi_set_handle(struct scmi_device *scmi_dev)
+ {
+-	scmi_dev->handle = scmi_handle_get(&scmi_dev->dev);
++	struct device *dev = &scmi_dev->dev;
++	struct device_link *link;
++
++	/*
++	 * The legacy PERF child can be created synchronously by its probing
++	 * SCMI parent. Wait for a successful parent binding; the next probe
++	 * then establishes the ordering before acquiring any protocol state.
++	 */
++	if (scmi_dev->protocol_id == SCMI_PROTOCOL_PERF &&
++	    !strcmp(scmi_dev->name, "perf") &&
++	    scmi_legacy_cix_mailbox(dev_fwnode(dev->parent))) {
++		scmi_dev->handle = NULL;
++		if (READ_ONCE(dev->parent->links.status) != DL_DEV_DRIVER_BOUND ||
++		    !dev->parent->parent ||
++		    READ_ONCE(dev->parent->parent->links.status) != DL_DEV_DRIVER_BOUND)
++			return;
++		link = device_link_add(dev, dev->parent, DL_FLAG_AUTOREMOVE_CONSUMER);
++		if (!link || READ_ONCE(link->status) != DL_STATE_CONSUMER_PROBE)
++			return;
++		scmi_dev->handle = scmi_handle_get(dev);
++		/*
++		 * Normal and DEBUG_TEST_DRIVER_REMOVE teardown release devres
++		 * while the parent link is held. DRIVER_NOT_BOUND disarms the
++		 * action and releases the handle before dropping that link.
++		 */
++		if (scmi_dev->handle &&
++		    devm_add_action_or_reset(dev, scmi_release_perf_handle, scmi_dev))
++			dev_err(dev, "Failed to retain the SCMI handle\n");
++		return;
++	}
++
++	scmi_dev->handle = scmi_handle_get(dev);
+ 	if (scmi_dev->handle &&
+ 	    !scmi_device_link_add(&scmi_dev->dev, scmi_dev->handle->dev))
+ 		scmi_clear_handle(scmi_dev);
+@@ -2782,9 +2818,11 @@ scmi_txrx_setup(struct scmi_info *info, struct fwnode_handle *fwnode,
+ 	int ret = scmi_chan_setup(info, fwnode, prot_id, true);
+ 
+ 	if (!ret) {
+-		/* Rx is optional, report only memory errors */
++		/* An optional Rx channel can still depend on a probing CIX mailbox. */
+ 		ret = scmi_chan_setup(info, fwnode, prot_id, false);
+-		if (ret && ret != -ENOMEM)
++		if (ret == -EPROBE_DEFER && scmi_legacy_cix_mailbox(dev_fwnode(info->dev)))
++			return ret;
++		if (ret != -ENOMEM)
+ 			ret = 0;
+ 	}
+ 
+@@ -2894,6 +2932,9 @@ static int scmi_bus_notifier(struct notifier_block *nb,
+ 		status = "about to be BOUND.";
+ 		break;
+ 	case BUS_NOTIFY_DRIVER_NOT_BOUND:
++		/* The action also belongs to the supplier's module. */
++		if (sdev->protocol_id == SCMI_PROTOCOL_PERF)
++			devm_remove_action_nowarn(&sdev->dev, scmi_release_perf_handle, sdev);
+ 		scmi_clear_handle(sdev);
+ 		status = "NOT BOUND.";
+ 		break;
+diff --git a/drivers/firmware/arm_scmi/transports/mailbox.c b/drivers/firmware/arm_scmi/transports/mailbox.c
+--- a/drivers/firmware/arm_scmi/transports/mailbox.c
++++ b/drivers/firmware/arm_scmi/transports/mailbox.c
+@@ -230,6 +230,14 @@ invalid_shmem:
+ 	return ret;
+ }
+ 
++static struct mbox_chan *mailbox_request_channel(struct mbox_client *cl, int index,
++						 struct device *owner)
++{
++	if (scmi_legacy_cix_mailbox(dev_fwnode(owner)))
++		return mbox_request_channel_linked(cl, index, owner);
++	return mbox_request_channel(cl, index);
++}
++
+ static int mailbox_chan_setup(struct scmi_chan_info *cinfo, struct device *dev,
+ 			      bool tx)
+ {
+@@ -269,7 +277,7 @@ static int mailbox_chan_setup(struct scmi_chan_info *cinfo, struct device *dev,
+ 	smbox->cinfo = cinfo;
+ 	mutex_init(&smbox->chan_lock);
+ 
+-	smbox->chan = mbox_request_channel(cl, tx ? 0 : p2a_chan);
++	smbox->chan = mailbox_request_channel(cl, tx ? 0 : p2a_chan, dev);
+ 	if (IS_ERR(smbox->chan)) {
+ 		ret = PTR_ERR(smbox->chan);
+ 		smbox->chan = NULL;
+@@ -281,7 +289,7 @@ static int mailbox_chan_setup(struct scmi_chan_info *cinfo, struct device *dev,
+ 
+ 	/* Additional unidirectional channel for TX if needed */
+ 	if (tx && a2p_rx_chan) {
+-		smbox->chan_receiver = mbox_request_channel(cl, a2p_rx_chan);
++		smbox->chan_receiver = mailbox_request_channel(cl, a2p_rx_chan, dev);
+ 		if (IS_ERR(smbox->chan_receiver)) {
+ 			ret = PTR_ERR(smbox->chan_receiver);
+ 			smbox->chan_receiver = NULL;
+@@ -292,7 +300,7 @@ static int mailbox_chan_setup(struct scmi_chan_info *cinfo, struct device *dev,
+ 	}
+ 
+ 	if (!tx && p2a_rx_chan) {
+-		smbox->chan_platform_receiver = mbox_request_channel(cl, p2a_rx_chan);
++		smbox->chan_platform_receiver = mailbox_request_channel(cl, p2a_rx_chan, dev);
+ 		if (IS_ERR(smbox->chan_platform_receiver)) {
+ 			ret = PTR_ERR(smbox->chan_platform_receiver);
+ 			smbox->chan_platform_receiver = NULL;
+diff --git a/drivers/mailbox/mailbox.c b/drivers/mailbox/mailbox.c
+--- a/drivers/mailbox/mailbox.c
++++ b/drivers/mailbox/mailbox.c
+@@ -369,24 +369,8 @@ int mbox_bind_client(struct mbox_chan *chan, struct mbox_client *cl)
+ }
+ EXPORT_SYMBOL_GPL(mbox_bind_client);
+ 
+-/**
+- * mbox_request_channel - Request a mailbox channel.
+- * @cl: Identity of the client requesting the channel.
+- * @index: Index of mailbox specifier in 'mboxes' property.
+- *
+- * The Client specifies its requirements and capabilities while asking for
+- * a mailbox channel. It can't be called from atomic context.
+- * The channel is exclusively allocated and can't be used by another
+- * client before the owner calls mbox_free_channel.
+- * After assignment, any packet received on this channel will be
+- * handed over to the client via the 'rx_callback'.
+- * The framework holds reference to the client, so the mbox_client
+- * structure shouldn't be modified until the mbox_free_channel returns.
+- *
+- * Return: Pointer to the channel assigned to the client if successful.
+- *		ERR_PTR for request failure.
+- */
+-struct mbox_chan *mbox_request_channel(struct mbox_client *cl, int index)
++static struct mbox_chan *__mbox_request_channel(struct mbox_client *cl, int index,
++					       struct device *owner)
+ {
+ 	struct fwnode_reference_args fwspec;
+ 	struct fwnode_handle *fwnode;
+@@ -442,6 +426,19 @@ struct mbox_chan *mbox_request_channel(struct mbox_client *cl, int index)
+ 		if (IS_ERR(chan))
+ 			return chan;
+ 
++		if (owner) {
++			struct device *supplier = chan->mbox->dev;
++			struct device_link *link;
++
++			if (READ_ONCE(supplier->links.status) != DL_DEV_DRIVER_BOUND)
++				return ERR_PTR(-EPROBE_DEFER);
++			link = device_link_add(owner, supplier, DL_FLAG_AUTOREMOVE_CONSUMER);
++			if (!link)
++				return ERR_PTR(-EINVAL);
++			if (READ_ONCE(link->status) != DL_STATE_CONSUMER_PROBE)
++				return ERR_PTR(-EPROBE_DEFER);
++		}
++
+ 		ret = __mbox_bind_client(chan, cl);
+ 		if (ret)
+ 			chan = ERR_PTR(ret);
+@@ -449,8 +446,51 @@ struct mbox_chan *mbox_request_channel(struct mbox_client *cl, int index)
+ 
+ 	return chan;
+ }
++/**
++ * mbox_request_channel - Request a mailbox channel.
++ * @cl: Identity of the client requesting the channel.
++ * @index: Index of mailbox specifier in 'mboxes' property.
++ *
++ * The Client specifies its requirements and capabilities while asking for
++ * a mailbox channel. It can't be called from atomic context.
++ * The channel is exclusively allocated and can't be used by another
++ * client before the owner calls mbox_free_channel.
++ * After assignment, any packet received on this channel will be
++ * handed over to the client via the 'rx_callback'.
++ * The framework holds reference to the client, so the mbox_client
++ * structure shouldn't be modified until the mbox_free_channel returns.
++ *
++ * Return: Pointer to the channel assigned to the client if successful.
++ *		ERR_PTR for request failure.
++ */
++struct mbox_chan *mbox_request_channel(struct mbox_client *cl, int index)
++{
++	return __mbox_request_channel(cl, index, NULL);
++}
+ EXPORT_SYMBOL_GPL(mbox_request_channel);
+ 
++/**
++ * mbox_request_channel_linked - Acquire a channel for a probing resource owner
++ * @cl: Client with the channel's firmware specifier
++ * @index: Index of the channel specifier
++ * @owner: Probing device that releases the channel during probe unwind or remove
++ *
++ * Install the managed supplier dependency against the controller selected by
++ * xlate before binding the client. The controller list lock also excludes
++ * unregister while selecting the supplier. The owner must return the channel
++ * before its probe failure or remove callback returns.
++ *
++ * Return: Bound channel or an error pointer.
++ */
++struct mbox_chan *mbox_request_channel_linked(struct mbox_client *cl, int index,
++					      struct device *owner)
++{
++	if (!owner)
++		return ERR_PTR(-EINVAL);
++	return __mbox_request_channel(cl, index, owner);
++}
++EXPORT_SYMBOL_GPL(mbox_request_channel_linked);
++
+ struct mbox_chan *mbox_request_channel_byname(struct mbox_client *cl,
+ 					      const char *name)
+ {
+diff --git a/drivers/pmdomain/arm/scmi_perf_domain.c b/drivers/pmdomain/arm/scmi_perf_domain.c
+--- a/drivers/pmdomain/arm/scmi_perf_domain.c
++++ b/drivers/pmdomain/arm/scmi_perf_domain.c
+@@ -9,6 +9,7 @@
+ #include <linux/device.h>
+ #include <linux/err.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/pm_domain.h>
+ #include <linux/pm_opp.h>
+ #include <linux/property.h>
+@@ -16,10 +17,13 @@
+ #include <linux/slab.h>
+ 
+ struct scmi_perf_domain {
++	/* Dynamic ACPI leaves transfer this allocation to genpd at init. */
+ 	struct generic_pm_domain genpd;
++	struct genpd_leaf_lifetime lifetime;
++	struct mutex protocol_lock;
+ 	const struct scmi_perf_proto_ops *perf_ops;
+ 	const struct scmi_protocol_handle *ph;
+-	const struct scmi_perf_domain_info *info;
++	struct scmi_perf_domain_info info;
+ 	u32 domain_id;
+ };
+ 
+@@ -28,6 +32,8 @@ struct scmi_perf_domain_data {
+ 	struct fwnode_handle *provider_fwnode;
+ };
+ 
++static_assert(offsetof(struct scmi_perf_domain, genpd) == 0);
++
+ #define to_scmi_pd(pd) container_of(pd, struct scmi_perf_domain, genpd)
+ 
+ static int
+@@ -36,12 +42,16 @@ scmi_pd_set_perf_state(struct generic_pm_domain *genpd, unsigned int state)
+ 	struct scmi_perf_domain *pd = to_scmi_pd(genpd);
+ 	int ret;
+ 
+-	if (!pd->info->set_perf)
++	if (!pd->info.set_perf)
+ 		return 0;
+ 
+ 	if (!state)
+ 		return 0;
+ 
++	guard(mutex)(&pd->protocol_lock);
++	if (!pd->ph)
++		return -ENODEV;
++
+ 	ret = pd->perf_ops->level_set(pd->ph, pd->domain_id, state, false);
+ 	if (ret)
+ 		dev_warn(&genpd->dev, "Failed with %d when trying to set %d perf level",
+@@ -55,6 +65,10 @@ scmi_pd_get_perf_state(struct generic_pm_domain *genpd, unsigned int *state)
+ {
+ 	struct scmi_perf_domain *pd = to_scmi_pd(genpd);
+ 
++	guard(mutex)(&pd->protocol_lock);
++	if (!pd->ph)
++		return -ENODEV;
++
+ 	return pd->perf_ops->level_get(pd->ph, pd->domain_id, state, false);
+ }
+ 
+@@ -64,20 +78,25 @@ scmi_pd_attach_dev(struct generic_pm_domain *genpd, struct device *dev)
+ 	struct scmi_perf_domain *pd = to_scmi_pd(genpd);
+ 	int ret;
+ 
++	guard(mutex)(&pd->protocol_lock);
++	if (!pd->ph)
++		return -ENODEV;
++
+ 	/*
+ 	 * Allow the device to be attached, but don't add the OPP table unless
+ 	 * the performance level can be changed.
+ 	 */
+-	if (!try_module_get(THIS_MODULE))
++	if (!genpd->leaf && !try_module_get(THIS_MODULE))
+ 		return -EPROBE_DEFER;
+ 
+-	if (!pd->info->set_perf)
++	if (!pd->info.set_perf)
+ 		return 0;
+ 
+ 	ret = pd->perf_ops->device_opps_add(pd->ph, dev, pd->domain_id);
+ 	if (ret) {
+ 		dev_warn(dev, "failed to add OPPs for the device\n");
+-		module_put(THIS_MODULE);
++		if (!genpd->leaf)
++			module_put(THIS_MODULE);
+ 	}
+ 
+ 	return ret;
+@@ -88,10 +107,11 @@ scmi_pd_detach_dev(struct generic_pm_domain *genpd, struct device *dev)
+ {
+ 	struct scmi_perf_domain *pd = to_scmi_pd(genpd);
+ 
+-	if (pd->info->set_perf)
++	if (pd->info.set_perf)
+ 		dev_pm_opp_remove_all_dynamic(dev);
+ 
+-	module_put(THIS_MODULE);
++	if (!genpd->leaf)
++		module_put(THIS_MODULE);
+ }
+ 
+ #ifdef CONFIG_ACPI
+@@ -161,24 +181,46 @@ scmi_perf_find_proto_fwnode(struct scmi_device *sdev)
+ }
+ #endif
+ 
++static void scmi_perf_revoke_domain(struct generic_pm_domain *genpd)
++{
++	struct scmi_perf_domain *pd = to_scmi_pd(genpd);
++
++	mutex_lock(&pd->protocol_lock);
++	pd->ph = NULL;
++	pd->perf_ops = NULL;
++	mutex_unlock(&pd->protocol_lock);
++	pm_genpd_remove(genpd);
++}
++
+ static int scmi_perf_domain_probe(struct scmi_device *sdev)
+ {
+ 	struct device *dev = &sdev->dev;
+ 	const struct scmi_handle *handle = sdev->handle;
+ 	const struct scmi_perf_proto_ops *perf_ops;
+ 	struct scmi_protocol_handle *ph;
++	const struct scmi_perf_domain_info *info;
+ 	struct scmi_perf_domain *scmi_pd;
+ 	struct scmi_perf_domain_data *scmi_pd_data;
+ 	struct generic_pm_domain **domains;
++	struct fwnode_handle *provider_fwnode = NULL;
+ 	int num_domains, i, ret = 0;
+ 
+ 	if (!handle)
+ 		return -ENODEV;
+ 
+-	/* A DT node without provider cells did not request this driver. */
+-	if (dev->of_node &&
+-	    !of_find_property(dev->of_node, "#power-domain-cells", NULL))
+-		return 0;
++	if (dev->of_node) {
++		if (!of_find_property(dev->of_node, "#power-domain-cells", NULL))
++			return 0;
++	} else {
++#ifdef CONFIG_ACPI
++		provider_fwnode = scmi_perf_find_proto_fwnode(sdev);
++		if (!provider_fwnode)
++			return dev_err_probe(dev, -ENODEV,
++					     "ACPI SCMI perf provider node not found\n");
++#else
++		return -ENODEV;
++#endif
++	}
+ 
+ 	perf_ops = handle->devm_protocol_get(sdev, SCMI_PROTOCOL_PERF, &ph);
+ 	if (IS_ERR(perf_ops))
+@@ -188,35 +230,46 @@ static int scmi_perf_domain_probe(struct scmi_device *sdev)
+ 	if (num_domains < 0) {
+ 		dev_warn(dev, "Failed with %d when getting num perf domains\n",
+ 			 num_domains);
+-		return num_domains;
++		ret = num_domains;
++		goto put_protocol;
+ 	} else if (!num_domains) {
+-		return 0;
++		goto put_protocol;
+ 	}
+ 
+-	scmi_pd = devm_kcalloc(dev, num_domains, sizeof(*scmi_pd), GFP_KERNEL);
+-	if (!scmi_pd)
+-		return -ENOMEM;
+-
+ 	scmi_pd_data = devm_kzalloc(dev, sizeof(*scmi_pd_data), GFP_KERNEL);
+-	if (!scmi_pd_data)
+-		return -ENOMEM;
+-
+ 	domains = devm_kcalloc(dev, num_domains, sizeof(*domains), GFP_KERNEL);
+-	if (!domains)
+-		return -ENOMEM;
++	if (!scmi_pd_data || !domains) {
++		ret = -ENOMEM;
++		goto put_protocol;
++	}
+ 
+-	for (i = 0; i < num_domains; i++, scmi_pd++) {
+-		scmi_pd->info = perf_ops->info_get(ph, i);
+-		if (!scmi_pd->info) {
+-			dev_err(dev, "No information for SCMI perf domain %d\n", i);
++	for (i = 0; i < num_domains; i++) {
++		info = perf_ops->info_get(ph, i);
++		if (!info) {
++			dev_err(dev, "no information for SCMI perf domain %d\n", i);
+ 			ret = -ENODEV;
+ 			goto err;
+ 		}
+ 
++		if (provider_fwnode)
++			scmi_pd = kzalloc(sizeof(*scmi_pd), GFP_KERNEL);
++		else
++			scmi_pd = devm_kzalloc(dev, sizeof(*scmi_pd), GFP_KERNEL);
++		if (!scmi_pd) {
++			ret = -ENOMEM;
++			goto err;
++		}
++
++		if (provider_fwnode) {
++			scmi_pd->lifetime.owner = THIS_MODULE;
++			scmi_pd->genpd.leaf = &scmi_pd->lifetime;
++		}
++		mutex_init(&scmi_pd->protocol_lock);
++		scmi_pd->info = *info;
+ 		scmi_pd->domain_id = i;
+ 		scmi_pd->perf_ops = perf_ops;
+ 		scmi_pd->ph = ph;
+-		scmi_pd->genpd.name = scmi_pd->info->name;
++		scmi_pd->genpd.name = scmi_pd->info.name;
+ 		scmi_pd->genpd.flags = GENPD_FLAG_ALWAYS_ON |
+ 				       GENPD_FLAG_OPP_TABLE_FW |
+ 				       GENPD_FLAG_DEV_NAME_FW;
+@@ -226,8 +279,11 @@ static int scmi_perf_domain_probe(struct scmi_device *sdev)
+ 		scmi_pd->genpd.detach_dev = scmi_pd_detach_dev;
+ 
+ 		ret = pm_genpd_init(&scmi_pd->genpd, NULL, false);
+-		if (ret)
++		if (ret) {
++			if (provider_fwnode)
++				kfree(scmi_pd);
+ 			goto err;
++		}
+ 
+ 		domains[i] = &scmi_pd->genpd;
+ 	}
+@@ -235,36 +291,24 @@ static int scmi_perf_domain_probe(struct scmi_device *sdev)
+ 	scmi_pd_data->onecell.domains = domains;
+ 	scmi_pd_data->onecell.num_domains = num_domains;
+ 
+-	if (dev->of_node) {
++	scmi_pd_data->provider_fwnode = provider_fwnode;
++	if (provider_fwnode)
++		ret = genpd_add_fwnode_provider_onecell(dev, provider_fwnode,
++						   &scmi_pd_data->onecell);
++	else
+ 		ret = of_genpd_add_provider_onecell(dev->of_node, &scmi_pd_data->onecell);
+-		if (ret)
+-			goto err;
+-	} else {
+-#ifdef CONFIG_ACPI
+-		scmi_pd_data->provider_fwnode =
+-			scmi_perf_find_proto_fwnode(sdev);
+-		if (!scmi_pd_data->provider_fwnode) {
+-			ret = dev_err_probe(dev, -ENODEV,
+-					    "ACPI SCMI perf provider node not found\n");
+-			goto err;
+-		}
+-
+-		ret = genpd_add_fwnode_provider_onecell(scmi_pd_data->provider_fwnode,
+-							&scmi_pd_data->onecell);
+-		if (ret)
+-			goto err;
+-#else
+-		ret = -ENODEV;
++	if (ret)
+ 		goto err;
+-#endif
+-	}
+ 
+ 	dev_set_drvdata(dev, scmi_pd_data);
+ 	dev_info(dev, "Initialized %d performance domains", num_domains);
+ 	return 0;
+ err:
+ 	for (i--; i >= 0; i--)
+-		pm_genpd_remove(domains[i]);
++		scmi_perf_revoke_domain(domains[i]);
++put_protocol:
++	/* Failed probe drops its parent link before automatic devres cleanup. */
++	handle->devm_protocol_put(sdev, SCMI_PROTOCOL_PERF);
+ 	return ret;
+ }
+ 
+@@ -283,7 +327,9 @@ static void scmi_perf_domain_remove(struct scmi_device *sdev)
+ 		genpd_del_fwnode_provider(scmi_pd_data->provider_fwnode);
+ 
+ 	for (i = 0; i < scmi_pd_data->onecell.num_domains; i++)
+-		pm_genpd_remove(scmi_pd_data->onecell.domains[i]);
++		scmi_perf_revoke_domain(scmi_pd_data->onecell.domains[i]);
++
++	sdev->handle->devm_protocol_put(sdev, SCMI_PROTOCOL_PERF);
+ }
+ 
+ static const struct scmi_device_id scmi_id_table[] = {
+diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
+--- a/drivers/pmdomain/core.c
++++ b/drivers/pmdomain/core.c
+@@ -10,6 +10,7 @@
+ #include <linux/delay.h>
+ #include <linux/idr.h>
+ #include <linux/kernel.h>
++#include <linux/module.h>
+ #include <linux/io.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_opp.h>
+@@ -1954,6 +1955,8 @@ static int genpd_get_cpu(struct generic_pm_domain *genpd, struct device *dev)
+ 	return -1;
+ }
+ 
++static int genpd_remove(struct generic_pm_domain *genpd);
++
+ static int genpd_add_device(struct generic_pm_domain *genpd, struct device *dev,
+ 			    struct device *base_dev)
+ {
+@@ -1963,10 +1966,18 @@ static int genpd_add_device(struct generic_pm_domain *genpd, struct device *dev,
+ 
+ 	dev_dbg(dev, "%s()\n", __func__);
+ 
++	if (genpd->leaf && genpd->leaf->withdrawn)
++		return -ENODEV;
++
+ 	gpd_data = genpd_alloc_dev_data(dev, gd);
+ 	if (IS_ERR(gpd_data))
+ 		return PTR_ERR(gpd_data);
+ 
++	if (genpd->leaf && !try_module_get(genpd->leaf->owner)) {
++		genpd_free_dev_data(dev, gpd_data);
++		return -EPROBE_DEFER;
++	}
++
+ 	gpd_data->cpu = genpd_get_cpu(genpd, base_dev);
+ 
+ 	gpd_data->hw_mode = genpd->get_hwmode_dev ? genpd->get_hwmode_dev(genpd, dev) : false;
+@@ -1988,11 +1999,16 @@ static int genpd_add_device(struct generic_pm_domain *genpd, struct device *dev,
+ 	genpd_unlock(genpd);
+ 	dev_pm_domain_set(dev, &genpd->domain);
+  out:
+-	if (ret)
++	if (ret) {
+ 		genpd_free_dev_data(dev, gpd_data);
+-	else
++		if (genpd->leaf)
++			module_put(genpd->leaf->owner);
++	} else {
++		if (genpd->leaf)
++			genpd->leaf->attachments++;
+ 		dev_pm_qos_add_notifier(dev, &gpd_data->nb,
+ 					DEV_PM_QOS_RESUME_LATENCY);
++	}
+ 
+ 	return ret;
+ }
+@@ -2018,8 +2034,9 @@ int pm_genpd_add_device(struct generic_pm_domain *genpd, struct device *dev)
+ EXPORT_SYMBOL_GPL(pm_genpd_add_device);
+ 
+ static int genpd_remove_device(struct generic_pm_domain *genpd,
+-			       struct device *dev)
++			       struct device *dev, bool queue_power_off)
+ {
++	struct genpd_leaf_lifetime *leaf = genpd->leaf;
+ 	struct generic_pm_domain_data *gpd_data;
+ 	struct pm_domain_data *pdd;
+ 	int ret = 0;
+@@ -2054,6 +2071,19 @@ static int genpd_remove_device(struct generic_pm_domain *genpd,
+ 		genpd->detach_dev(genpd, dev);
+ 
+ 	genpd_free_dev_data(dev, gpd_data);
++	if (queue_power_off)
++		genpd_queue_power_off_work(genpd);
++
++	/* The attachment protects callbacks, OPP cleanup and the work enqueue. */
++	if (leaf) {
++		struct module *owner = leaf->owner;
++
++		mutex_lock(&gpd_list_lock);
++		if (!--leaf->attachments && leaf->withdrawn)
++			genpd_remove(genpd);
++		mutex_unlock(&gpd_list_lock);
++		module_put(owner);
++	}
+ 
+ 	return 0;
+ 
+@@ -2075,7 +2105,7 @@ int pm_genpd_remove_device(struct device *dev)
+ 	if (!genpd)
+ 		return -EINVAL;
+ 
+-	return genpd_remove_device(genpd, dev);
++	return genpd_remove_device(genpd, dev, false);
+ }
+ EXPORT_SYMBOL_GPL(pm_genpd_remove_device);
+ 
+@@ -2184,6 +2214,10 @@ static int genpd_add_subdomain(struct generic_pm_domain *genpd,
+ 	    || genpd == subdomain)
+ 		return -EINVAL;
+ 
++	/* A removable leaf does not participate in a domain hierarchy. */
++	if (genpd->leaf || subdomain->leaf)
++		return -EOPNOTSUPP;
++
+ 	/*
+ 	 * If the domain can be powered on/off in an IRQ safe
+ 	 * context, ensure that the subdomain can also be
+@@ -2299,29 +2333,20 @@ static void genpd_free_default_power_state(struct genpd_power_state *states,
+ 	kfree(states);
+ }
+ 
+-static int genpd_set_default_power_state(struct generic_pm_domain *genpd)
++static void genpd_provider_release(struct device *dev)
+ {
+-	struct genpd_power_state *state;
+-
+-	state = kzalloc(sizeof(*state), GFP_KERNEL);
+-	if (!state)
+-		return -ENOMEM;
+-
+-	genpd->states = state;
+-	genpd->state_count = 1;
+-	genpd->free_states = genpd_free_default_power_state;
+-
+-	return 0;
++	/* The provider owns the containing object. */
+ }
+ 
+-static void genpd_provider_release(struct device *dev)
++static void genpd_leaf_release(struct device *dev)
+ {
+-	/* nothing to be done here */
++	kfree(container_of(dev, struct generic_pm_domain, dev));
+ }
+ 
+ static int genpd_alloc_data(struct generic_pm_domain *genpd)
+ {
+ 	struct genpd_governor_data *gd = NULL;
++	struct genpd_power_state *default_state = NULL;
+ 	int ret;
+ 
+ 	if (genpd_is_cpu_domain(genpd) &&
+@@ -2329,7 +2354,7 @@ static int genpd_alloc_data(struct generic_pm_domain *genpd)
+ 		return -ENOMEM;
+ 
+ 	if (genpd->gov) {
+-		gd = kzalloc(sizeof(*gd), GFP_KERNEL);
++		gd = kzalloc_obj(*gd);
+ 		if (!gd) {
+ 			ret = -ENOMEM;
+ 			goto free;
+@@ -2343,36 +2368,42 @@ static int genpd_alloc_data(struct generic_pm_domain *genpd)
+ 
+ 	/* Use only one "off" state if there were no states declared */
+ 	if (genpd->state_count == 0) {
+-		ret = genpd_set_default_power_state(genpd);
+-		if (ret)
++		default_state = kzalloc_obj(*default_state);
++		if (!default_state) {
++			ret = -ENOMEM;
+ 			goto free;
++		}
+ 	}
+ 
+-	genpd->gd = gd;
+-	device_initialize(&genpd->dev);
+-	genpd->dev.release = genpd_provider_release;
+-	genpd->dev.bus = &genpd_provider_bus_type;
+-	genpd->dev.parent = &genpd_provider_bus;
+-
+-	if (!genpd_is_dev_name_fw(genpd)) {
+-		dev_set_name(&genpd->dev, "%s", genpd->name);
+-	} else {
++	/* All failing allocations precede device_initialize() and ownership transfer. */
++	if (genpd_is_dev_name_fw(genpd)) {
+ 		ret = ida_alloc(&genpd_ida, GFP_KERNEL);
+ 		if (ret < 0)
+-			goto put;
+-
++			goto free;
+ 		genpd->device_id = ret;
+-		dev_set_name(&genpd->dev, "%s_%u", genpd->name, genpd->device_id);
++		ret = dev_set_name(&genpd->dev, "%s_%u", genpd->name, genpd->device_id);
++		if (ret)
++			ida_free(&genpd_ida, genpd->device_id);
++	} else {
++		ret = dev_set_name(&genpd->dev, "%s", genpd->name);
+ 	}
++	if (ret)
++		goto free;
+ 
+-	return 0;
+-put:
+-	put_device(&genpd->dev);
+-	if (genpd->free_states == genpd_free_default_power_state) {
+-		kfree(genpd->states);
+-		genpd->states = NULL;
++	if (default_state) {
++		genpd->states = default_state;
++		genpd->state_count = 1;
++		genpd->free_states = genpd_free_default_power_state;
+ 	}
++	genpd->gd = gd;
++	device_initialize(&genpd->dev);
++	genpd->dev.release = genpd->leaf ? genpd_leaf_release : genpd_provider_release;
++	genpd->dev.bus = &genpd_provider_bus_type;
++	genpd->dev.parent = &genpd_provider_bus;
++	return 0;
++
+ free:
++	kfree(default_state);
+ 	if (genpd_is_cpu_domain(genpd))
+ 		free_cpumask_var(genpd->cpus);
+ 	kfree(gd);
+@@ -2381,7 +2412,6 @@ free:
+ 
+ static void genpd_free_data(struct generic_pm_domain *genpd)
+ {
+-	put_device(&genpd->dev);
+ 	if (genpd->device_id != -ENXIO)
+ 		ida_free(&genpd_ida, genpd->device_id);
+ 	if (genpd_is_cpu_domain(genpd))
+@@ -2389,6 +2419,7 @@ static void genpd_free_data(struct generic_pm_domain *genpd)
+ 	if (genpd->free_states)
+ 		genpd->free_states(genpd->states, genpd->state_count);
+ 	kfree(genpd->gd);
++	put_device(&genpd->dev);
+ }
+ 
+ static void genpd_lock_init(struct generic_pm_domain *genpd)
+@@ -2527,9 +2558,8 @@ static int genpd_remove(struct generic_pm_domain *genpd)
+ 	genpd_unlock(genpd);
+ 	genpd_debug_remove(genpd);
+ 	cancel_work_sync(&genpd->power_off_work);
+-	genpd_free_data(genpd);
+-
+ 	pr_debug("%s: removed %s\n", __func__, dev_name(&genpd->dev));
++	genpd_free_data(genpd);
+ 
+ 	return 0;
+ }
+@@ -2552,7 +2582,13 @@ int pm_genpd_remove(struct generic_pm_domain *genpd)
+ 	int ret;
+ 
+ 	mutex_lock(&gpd_list_lock);
+-	ret = genpd_remove(genpd);
++	if (!IS_ERR_OR_NULL(genpd) && genpd->leaf && !genpd->has_provider &&
++	    genpd->leaf->attachments) {
++		genpd->leaf->withdrawn = true;
++		ret = 0;
++	} else {
++		ret = genpd_remove(genpd);
++	}
+ 	mutex_unlock(&gpd_list_lock);
+ 
+ 	return ret;
+@@ -2568,11 +2604,13 @@ static bool genpd_bus_registered;
+  * struct fwnode_genpd_provider - Fwnode-based PM domain provider (for ACPI)
+  * @link: Entry in the global list of fwnode genpd providers
+  * @fwnode: The firmware node this provider is associated with
++ * @supplier: The provider device
+  * @data: Onecell data containing the domain array
+  */
+ struct fwnode_genpd_provider {
+ 	struct list_head link;
+ 	struct fwnode_handle *fwnode;
++	struct device *supplier;
+ 	struct genpd_onecell_data *data;
+ };
+ 
+@@ -2939,6 +2977,7 @@ static bool genpd_fwnode_matches(struct fwnode_handle *provider,
+ 
+ /**
+  * genpd_add_fwnode_provider_onecell() - Register a fwnode-based PM domain provider
++ * @supplier: The device supplying the domains
+  * @fwnode: Firmware node to associate with this provider
+  * @data: Onecell data with domain array indexed by domain specifier
+  *
+@@ -2950,12 +2989,13 @@ static bool genpd_fwnode_matches(struct fwnode_handle *provider,
+  *
+  * Returns 0 on success, negative errno on failure.
+  */
+-int genpd_add_fwnode_provider_onecell(struct fwnode_handle *fwnode,
++int genpd_add_fwnode_provider_onecell(struct device *supplier,
++				     struct fwnode_handle *fwnode,
+ 				      struct genpd_onecell_data *data)
+ {
+ 	struct fwnode_genpd_provider *existing, *p;
+ 
+-	if (!fwnode || !data || !data->domains || !data->num_domains)
++	if (!supplier || !fwnode || !data || !data->domains || !data->num_domains)
+ 		return -EINVAL;
+ 
+ 	if (!genpd_bus_registered)
+@@ -2970,12 +3010,14 @@ int genpd_add_fwnode_provider_onecell(struct fwnode_handle *fwnode,
+ 		kfree(p);
+ 		return -EINVAL;
+ 	}
++	p->supplier = get_device(supplier);
+ 	p->data = data;
+ 
+ 	mutex_lock(&of_genpd_mutex);
+ 	list_for_each_entry(existing, &fwnode_genpd_providers, link) {
+ 		if (genpd_fwnode_matches(existing->fwnode, fwnode)) {
+ 			mutex_unlock(&of_genpd_mutex);
++			put_device(p->supplier);
+ 			fwnode_handle_put(p->fwnode);
+ 			kfree(p);
+ 			return -EEXIST;
+@@ -2998,16 +3040,19 @@ void genpd_del_fwnode_provider(struct fwnode_handle *fwnode)
+ {
+ 	struct fwnode_genpd_provider *p, *tmp;
+ 
++	mutex_lock(&gpd_list_lock);
+ 	mutex_lock(&of_genpd_mutex);
+ 	list_for_each_entry_safe(p, tmp, &fwnode_genpd_providers, link) {
+ 		if (genpd_fwnode_matches(p->fwnode, fwnode)) {
+ 			list_del(&p->link);
++			put_device(p->supplier);
+ 			fwnode_handle_put(p->fwnode);
+ 			kfree(p);
+ 			break;
+ 		}
+ 	}
+ 	mutex_unlock(&of_genpd_mutex);
++	mutex_unlock(&gpd_list_lock);
+ }
+ EXPORT_SYMBOL_GPL(genpd_del_fwnode_provider);
+ 
+@@ -3030,6 +3075,7 @@ static bool genpd_fwnode_matches(struct fwnode_handle *provider,
+  * genpd_get_from_fwnode_provider() - Look up a PM domain from fwnode providers
+  * @fwnode: Firmware node of the provider (from consumer's reference)
+  * @index: Domain index within the provider's onecell data
++ * @supplier: The owning device, valid while gpd_list_lock is held
+  *
+  * Must be called with gpd_list_lock held (same as genpd_get_from_provider).
+  * Takes of_genpd_mutex internally.
+@@ -3038,7 +3084,8 @@ static bool genpd_fwnode_matches(struct fwnode_handle *provider,
+  * on failure.
+  */
+ static struct generic_pm_domain *
+-genpd_get_from_fwnode_provider(struct fwnode_handle *fwnode, unsigned int index)
++genpd_get_from_fwnode_provider(struct fwnode_handle *fwnode, unsigned int index,
++			       struct device **supplier)
+ {
+ 	struct generic_pm_domain *genpd = ERR_PTR(-ENOENT);
+ 	struct fwnode_genpd_provider *p;
+@@ -3049,11 +3096,12 @@ genpd_get_from_fwnode_provider(struct fwnode_handle *fwnode, unsigned int index)
+ 	mutex_lock(&of_genpd_mutex);
+ 	list_for_each_entry(p, &fwnode_genpd_providers, link) {
+ 		if (genpd_fwnode_matches(p->fwnode, fwnode)) {
+-			if (index < p->data->num_domains &&
+-			    p->data->domains[index])
+-				genpd = p->data->domains[index];
+-			else
++			if (index >= p->data->num_domains || !p->data->domains[index]) {
+ 				genpd = ERR_PTR(-EINVAL);
++				break;
++			}
++			genpd = p->data->domains[index];
++			*supplier = p->supplier;
+ 			break;
+ 		}
+ 	}
+@@ -3291,7 +3339,7 @@ static void genpd_dev_pm_detach(struct device *dev, bool power_off)
+ 	}
+ 
+ 	for (i = 1; i < GENPD_RETRY_MAX_MS; i <<= 1) {
+-		ret = genpd_remove_device(pd, dev);
++		ret = genpd_remove_device(pd, dev, true);
+ 		if (ret != -EAGAIN)
+ 			break;
+ 
+@@ -3305,9 +3353,6 @@ static void genpd_dev_pm_detach(struct device *dev, bool power_off)
+ 		return;
+ 	}
+ 
+-	/* Check if PM domain can be powered off after removing this device. */
+-	genpd_queue_power_off_work(pd);
+-
+ 	/* Unregister the device if it was created by genpd. */
+ 	if (is_virt_dev)
+ 		device_unregister(dev);
+@@ -3398,10 +3443,11 @@ static int __genpd_dev_pm_attach(struct device *dev, struct device *base_dev,
+ 	dev_dbg(dev, "adding to PM domain %s\n", pd->name);
+ 
+ 	ret = genpd_add_device(pd, dev, base_dev);
++	if (ret < 0)
++		dev_err_probe(dev, ret, "failed to add to PM domain %s\n", pd->name);
+ 	mutex_unlock(&gpd_list_lock);
+-
+ 	if (ret < 0)
+-		return dev_err_probe(dev, ret, "failed to add to PM domain %s\n", pd->name);
++		return ret;
+ 
+ 	dev->pm_domain->detach = genpd_dev_pm_detach;
+ 	dev->pm_domain->sync = genpd_dev_pm_sync;
+@@ -3434,14 +3480,14 @@ static int __genpd_dev_pm_attach(struct device *dev, struct device *base_dev,
+ 			dev_gpd_data(dev)->default_pstate = 0;
+ 		}
+ 
+-		genpd_remove_device(pd, dev);
++		genpd_remove_device(pd, dev, false);
+ 		return -EPROBE_DEFER;
+ 	}
+ 
+ 	return 1;
+ 
+ err:
+-	genpd_remove_device(pd, dev);
++	genpd_remove_device(pd, dev, false);
+ 	return ret;
+ }
+ 
+@@ -3520,6 +3566,9 @@ static int __genpd_dev_pm_attach_acpi(struct device *dev,
+ {
+ 	struct fwnode_reference_args pd_args = {};
+ 	struct generic_pm_domain *pd;
++	struct device *supplier;
++	struct device_link *link;
++	enum device_link_state state;
+ 	int ret;
+ 
+ 	ret = genpd_get_acpi_power_domain_args(base_dev, index, &pd_args);
+@@ -3527,7 +3576,8 @@ static int __genpd_dev_pm_attach_acpi(struct device *dev,
+ 		return ret;
+ 
+ 	mutex_lock(&gpd_list_lock);
+-	pd = genpd_get_from_fwnode_provider(pd_args.fwnode, pd_args.args[0]);
++	pd = genpd_get_from_fwnode_provider(pd_args.fwnode, pd_args.args[0],
++						&supplier);
+ 	fwnode_handle_put(pd_args.fwnode);
+ 	if (IS_ERR(pd)) {
+ 		ret = PTR_ERR(pd);
+@@ -3539,15 +3589,36 @@ static int __genpd_dev_pm_attach_acpi(struct device *dev,
+ 		return ret;
+ 	}
+ 
++	/* A probing supplier can also produce DL_STATE_CONSUMER_PROBE. */
++	if (READ_ONCE(supplier->links.status) != DL_DEV_DRIVER_BOUND) {
++		ret = -EPROBE_DEFER;
++		goto unlock;
++	}
++
++	/*
++	 * Order normal unbind. A removable leaf also owns its attachments
++	 * through failed-probe devres cleanup, after this link is dropped.
++	 */
++	link = device_link_add(base_dev, supplier, DL_FLAG_AUTOREMOVE_CONSUMER);
++	if (!link) {
++		ret = -EINVAL;
++		goto unlock;
++	}
++	state = READ_ONCE(link->status);
++	if (state != DL_STATE_CONSUMER_PROBE && state != DL_STATE_ACTIVE) {
++		ret = -EPROBE_DEFER;
++		goto unlock;
++	}
++
+ 	dev_dbg(dev, "adding to PM domain %s\n", pd->name);
+ 
+ 	ret = genpd_add_device(pd, dev, base_dev);
++	if (ret < 0) {
++		dev_err_probe(dev, ret, "failed to add to PM domain %s\n", pd->name);
++		goto unlock;
++	}
+ 	mutex_unlock(&gpd_list_lock);
+ 
+-	if (ret < 0)
+-		return dev_err_probe(dev, ret,
+-			"failed to add to PM domain %s\n", pd->name);
+-
+ 	dev->pm_domain->detach = genpd_dev_pm_detach;
+ 	dev->pm_domain->sync = genpd_dev_pm_sync;
+ 
+@@ -3563,11 +3634,15 @@ static int __genpd_dev_pm_attach_acpi(struct device *dev,
+ 			dev_gpd_data(dev)->default_pstate = 0;
+ 		}
+ 
+-		genpd_remove_device(pd, dev);
++		genpd_remove_device(pd, dev, false);
+ 		return -EPROBE_DEFER;
+ 	}
+ 
+ 	return 1;
++
++unlock:
++	mutex_unlock(&gpd_list_lock);
++	return ret;
+ }
+ 
+ #ifdef CONFIG_PM_GENERIC_DOMAINS_OF
+diff --git a/include/linux/mailbox_client.h b/include/linux/mailbox_client.h
+--- a/include/linux/mailbox_client.h
++++ b/include/linux/mailbox_client.h
+@@ -41,6 +41,8 @@ int mbox_bind_client(struct mbox_chan *chan, struct mbox_client *cl);
+ struct mbox_chan *mbox_request_channel_byname(struct mbox_client *cl,
+ 					      const char *name);
+ struct mbox_chan *mbox_request_channel(struct mbox_client *cl, int index);
++struct mbox_chan *mbox_request_channel_linked(struct mbox_client *cl, int index,
++					      struct device *owner);
+ int mbox_send_message(struct mbox_chan *chan, void *mssg);
+ int mbox_flush(struct mbox_chan *chan, unsigned long timeout);
+ void mbox_client_txdone(struct mbox_chan *chan, int r); /* atomic */
+diff --git a/include/linux/pm_domain.h b/include/linux/pm_domain.h
+--- a/include/linux/pm_domain.h
++++ b/include/linux/pm_domain.h
+@@ -190,8 +190,21 @@ struct genpd_power_state {
+ struct genpd_lock_ops;
+ struct opp_table;
+ 
++/*
++ * Optional lifetime for a separately kzalloc'ed leaf with generic_pm_domain
++ * as its first member. After successful init the core owns the allocation.
++ * The provider unregisters lookup and revokes hardware access before remove.
++ * The core retains the leaf until the last detach and device release.
++ */
++struct genpd_leaf_lifetime {
++	struct module *owner;
++	unsigned int attachments; /* protected by gpd_list_lock */
++	bool withdrawn;
++};
++
+ struct generic_pm_domain {
+ 	struct device dev;
++	struct genpd_leaf_lifetime *leaf;
+ 	struct dev_pm_domain domain;	/* PM domain operations */
+ 	struct list_head gpd_list_node;	/* Node in the global PM domains list */
+ 	struct list_head parent_links;	/* Links with PM domain as a parent */
+@@ -461,7 +474,8 @@ struct genpd_onecell_data {
+ };
+ 
+ #ifdef CONFIG_PM_GENERIC_DOMAINS
+-int genpd_add_fwnode_provider_onecell(struct fwnode_handle *fwnode,
++int genpd_add_fwnode_provider_onecell(struct device *supplier,
++				     struct fwnode_handle *fwnode,
+ 				      struct genpd_onecell_data *data);
+ void genpd_del_fwnode_provider(struct fwnode_handle *fwnode);
+ struct device *genpd_dev_pm_attach_by_id(struct device *dev,
+@@ -470,7 +484,8 @@ struct device *genpd_dev_pm_attach_by_name(struct device *dev,
+ 					   const char *name);
+ #else /* !CONFIG_PM_GENERIC_DOMAINS */
+ static inline int
+-genpd_add_fwnode_provider_onecell(struct fwnode_handle *fwnode,
++genpd_add_fwnode_provider_onecell(struct device *supplier,
++				     struct fwnode_handle *fwnode,
+ 				  struct genpd_onecell_data *data)
+ {
+ 	return -EOPNOTSUPP;

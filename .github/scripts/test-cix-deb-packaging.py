@@ -65,11 +65,8 @@ class PackageTests(unittest.TestCase):
         base = [sys.executable, str(prepare), "--grub-prefix", str(self.work),
                 "--esp-uuid", "0123-4567", "--root-partuuid", root, "--image-sha256", "1" * 64,
                 "--initrd-sha256", "2" * 64, "--kernel-arg=isolcpus=0-1,6-11"]
-        package_dir = ROOT / "sys-kernel/cix-sources"
-        matrix = []
-        for restricted in (False, True):
-            releases = MATRIX.select_ebuilds(package_dir, dma350_restricted=restricted)
-            matrix.extend(MATRIX.expand_build_matrix(releases, o6_ssdt_qualification=True)["include"])
+        releases = MATRIX.select_ebuilds(ROOT / "sys-kernel/cix-sources")
+        matrix = MATRIX.expand_build_matrix(releases, o6_ssdt_qualification=True)["include"]
         for row in matrix:
             if not row["board_package"].startswith("o6-acpi-fw1.2-"):
                 continue
@@ -82,12 +79,7 @@ class PackageTests(unittest.TestCase):
                 f"{'1' * 64}  /{release}/Image", f"{'2' * 64}  /{release}/initrd.gz"])
             output.unlink()
         for release in ("6.18.66", "7.3.7", "7.2.15"):
-            for ending in ("", "-dma350-restricted"):
-                args = base + ["--release", f"{release}-cix-o6-acpi-fw1.2-arm64-64k{ending}", str(output)]
-                self.assertEqual(subprocess.run(args, capture_output=True).returncode, 2)
-        for bad_release in ("7.3.8-cix-o6-acpi-fw1.2-arm64-ssdt-dma350-restricted",
-                            "7.3.8-cix-o6-acpi-fw1.2-arm64-64k-dma350-restricted-ssdt"):
-            args = base + ["--release", bad_release, str(output)]
+            args = base + ["--release", f"{release}-cix-o6-acpi-fw1.2-arm64-64k", str(output)]
             self.assertEqual(subprocess.run(args, capture_output=True).returncode, 2)
         self.assertFalse(output.exists())
 
@@ -144,55 +136,6 @@ class PackageTests(unittest.TestCase):
             expected = "arm64-64k" if row["config_flavour"] == "generic-64k" else "arm64"
             self.assertEqual(row["config_package"], expected)
 
-    def test_dma350_restricted_matrix_and_assembly(self):
-        package_dir = ROOT / "sys-kernel/cix-sources"
-        matrices = [
-            MATRIX.expand_build_matrix(
-                MATRIX.select_ebuilds(package_dir, dma350_restricted=restricted),
-                o6_ssdt_qualification=True,
-            ) for restricted in (False, True)
-        ]
-        default, restricted = (matrix["include"] for matrix in matrices)
-        self.assertEqual(len(default), 18)
-        self.assertEqual(restricted, [
-            dict(row, dma350_restricted=True, board_package=row["board_package"] + "-dma350-restricted",
-                 deb_version=row["deb_version"] + "+dma350.restricted")
-            for row in default
-        ])
-        self.assertEqual(sum(row["board_package"].endswith("-ssdt-dma350-restricted")
-                             for row in restricted), 2)
-        self.assertEqual(len({(row["pv"], row["board_package"]) for row in default + restricted}), 36)
-        with self.assertRaisesRegex(ValueError, "both restricted and unrestricted"):
-            self.assemble(self.work, {"include": [restricted[0], default[0]]})
-        with self.assertRaisesRegex(ValueError, "unexpected restricted package identity"):
-            self.assemble(self.work, {"include": [dict(restricted[0], deb_version=default[0]["deb_version"])]})
-        with self.assertRaisesRegex(SystemExit, "requires the Linux 6.18.67 and 7.3.8"):
-            package = self.work / "old-ebuilds"
-            package.mkdir()
-            for version in ("6.18.66-r1", "7.3.7-r1"):
-                (package / f"cix-sources-{version}.ebuild").touch()
-            MATRIX.select_ebuilds(package, dma350_restricted=True)
-
-        inputs = self.make_inputs(matrices[1])
-        first, = sorted(inputs.glob("cix-kernel-build-6.18.67-o6-acpi-fw1.2-arm64-dma350-restricted"))
-        wrong = first.rename(inputs / "misnamed-variant")
-        with self.assertRaisesRegex(ValueError, "unexpected restricted artifact path"):
-            self.assemble(inputs, matrices[1])
-        wrong.rename(first)
-        report = self.assemble(inputs, matrices[1])
-        output = self.work / "output"
-        self.assertEqual(len(list(output.glob("*.deb"))), 40)
-        for pv in ("6.18.67", "7.3.8"):
-            version = f"{pv}-1+dma350.restricted"
-            common = f"linux-headers-{pv}-cix-common-dma350-restricted"
-            self.assertEqual(report[version]["common_package"], common)
-            self.assertEqual(report[version]["libc_variants_verified"], 9)
-            self.assertTrue((output / f"linux-libc-dev_{version}_arm64.deb").is_file())
-            self.assertTrue((output / f"{common}_{version}_arm64.deb").is_file())
-            release = f"{pv}-cix-o6-acpi-fw1.2-arm64-64k-ssdt-dma350-restricted"
-            flavour = output / f"linux-headers-{release}_{version}_arm64.deb"
-            self.assertIn(f"{common} (= {version})", ASSEMBLE.run("dpkg-deb", "-f", flavour, "Depends"))
-
     def test_package_flavour_matches_frozen_page_size(self):
         for seed in MATRIX.UBUNTU_CONFIG_ARTIFACT_BY_SEED:
             directory = ROOT / ".github/fallbacks/cix-external-inputs/ubuntu-configs" / seed
@@ -206,10 +149,7 @@ class PackageTests(unittest.TestCase):
         inputs = self.work / "inputs"
         inputs.mkdir()
         for index, row in enumerate(matrix["include"]):
-            destination = inputs / (
-                f"cix-kernel-build-{row['version']}-{row['board_package']}"
-                if row.get("dma350_restricted") else f"variant-{index}"
-            )
+            destination = inputs / f"variant-{index}"
             destination.mkdir()
             release = f"{row['pv']}-cix-{row['board_package']}"
             for kind in ("image", "headers", "libc-dev"):

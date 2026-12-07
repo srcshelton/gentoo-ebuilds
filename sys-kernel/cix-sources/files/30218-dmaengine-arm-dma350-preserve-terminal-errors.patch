@@ -1,0 +1,168 @@
+dmaengine: arm-dma350: preserve terminal channel errors across IRQ acknowledgement
+
+Read ERRINFO before clearing STAT_ERR. DMA-350 TRM 102482 issue 04
+section 5.6.3 reports the error on transition to DISABLED. STOP and
+DISABLE are ignored when issued to that already disabled channel.
+
+Recognize a disabled channel with a documented drained AXI bus error or
+a pre-transfer configuration/trigger selection error. Reject reserved
+status bits and unsupported error causes. A late terminal error may be
+acknowledged in the IRQ after a stop timeout: retain the evidence until
+the owner retries termination. Keep callbacks suppressed during this
+interval, and retain the existing quarantine on an unconfirmed stop.
+
+diff --git a/drivers/dma/arm-dma350.c b/drivers/dma/arm-dma350.c
+--- a/drivers/dma/arm-dma350.c
++++ b/drivers/dma/arm-dma350.c
+@@ -66,6 +66,9 @@
+ #define CH_STAT_DONE		BIT(16)
+ #define CH_STAT_INTR_ERR	BIT(1)
+ #define CH_STAT_INTR_DONE	BIT(0)
++/* Reserved bits read as zero (DMA-350 TRM, Table 6-9). */
++#define CH_STATUS_VALID		(GENMASK(26, 24) | GENMASK(21, 16) | \
++				 GENMASK(10, 8) | GENMASK(3, 0))
+ #define CH_STAT_INTR_MASK	GENMASK(10, 0)	/* All interrupt flag bits */
+ 
+ #define CH_INTREN		0x08
+@@ -142,6 +145,11 @@
+ #define TRIGIN_MODE_CMD			0	/* CMD mode */
+ #define TRIGIN_MODE_DMA_FLOW		2	/* DMA flow control */
+ #define TRIGIN_MODE_PERIPH_FLOW		3	/* Peripheral flow control */
++#define CH_ERRINFO_CFG_DETAIL	GENMASK(26, 24)
++#define CH_ERRINFO_BUS_DETAIL	GENMASK(18, 16)
++#define CH_ERRINFO_TRIGSEL	GENMASK(4, 2)
++#define CH_ERRINFO_CFGERR	BIT(1)
++#define CH_ERRINFO_BUSERR	BIT(0)
+ #define CH_ERRINFO_AXIRDPOISERR BIT(18)
+ #define CH_ERRINFO_AXIWRRESPERR BIT(17)
+ #define CH_ERRINFO_AXIRDRESPERR BIT(16)
+@@ -254,6 +262,7 @@ struct d350_chan {
+ 	bool irq_routed;
+ 	bool resources_allocated;
+ 	bool quiesce_failed;
++	bool late_error_quiesced;
+ 	/* Slave DMA configuration */
+ 	struct dma_slave_config slave_cfg;
+ 	u32 req_line;		/* DMA request/trigger line */
+@@ -701,16 +710,47 @@ static u32 d350_get_residue(struct d350_chan *dch)
+ 	return res << dch->desc->tsz;
+ }
+ 
++/*
++ * TRM 5.6.3: STAT_ERR is raised on entry to DISABLED. AXI bus errors
++ * drain outstanding transactions. Configuration and trigger-selection
++ * errors precede data transfer. Only accept those documented encodings.
++ */
++static bool d350_error_quiesced(struct d350_chan *dch, u32 errinfo)
++{
++	bool drained;
++
++	if (errinfo & CH_ERRINFO_BUS_DETAIL)
++		drained = (errinfo & ~CH_ERRINFO_BUS_DETAIL) == CH_ERRINFO_BUSERR;
++	else if (errinfo & CH_ERRINFO_CFG_DETAIL)
++		drained = (errinfo & ~CH_ERRINFO_CFG_DETAIL) == CH_ERRINFO_CFGERR;
++	else
++		drained = errinfo && !(errinfo & ~CH_ERRINFO_TRIGSEL);
++
++	return drained && !(readl(dch->base + CH_CMD) & CH_CMD_ENABLE);
++}
++
++static bool d350_stop_complete(struct d350_chan *dch, u32 status)
++{
++	if (status & ~CH_STATUS_VALID)
++		return false;
++	if (status & (CH_STAT_STOPPED | CH_STAT_DISABLED))
++		return true;
++	return (status & CH_STAT_ERR) &&
++		d350_error_quiesced(dch, readl(dch->base + CH_ERRINFO));
++}
++
+ static int d350_stop_channel(struct d350_chan *dch)
+ {
+ 	u32 status;
+ 	int ret;
+ 
+ 	lockdep_assert_held(&dch->vc.lock);
++	if (dch->late_error_quiesced)
++		return 0;
++
+ 	writel(CH_CMD_STOP, dch->base + CH_CMD);
+ 	ret = readl_poll_timeout_atomic(dch->base + CH_STATUS, status,
+-					status & (CH_STAT_STOPPED |
+-						  CH_STAT_DISABLED),
++					d350_stop_complete(dch, status),
+ 					1, 1000);
+ 	if (!ret)
+ 		return 0;
+@@ -718,7 +758,7 @@ static int d350_stop_channel(struct d350_chan *dch)
+ 	/* A disabled channel cannot fetch another linked command. */
+ 	writel(CH_CMD_DISABLE, dch->base + CH_CMD);
+ 	ret = readl_poll_timeout_atomic(dch->base + CH_STATUS, status,
+-					status & (CH_STAT_STOPPED | CH_STAT_DISABLED),
++					d350_stop_complete(dch, status),
+ 					1, 1000);
+ 	if (ret) {
+ 		/*
+@@ -770,6 +810,7 @@ static int d350_terminate_all(struct dma_chan *chan)
+ 		dch->status = DMA_COMPLETE;
+ 	}
+ discard:
++	dch->late_error_quiesced = false;
+ 	dch->quiesce_failed = false;
+ 	dch->period_idx = 0;
+ 
+@@ -939,7 +980,8 @@ static irqreturn_t d350_irq(int irq, void *data)
+ {
+ 	struct d350_chan *dch = data;
+ 	struct virt_dma_desc *vd;
+-	u32 ch_status, intr_flags;
++	u32 ch_status, intr_flags, errinfo = 0;
++	bool error_quiesced = false;
+ 	int ret;
+ 
+ 	/* Pair the interrupt snapshot and acknowledgement with its descriptor. */
+@@ -953,15 +995,25 @@ static irqreturn_t d350_irq(int irq, void *data)
+ 	 * STAT bits are at (INTR bit position + 16).
+ 	 */
+ 	intr_flags = ch_status & CH_STAT_INTR_MASK;
+-	if (!intr_flags) {
++	if (!intr_flags || (ch_status & ~CH_STATUS_VALID)) {
+ 		spin_unlock(&dch->vc.lock);
+ 		return IRQ_NONE;
+ 	}
+ 
++	/* W1C of STAT_ERR also clears CH_ERRINFO. */
++	if (dch->desc && (intr_flags & CH_STAT_INTR_ERR) &&
++	    (ch_status & CH_STAT_ERR)) {
++		errinfo = readl(dch->base + CH_ERRINFO);
++		error_quiesced = d350_error_quiesced(dch, errinfo);
++	}
++
+ 	/* Clear status flags to acknowledge interrupts (STAT = INTR << 16) */
+ 	writel_relaxed(intr_flags << 16, dch->base + CH_STATUS);
+ 
+ 	if (!dch->desc || dch->quiesce_failed) {
++		/* Preserve terminal evidence for this owner until terminate retries. */
++		if (dch->quiesce_failed && error_quiesced)
++			dch->late_error_quiesced = true;
+ 		spin_unlock(&dch->vc.lock);
+ 		return IRQ_HANDLED;
+ 	}
+@@ -969,8 +1021,6 @@ static irqreturn_t d350_irq(int irq, void *data)
+ 	vd = &dch->desc->vd;
+ 
+ 	if (intr_flags & CH_STAT_INTR_ERR) {
+-		u32 errinfo = readl_relaxed(dch->base + CH_ERRINFO);
+-
+ 		dev_err(dch->vc.chan.device->dev,
+ 			"DMA error on channel, errinfo=0x%08x\n", errinfo);
+ 
+@@ -982,7 +1032,7 @@ static irqreturn_t d350_irq(int irq, void *data)
+ 			vd->tx_result.result = DMA_TRANS_ABORTED;
+ 
+ 		dch->status = DMA_ERROR;
+-		ret = d350_stop_channel(dch);
++		ret = error_quiesced ? 0 : d350_stop_channel(dch);
+ 		vd->tx_result.residue = d350_get_residue(dch);
+ 		dch->residue = vd->tx_result.residue;
+ 		if (ret) {

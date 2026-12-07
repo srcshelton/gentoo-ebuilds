@@ -16,8 +16,7 @@ parser.add_argument("--initrd-sha256", required=True)
 parser.add_argument("--kernel-arg", action="append", default=[], help="one literal kernel argument, repeatable")
 parser.add_argument("output", type=Path, help="new EFI file; never overwrites a boot entry")
 args = parser.parse_args()
-if not re.fullmatch(r"(?:6\.18\.67|7\.3\.8)-cix-o6-acpi-fw1\.2-arm64"
-                    r"(?:-64k(?:-ssdt)?)?(?:-dma350-restricted)?", args.release):
+if not re.fullmatch(r"(?:6\.18\.67|7\.3\.8)-cix-o6-acpi-fw1\.2-arm64(?:-64k(?:-ssdt)?)?", args.release):
     parser.error("expected a 6.18.67 or 7.3.8 O6 firmware 1.2 ACPI release")
 if not re.fullmatch(r"[a-fA-F0-9]{4}-[a-fA-F0-9]{4}", args.esp_uuid):
     parser.error("expected a FAT filesystem UUID")

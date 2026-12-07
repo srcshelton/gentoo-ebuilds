@@ -1,0 +1,54 @@
+diff --git a/drivers/media/platform/cix/if/mvx_firmware.c b/drivers/media/platform/cix/if/mvx_firmware.c
+--- a/drivers/media/platform/cix/if/mvx_firmware.c
++++ b/drivers/media/platform/cix/if/mvx_firmware.c
+@@ -146,6 +146,36 @@ static void fw_unmap(struct mvx_fw *fw)
+     fw->ops.unmap_protocol(fw);
+ }
+ 
++static int fw_map_text(struct mvx_fw *fw, mvx_mmu_va va)
++{
++	size_t text_count = fw->fw_bin->nonsecure.text_cnt;
++	size_t i;
++	int ret;
++
++	if (text_count > fw->text->count)
++		return -EINVAL;
++
++	/*
++	 * The backing allocation rounds up to the host page size, but firmware
++	 * uses 4 KiB MVE pages. Mapping the padding as text can overlap its BSS.
++	 */
++	for (i = 0; i < text_count; i++) {
++		ret = mvx_mmu_map_pa(fw->mmu, va + i * MVE_PAGE_SIZE,
++				     fw->text->pages[i], MVE_PAGE_SIZE,
++				     MVX_ATTR_PRIVATE, MVX_ACCESS_EXECUTABLE);
++		if (ret)
++			goto unmap;
++	}
++
++	return 0;
++
++unmap:
++	if (i)
++		mvx_mmu_unmap_va(fw->mmu, va, i * MVE_PAGE_SIZE);
++
++	return ret;
++}
++
+ /**
+  * fw_map_core() - Map pages for the text and BSS segments for one core.
+  * @fw: Firmware instance to map.
+@@ -177,12 +207,7 @@ static int fw_map_core(struct mvx_fw *fw,
+         return ret;
+ 
+     /* Map text segment. */
+-    ret = mvx_mmu_map_pages(fw->mmu,
+-                fw_base + FW_TEXT_BASE_ADDR,
+-                fw->text,
+-                MVX_ATTR_PRIVATE,
+-                MVX_ACCESS_EXECUTABLE,
+-                NULL);
++    ret = fw_map_text(fw, fw_base + FW_TEXT_BASE_ADDR);
+     if (ret != 0)
+         return ret;
+ 

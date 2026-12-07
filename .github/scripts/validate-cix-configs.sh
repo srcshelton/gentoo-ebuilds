@@ -187,16 +187,6 @@ for symbol in \
 done
 
 run_kconfig_target allmod allmodconfig
-if [[ ${CIX_CI_DMA350_RESTRICTED:-false} == true ]]; then
-	build_dir=${build_root}/dma350-restricted
-	mkdir -p -- "${build_dir}"
-	cp -- "${build_root}/allmod/.config" "${build_dir}/.config"
-	"${source_dir}/scripts/config" --file "${build_dir}/.config" \
-		--enable ARM_DMA350 --enable ARM_DMA350_CIX_RESTRICTED
-	make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 olddefconfig
-	require_config "${build_dir}/.config" 'CONFIG_ARM_DMA350=y'
-	require_config "${build_dir}/.config" 'CONFIG_ARM_DMA350_CIX_RESTRICTED=y'
-fi
 require_config "${build_root}/allmod/.config" 'CONFIG_ARMCHINA_NPU_COMMON=m'
 require_config "${build_root}/allmod/.config" 'CONFIG_ARMCHINA_NPU=m'
 require_config "${build_root}/allmod/.config" 'CONFIG_ARMCHINA_NPU_R2P0=m'

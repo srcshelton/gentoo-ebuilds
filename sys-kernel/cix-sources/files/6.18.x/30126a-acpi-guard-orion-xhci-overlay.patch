@@ -1,0 +1,192 @@
+ACPI: require the selected replacement DSDT for Orion xHCI opt-in
+
+Admit S1XHCSCT from the verified built-in Orion full profile after
+ACPICA has installed the matching physical DSDT. Keep the other table
+upgrades available when the optional xHCI overlay fails admission.
+
+diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
+--- a/drivers/acpi/tables.c
++++ b/drivers/acpi/tables.c
+@@ -9,9 +9,11 @@
+ /* #define DEBUG */
+ #define pr_fmt(fmt) "ACPI: " fmt
+ 
++#include <crypto/sha2.h>
+ #include <linux/init.h>
+ #include <linux/kernel.h>
+ #include <linux/smp.h>
++#include <linux/sort.h>
+ #include <linux/string.h>
+ #include <linux/types.h>
+ #include <linux/irq.h>
+@@ -425,6 +427,107 @@ static DECLARE_BITMAP(acpi_initrd_installed, NR_ACPI_INITRD_TABLES);
+ static bool acpi_table_upgrade_disabled __initdata;
+ static char acpi_table_upgrade_exclude[ACPI_TABLE_UPGRADE_EXCLUDE_LEN] __initdata;
+ 
++static u8 orion_payload_hashes[NR_ACPI_INITRD_TABLES][SHA256_DIGEST_SIZE] __initdata;
++static unsigned int orion_payload_count __initdata;
++static acpi_physical_address orion_replacement_dsdt __initdata;
++
++static bool acpi_is_orion_xhci_overlay(const struct acpi_table_header *table)
++{
++	return ACPI_COMPARE_NAMESEG(table->signature, ACPI_SIG_SSDT) &&
++	       !memcmp(table->oem_id, "CIXTEK", ACPI_OEM_ID_SIZE) &&
++	       !memcmp(table->oem_table_id, "S1XHCSCT", ACPI_OEM_TABLE_ID_SIZE);
++}
++
++static void __init orion_hash_payload(const struct acpi_table_header *table,
++				      size_t size)
++{
++	struct sha256_ctx ctx;
++
++	/* These profile options neither contain AML nor select executable tables. */
++	if (ACPI_COMPARE_NAMESEG(table->signature, ACPI_SIG_IORT) ||
++	    ACPI_COMPARE_NAMESEG(table->signature, ACPI_SIG_PPTT) ||
++	    ACPI_COMPARE_NAMESEG(table->signature, "MPAM"))
++		return;
++
++	/*
++	 * Hash the executable inventory before exclusions so unrelated opt-outs
++	 * keep working. Ignore the compiler provenance and its checksum change.
++	 */
++	sha256_init(&ctx);
++	sha256_update(&ctx, (const u8 *)table,
++		      offsetof(struct acpi_table_header, checksum));
++	sha256_update(&ctx, (const u8 *)table->oem_id,
++		      offsetof(struct acpi_table_header, asl_compiler_id) -
++		      offsetof(struct acpi_table_header, oem_id));
++	sha256_update(&ctx, (const u8 *)(table + 1), size - sizeof(*table));
++	sha256_final(&ctx, orion_payload_hashes[orion_payload_count++]);
++}
++
++static int __init orion_compare_hashes(const void *left, const void *right)
++{
++	return memcmp(left, right, SHA256_DIGEST_SIZE);
++}
++
++static bool __init orion_verify_payload(void)
++{
++	/* Sorted per-table SHA-256 digests from the three maintained full profiles. */
++	static const u8 o6_fw12[] __initconst = {
++		0xc6, 0x5f, 0x24, 0x4c, 0x63, 0x6d, 0x46, 0x8d,
++		0x5a, 0x58, 0xd2, 0xa4, 0xb2, 0x05, 0x3e, 0x81,
++		0x99, 0xa8, 0xd5, 0x69, 0x88, 0x56, 0x2f, 0x86,
++		0xa5, 0x6f, 0x6b, 0x2e, 0xdf, 0x15, 0xb6, 0x20,
++	};
++	static const u8 o6_fw13[] __initconst = {
++		0x64, 0xbc, 0x34, 0x9e, 0xcb, 0xcf, 0x62, 0xdf,
++		0x59, 0x0d, 0xab, 0x8c, 0xa5, 0xa5, 0x98, 0xe7,
++		0xa6, 0xa2, 0x0a, 0x70, 0x5a, 0x44, 0x8b, 0xce,
++		0x9e, 0xb6, 0x90, 0x4c, 0xb3, 0xd6, 0x22, 0xab,
++	};
++	static const u8 o6n_fw12[] __initconst = {
++		0x20, 0xc2, 0xd7, 0x1f, 0x73, 0x01, 0x6b, 0x8e,
++		0x22, 0x00, 0x51, 0x4d, 0x61, 0xbe, 0x7a, 0x99,
++		0x28, 0xaa, 0x3b, 0x01, 0xb4, 0xa3, 0x1d, 0x4b,
++		0x17, 0x21, 0xcb, 0x0e, 0xdd, 0x30, 0x08, 0x85,
++	};
++	u8 digest[SHA256_DIGEST_SIZE];
++	const u8 *expected;
++
++	if (IS_ENABLED(CONFIG_ACPI_CIX_O6_FW12_UPGRADE_GUARD))
++		expected = o6_fw12;
++	else if (IS_ENABLED(CONFIG_ACPI_CIX_O6_FW13_UPGRADE_GUARD))
++		expected = o6_fw13;
++	else if (IS_ENABLED(CONFIG_ACPI_CIX_O6N_FW12_UPGRADE_GUARD))
++		expected = o6n_fw12;
++	else
++		return false;
++
++	sort(orion_payload_hashes, orion_payload_count,
++	     sizeof(*orion_payload_hashes), orion_compare_hashes, NULL);
++	sha256((const u8 *)orion_payload_hashes,
++	       orion_payload_count * sizeof(*orion_payload_hashes), digest);
++	return !memcmp(digest, expected, sizeof(digest));
++}
++
++static bool __init orion_xhci_overlay_admitted(void)
++{
++	unsigned int i;
++
++	if (!orion_replacement_dsdt)
++		return false;
++
++	/* ACPICA can decline even a physical override offered by the kernel. */
++	for (i = 0; i < ARRAY_SIZE(initial_tables); i++) {
++		const struct acpi_table_desc *desc = &initial_tables[i];
++
++		if (desc->address == orion_replacement_dsdt &&
++		    (desc->flags & ACPI_TABLE_ORIGIN_MASK) == ACPI_TABLE_ORIGIN_INTERNAL_PHYSICAL &&
++		    ACPI_COMPARE_NAMESEG(desc->signature.ascii, ACPI_SIG_DSDT))
++			return true;
++	}
++
++	return false;
++}
++
+ static int __init acpi_table_upgrade_setup(char *str)
+ {
+ 	if (!str)
+@@ -528,6 +631,7 @@ static bool __init acpi_table_upgrade_is_excluded(const char *prefix,
+ 
+ void __init acpi_table_upgrade(void)
+ {
++	bool orion_payload_verified = false;
+ 	void *data;
+ 	size_t size;
+ 	int sig, no, table_nr = 0, total_offset = 0;
+@@ -587,6 +691,8 @@ void __init acpi_table_upgrade(void)
+ 		}
+ 
+ 		table = file.data;
++		if (IS_ENABLED(CONFIG_ACPI_CIX_ORION_FULL_UPGRADE_GUARD))
++			orion_hash_payload(table, file.size);
+ 
+ 		if (excluded) {
+ 			pr_info("%4.4s ACPI table found in initrd [%s%s][0x%x] excluded by acpi_table_upgrade.exclude\n",
+@@ -632,6 +738,9 @@ void __init acpi_table_upgrade(void)
+ 	if (table_nr == 0)
+ 		return;
+ 
++	if (IS_ENABLED(CONFIG_ACPI_CIX_ORION_FULL_UPGRADE_GUARD))
++		orion_payload_verified = orion_verify_payload();
++
+ 	if (security_locked_down(LOCKDOWN_ACPI_TABLES)) {
+ 		pr_notice("kernel is locked down, ignoring table override\n");
+ 		return;
+@@ -670,6 +779,9 @@ void __init acpi_table_upgrade(void)
+ 		phys_addr_t slop, clen;
+ 		char *dest_p;
+ 
++		if (orion_payload_verified && ACPI_COMPARE_NAMESEG(src_p, ACPI_SIG_DSDT))
++			orion_replacement_dsdt = dest_addr;
++
+ 		total_offset += size;
+ 
+ 		while (size) {
+@@ -716,6 +828,12 @@ acpi_table_initrd_override(struct acpi_table_header *existing_table,
+ 
+ 		table_length = table->length;
+ 
++		/* The Orion overlay is admitted only after ACPICA selects the DSDT. */
++		if (acpi_is_orion_xhci_overlay(table)) {
++			acpi_os_unmap_memory(table, ACPI_HEADER_SIZE);
++			goto next_table;
++		}
++
+ 		/* Only override tables matched */
+ 		if (memcmp(existing_table->signature, table->signature, 4) ||
+ 		    memcmp(table->oem_id, existing_table->oem_id,
+@@ -777,6 +895,12 @@ static void __init acpi_table_initrd_scan(void)
+ 			acpi_os_unmap_memory(table, ACPI_HEADER_SIZE);
+ 			goto next_table;
+ 		}
++
++		if (acpi_is_orion_xhci_overlay(table) && !orion_xhci_overlay_admitted()) {
++			pr_info("Table Upgrade: skip [SSDT-CIXTEK-S1XHCSCT]: unverified Orion AML or inactive replacement DSDT\n");
++			acpi_os_unmap_memory(table, ACPI_HEADER_SIZE);
++			goto next_table;
++		}
+ 		/*
+ 		 * Mark the table to avoid being used in
+ 		 * acpi_table_initrd_override(). Though this is not possible

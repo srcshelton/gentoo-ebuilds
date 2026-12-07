@@ -586,6 +586,13 @@ if [[ $compile_acpi_tables == yes && -z $stop_before_patch ]]; then
 	fi
 	[[ -d ${T}/cix-acpi-table-upgrade ]] || fail "ACPI table compilation produced no cix-acpi-table-upgrade directory"
 
+	if [[ $acpi_table_profile == dsdt &&
+	      $(<"$ebuild") == *'/30126a-acpi-guard-orion-xhci-overlay.patch'* ]]; then
+		python3 "${script_dir}/check-orion-xhci-archive.py" \
+			"${S}/drivers/acpi/tables.c" "${T}/cix-acpi-table-upgrade" ||
+			fail "Orion xHCI admission hashes do not match the full profiles"
+	fi
+
 	mkdir -p -- "${S}/cix-acpi-table-upgrade"
 	cp -a -- "${T}/cix-acpi-table-upgrade"/. "${S}/cix-acpi-table-upgrade/"
 
