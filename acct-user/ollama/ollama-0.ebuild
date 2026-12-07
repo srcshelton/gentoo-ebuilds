@@ -5,7 +5,7 @@ EAPI=9
 
 inherit acct-user
 
-DESCRIPTION="user for ml-apps/ollama"
+DESCRIPTION="user for app-ml/ollama"
 
 ACCT_USER_ID=796  # Pre-standardisation
 #ACCT_USER_ID=562  # Official GID

@@ -308,6 +308,8 @@ used to build perl)
     * app-containers/slirp4netns replacement for app-containers/podman - see https://github.com/containers/podman/pull/16141
 * ~~app-containers/wa-linux-agent~~
 * app-ml/colibri
+* app-ml/ollama
+    * Machine Learning Large Language Model runner
 * dev-debug/filter-flags
     * Add means to confirm valid \*FLAGS from in-use compiler
 * app-shells/stdlib
@@ -377,8 +379,6 @@ used to build perl)
     * Add updated version
 * media-sound/logitechmediaserver-bin
     * Stuart Hickinbottom's Squeezebox Server ebuild, updated for Perl 5.22 and with minor optimisations
-* ml-apps/ollama
-    * Machine Learning Large Language Model runner
 * ~~net-libs/libhtp~~
     * ~~Add more recent libhtp-0.5.21 release, to prevent net-analyzer/suricata-3.1 from complaining about libhtp being too old~~
 * net-libs/libupnp

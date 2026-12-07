@@ -7,7 +7,7 @@ inherit acct-group
 
 IUSE="-compat"
 
-DESCRIPTION="group for ml-apps/ollama"
+DESCRIPTION="group for app-ml/ollama"
 
 ACCT_GROUP_ID=796  # Pre-standardisation
 #ACCT_GROUP_ID=562  # Official GID
