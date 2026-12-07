@@ -1,0 +1,240 @@
+ACPI: check the native namespace for Orion supplemental upgrades
+
+diff --git a/drivers/acpi/cix-orion-acpi-guard.c b/drivers/acpi/cix-orion-acpi-guard.c
+--- a/drivers/acpi/cix-orion-acpi-guard.c
++++ b/drivers/acpi/cix-orion-acpi-guard.c
+@@ -185,6 +185,107 @@ static const struct orion_acpi_profile orion_profiles[] __initconst = {
+ 	},
+ };
+ 
++/* Exact DSDT/board SSDT pairs from the stock firmware with its runtime
++ * fixups applied. Each also requires the CPU SSDT observed on stock O6.
++ * Grouping by pair keeps different firmware compositions from cross-matching.
++ */
++static const struct orion_acpi_sample o6_121_dsdt[] __initconst = {
++	{ .size = 72884, .sha = {
++		0xa3, 0x60, 0x3f, 0xa0, 0x8f, 0x65, 0x80, 0xe4,
++		0x1a, 0xbf, 0x1a, 0x47, 0xec, 0x8e, 0xde, 0x14,
++		0xfb, 0xea, 0xc4, 0xa3, 0xa2, 0x5a, 0x20, 0xe5,
++		0x41, 0xec, 0xff, 0xf4, 0xb9, 0x2a, 0x15, 0xbb,
++	} },
++};
++
++static const struct orion_acpi_sample o6n_121_dsdt[] __initconst = {
++	{ .size = 71872, .sha = {
++		0xc7, 0xa5, 0x23, 0x5e, 0xab, 0x0c, 0x89, 0xab,
++		0x31, 0xfa, 0x86, 0x57, 0xfe, 0x7d, 0x70, 0xdb,
++		0x9c, 0x41, 0x8b, 0x7c, 0x00, 0x7d, 0x29, 0x25,
++		0xc4, 0x2b, 0x09, 0x8a, 0x18, 0x90, 0xa1, 0x1d,
++	} },
++};
++
++static const struct orion_acpi_sample o6_130_dsdt[] __initconst = {
++	{ .size = 72545, .sha = {
++		0x80, 0x1e, 0x81, 0x3a, 0xba, 0x7f, 0x0a, 0x71,
++		0x5f, 0xdb, 0x04, 0xee, 0x5b, 0x99, 0xcf, 0x2d,
++		0x84, 0x7c, 0x79, 0xc2, 0xc4, 0x52, 0x9d, 0x43,
++		0xd8, 0x58, 0x1a, 0xeb, 0xd9, 0x74, 0x7f, 0x34,
++	} },
++};
++
++static const struct orion_acpi_sample o6_130_board[] __initconst = {
++	{ .size = 16059, .sha = {
++		0xb2, 0x39, 0x1f, 0xe9, 0x83, 0xf6, 0x18, 0x26,
++		0x6e, 0x2f, 0xd9, 0xe7, 0x23, 0x99, 0xa8, 0x67,
++		0x6a, 0x82, 0x10, 0x56, 0x8a, 0x11, 0x63, 0x3f,
++		0x0c, 0x44, 0x4f, 0x2c, 0xb3, 0x21, 0xd0, 0x6c,
++	} },
++};
++
++static const struct orion_acpi_sample o6n_130_dsdt[] __initconst = {
++	{ .size = 71533, .sha = {
++		0x79, 0xa6, 0xdb, 0x2c, 0xc2, 0x2e, 0x96, 0x2b,
++		0xfc, 0x0e, 0x55, 0x87, 0x10, 0xf6, 0x27, 0xad,
++		0x6b, 0xa9, 0xd4, 0x6a, 0x7f, 0xbb, 0xd6, 0x06,
++		0x85, 0x76, 0xa4, 0xd2, 0x00, 0xc3, 0x37, 0x8f,
++	} },
++};
++
++static const struct orion_acpi_sample o6n_130_board[] __initconst = {
++	{ .size = 12680, .sha = {
++		0x46, 0x2f, 0x37, 0xef, 0xcf, 0xe4, 0x27, 0xf1,
++		0xd7, 0xc5, 0xab, 0x7f, 0x66, 0x98, 0x94, 0xdb,
++		0xa7, 0x78, 0x76, 0x45, 0xb4, 0x96, 0x19, 0x8e,
++		0x2c, 0x3d, 0xee, 0x6e, 0x22, 0x65, 0xf6, 0x5d,
++	} },
++};
++
++static const struct orion_acpi_sample o6n_133_dsdt[] __initconst = {
++	{ .size = 71576, .sha = {
++		0x4c, 0xa2, 0x27, 0x0b, 0x32, 0xd2, 0x91, 0x3f,
++		0x97, 0xe2, 0xb1, 0xde, 0x6e, 0x63, 0x93, 0x22,
++		0x23, 0x3e, 0x6b, 0xec, 0x42, 0xb6, 0x87, 0xde,
++		0xa9, 0xc8, 0xd4, 0xd3, 0x5a, 0xa6, 0x95, 0x5f,
++	} },
++};
++
++static const struct orion_acpi_sample o6n_133_board[] __initconst = {
++	{ .size = 12950, .sha = {
++		0x92, 0x36, 0xbd, 0x03, 0x58, 0xc3, 0x78, 0x28,
++		0xfa, 0x5d, 0x3c, 0x1c, 0xcf, 0x24, 0xe6, 0x67,
++		0x59, 0xe2, 0x82, 0x9c, 0xff, 0x18, 0x5f, 0x14,
++		0x77, 0x7b, 0x8c, 0x73, 0x26, 0x8e, 0x1d, 0x60,
++	} },
++};
++
++#define SUPPLEMENTAL(dsdt, board) { .refs = { \
++	[ORION_DSDT] = REF(dsdt), [ORION_BOARD] = REF(board), \
++	[ORION_CPU] = REF(stock_cpu_ssdt), \
++} }
++
++static const struct orion_acpi_profile o6_fw12_supp[] __initconst = {
++	SUPPLEMENTAL(o6_121_dsdt, o6_fw12_board),
++	SUPPLEMENTAL(o6_fw12_dsdt, o6_fw12_board),
++};
++
++static const struct orion_acpi_profile o6_fw13_supp[] __initconst = {
++	SUPPLEMENTAL(o6_130_dsdt, o6_130_board),
++	SUPPLEMENTAL(o6_fw13_dsdt, o6_fw13_board),
++};
++
++static const struct orion_acpi_profile o6n_fw12_supp[] __initconst = {
++	SUPPLEMENTAL(o6n_121_dsdt, o6n_fw12_board),
++	SUPPLEMENTAL(o6n_fw12_dsdt, o6n_fw12_board),
++};
++
++static const struct orion_acpi_profile o6n_fw13_supp[] __initconst = {
++	SUPPLEMENTAL(o6n_130_dsdt, o6n_130_board),
++	SUPPLEMENTAL(o6n_133_dsdt, o6n_133_board),
++};
++
+ static const struct orion_acpi_profile *__init orion_full_profile(void)
+ {
+ 	if (IS_ENABLED(CONFIG_ACPI_CIX_O6_FW12_UPGRADE_GUARD))
+@@ -306,7 +407,7 @@ static u64 __init orion_dsdt_address(u64 addr, size_t len)
+ }
+ 
+ static const char *__init orion_check_xsdt(const struct acpi_table_header *xsdt, size_t len,
+-			      const struct orion_acpi_profile *profile)
++			      const struct orion_acpi_profile *profile, bool full)
+ {
+ 	const u8 *entry = (const u8 *)(xsdt + 1);
+ 	bool seen[ORION_TABLE_COUNT] = {};
+@@ -341,11 +442,11 @@ static const char *__init orion_check_xsdt(const struct acpi_table_header *xsdt,
+ 		} else if (!memcmp(header->signature, ACPI_SIG_PSDT, ACPI_NAMESEG_SIZE) ||
+ 			   !memcmp(header->signature, "OSDT", ACPI_NAMESEG_SIZE) ||
+ 			   !memcmp(header->signature, ACPI_SIG_DSDT, ACPI_NAMESEG_SIZE) ||
+-			   !memcmp(header->signature, "MPAM", ACPI_NAMESEG_SIZE)) {
++			   (full && !memcmp(header->signature, "MPAM", ACPI_NAMESEG_SIZE))) {
+ 			rejection = "unexpected native executable or MPAM table";
+-		} else if (!memcmp(header->signature, ACPI_SIG_IORT, ACPI_NAMESEG_SIZE)) {
++		} else if (full && !memcmp(header->signature, ACPI_SIG_IORT, ACPI_NAMESEG_SIZE)) {
+ 			index = ORION_IORT;
+-		} else if (!memcmp(header->signature, ACPI_SIG_PPTT, ACPI_NAMESEG_SIZE)) {
++		} else if (full && !memcmp(header->signature, ACPI_SIG_PPTT, ACPI_NAMESEG_SIZE)) {
+ 			index = ORION_PPTT;
+ 		}
+ 
+@@ -361,8 +462,8 @@ static const char *__init orion_check_xsdt(const struct acpi_table_header *xsdt,
+ 	}
+ 
+ 	if (!dsdt || !seen[ORION_BOARD] || !seen[ORION_CPU] ||
+-	    !seen[ORION_IORT] || !seen[ORION_PPTT])
+-		return "missing stock FADT, SSDT, IORT or PPTT";
++	    (full && (!seen[ORION_IORT] || !seen[ORION_PPTT])))
++		return full ? "missing stock FADT, SSDT, IORT or PPTT" : "missing stock FADT or SSDT";
+ 
+ 	header = orion_map_native(dsdt, sizeof(*header));
+ 	if (!header)
+@@ -376,18 +477,16 @@ static const char *__init orion_check_xsdt(const struct acpi_table_header *xsdt,
+ 	return rejection;
+ }
+ 
+-const char *__init acpi_cix_orion_full_upgrade_reject(const char **profile_name)
++static const char *__init orion_check_native(const struct orion_acpi_profile *profiles,
++					    unsigned int count, bool full)
+ {
+-	const struct orion_acpi_profile *profile = orion_full_profile();
+ 	struct acpi_table_header *xsdt;
+ 	struct acpi_table_rsdp *rsdp;
+ 	u64 addr;
+ 	size_t len;
+-	const char *reason;
++	const char *reason = "no matching native AML composition";
++	unsigned int i;
+ 
+-	*profile_name = profile ? profile->name : "Orion";
+-	if (!profile)
+-		return "no supported Orion profile selected";
+ 	if (!efi_enabled(EFI_CONFIG_TABLES) || !efi_enabled(EFI_MEMMAP) ||
+ 	    !efi.memmap.map || efi.memmap.desc_version != 1 ||
+ 	    efi.memmap.desc_size < sizeof(efi_memory_desc_t) ||
+@@ -395,7 +494,7 @@ const char *__init acpi_cix_orion_full_upgrade_reject(const char **profile_name)
+ 	    !efi.memmap.nr_map || efi.memmap.nr_map > ORION_MAX_EFI_DESCRIPTORS)
+ 		return "unsupported EFI ACPI configuration or memory map";
+ 
+-	if (orion_efi_range_type(ORION_GNVA, ORION_GNVL, false) != EFI_ACPI_MEMORY_NVS)
++	if (full && orion_efi_range_type(ORION_GNVA, ORION_GNVL, false) != EFI_ACPI_MEMORY_NVS)
+ 		return "native GNVA/GNVL lacks one EFI ACPI NVS descriptor";
+ 
+ 	addr = efi.acpi20;
+@@ -428,7 +527,48 @@ const char *__init acpi_cix_orion_full_upgrade_reject(const char **profile_name)
+ 	xsdt = orion_map_native(addr, len);
+ 	if (!xsdt)
+ 		return "unreadable native XSDT entries";
+-	reason = orion_check_xsdt(xsdt, len, profile);
++	for (i = 0; i < count; i++) {
++		reason = orion_check_xsdt(xsdt, len, &profiles[i], full);
++		if (!reason)
++			break;
++	}
+ 	early_memunmap(xsdt, len);
+ 	return reason;
+ }
++
++
++const char *__init acpi_cix_orion_full_upgrade_reject(const char **profile_name)
++{
++	const struct orion_acpi_profile *profile = orion_full_profile();
++
++	*profile_name = profile ? profile->name : "Orion";
++	if (!profile)
++		return "no supported Orion profile selected";
++	return orion_check_native(profile, 1, true);
++}
++
++const char *__init acpi_cix_orion_supplemental_upgrade_reject(const char **profile_name)
++{
++	*profile_name = "Orion";
++	/* Only the namespace actually selected by ACPICA may be admitted. */
++	if (IS_ENABLED(CONFIG_ACPI_CUSTOM_DSDT) || acpi_gbl_do_not_use_xsdt)
++		return "alternate DSDT or root table selected";
++
++	if (IS_ENABLED(CONFIG_ACPI_CIX_O6_FW12_SUPPLEMENTAL_GUARD)) {
++		*profile_name = "O6 firmware 1.2";
++		return orion_check_native(o6_fw12_supp, ARRAY_SIZE(o6_fw12_supp), false);
++	}
++	if (IS_ENABLED(CONFIG_ACPI_CIX_O6_FW13_SUPPLEMENTAL_GUARD)) {
++		*profile_name = "O6 firmware 1.3";
++		return orion_check_native(o6_fw13_supp, ARRAY_SIZE(o6_fw13_supp), false);
++	}
++	if (IS_ENABLED(CONFIG_ACPI_CIX_O6N_FW12_SUPPLEMENTAL_GUARD)) {
++		*profile_name = "O6N firmware 1.2";
++		return orion_check_native(o6n_fw12_supp, ARRAY_SIZE(o6n_fw12_supp), false);
++	}
++	if (IS_ENABLED(CONFIG_ACPI_CIX_O6N_FW13_SUPPLEMENTAL_GUARD)) {
++		*profile_name = "O6N firmware 1.3";
++		return orion_check_native(o6n_fw13_supp, ARRAY_SIZE(o6n_fw13_supp), false);
++	}
++	return "no supported supplemental profile selected";
++}
+diff --git a/drivers/acpi/cix-orion-acpi-guard.h b/drivers/acpi/cix-orion-acpi-guard.h
+--- a/drivers/acpi/cix-orion-acpi-guard.h
++++ b/drivers/acpi/cix-orion-acpi-guard.h
+@@ -5,5 +5,6 @@
+ #include <linux/init.h>
+ 
+ const char *__init acpi_cix_orion_full_upgrade_reject(const char **profile_name);
++const char *__init acpi_cix_orion_supplemental_upgrade_reject(const char **profile_name);
+ 
+ #endif

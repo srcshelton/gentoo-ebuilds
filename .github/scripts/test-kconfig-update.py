@@ -76,6 +76,11 @@ class CommandLineTests(unittest.TestCase):
             f"ACPI_CIX_{profile}_UPGRADE_GUARD"
             for profile in ("O6_FW12", "O6_FW13", "O6N_FW12")
         )
+        supplemental = tuple(
+            f"ACPI_CIX_{board}_FW{family}_SUPPLEMENTAL_GUARD"
+            for board in ("O6", "O6N")
+            for family in ("12", "13")
+        )
         packaged_root = Path("/usr/src/linux")
         with tempfile.TemporaryDirectory() as directory:
             tree = Path(directory)
@@ -102,7 +107,7 @@ class CommandLineTests(unittest.TestCase):
                 ("o6-acpi", "1.2", None, None, "n", ()),
                 ("o6-dt", "1.2", None, None, "n", ()),
             ):
-                symbols = (*guards, veto) if expected_veto is not None else guards
+                symbols = (*guards, *supplemental, veto) if expected_veto is not None else guards
                 (tree / "Kconfig").write_text(
                     "".join(f"config {symbol}\n\tbool\n" for symbol in symbols)
                 )
@@ -142,6 +147,16 @@ class CommandLineTests(unittest.TestCase):
                         )
                         resolved = dict(updates)
                         self.assertEqual(resolved.get(veto), expected_veto)
+                        if expected_veto == "y" and mode == "ssdt":
+                            board = profile.split("-")[0].upper()
+                            family = firmware.replace(".", "")
+                            expected_supp = (f"ACPI_CIX_{board}_FW{family}_SUPPLEMENTAL_GUARD",)
+                        else:
+                            expected_supp = ()
+                        self.assertEqual(
+                            tuple(guard for guard in supplemental if resolved.get(guard) == "y"),
+                            expected_supp,
+                        )
                         self.assertEqual(
                             tuple(guard for guard in guards if resolved[guard] == "y"),
                             expected_guards,

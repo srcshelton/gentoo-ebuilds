@@ -568,6 +568,10 @@ jobs:
             python3 .github/scripts/cix-sources/test-sensor-supplies.py "${source_dir}"
           fi
 
+          if grep -Fq '/30126c-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-orion-acpi-firmware-veto.py "${source_dir}"
+          fi
+
           if grep -Fq '90221-arm64-require-orion-hifi5-exclusion-before-image-load.patch' "${KERNEL_EBUILD}"; then
             cc -std=gnu11 -Wall -Wextra -Werror -I"${source_dir}/include" \
               .github/scripts/cix-sources/test-orion-hifi5-policy.c -o "${work_root}/test-orion-hifi5"
@@ -1022,7 +1026,22 @@ jobs:
             o6n-acpi/1.2/dsdt) expected_guard=ACPI_CIX_O6N_FW12_UPGRADE_GUARD ;;
             */dsdt) echo "::error::Unknown full ACPI profile" >&2; exit 1 ;;
           esac
-          for guard in ACPI_CIX_O6_FW12_UPGRADE_GUARD ACPI_CIX_O6_FW13_UPGRADE_GUARD ACPI_CIX_O6N_FW12_UPGRADE_GUARD; do
+          guards=(ACPI_CIX_O6_FW12_UPGRADE_GUARD ACPI_CIX_O6_FW13_UPGRADE_GUARD ACPI_CIX_O6N_FW12_UPGRADE_GUARD)
+          if grep -Fq '/30126c-' "${KERNEL_EBUILD}"; then
+            require_config 'CONFIG_ACPI_CIX_ORION_NATIVE_GUARD=y'
+            guards+=(ACPI_CIX_O6_FW12_SUPPLEMENTAL_GUARD ACPI_CIX_O6_FW13_SUPPLEMENTAL_GUARD
+                     ACPI_CIX_O6N_FW12_SUPPLEMENTAL_GUARD ACPI_CIX_O6N_FW13_SUPPLEMENTAL_GUARD)
+            if [[ ${ACPI_TABLE_UPGRADE_MODE} == ssdt ]]; then
+              case "${BOARD_PROFILE}/${FIRMWARE_PROFILE}" in
+                o6-acpi/1.2) expected_guard=ACPI_CIX_O6_FW12_SUPPLEMENTAL_GUARD ;;
+                o6-acpi/1.3) expected_guard=ACPI_CIX_O6_FW13_SUPPLEMENTAL_GUARD ;;
+                o6n-acpi/1.2) expected_guard=ACPI_CIX_O6N_FW12_SUPPLEMENTAL_GUARD ;;
+                o6n-acpi/1.3) expected_guard=ACPI_CIX_O6N_FW13_SUPPLEMENTAL_GUARD ;;
+                *) echo "::error::Unknown supplemental ACPI profile" >&2; exit 1 ;;
+              esac
+            fi
+          fi
+          for guard in "${guards[@]}"; do
             if [[ "${guard}" == "${expected_guard}" ]]; then
               require_config "CONFIG_${guard}=y"
             else

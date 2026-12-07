@@ -441,6 +441,8 @@ src_prepare() {
 		"${FILESDIR}"/7.3.x/30126-acpi-wire-orion-full-upgrade-guard.patch
 		"${FILESDIR}"/7.3.x/30126a-acpi-guard-orion-xhci-overlay.patch
 		"${FILESDIR}"/7.3.x/30126b-acpi-honor-orion-firmware-veto.patch
+		"${FILESDIR}"/30126c-acpi-check-orion-supplemental-native-namespace.patch
+		"${FILESDIR}"/7.3.x/30126d-acpi-wire-orion-supplemental-admission.patch
 		"${FILESDIR}"/30127-acpi-thermal-filter-orion-o6-ectz-zero-readings.patch
 		"${FILESDIR}"/30128-acpi-thermal-retain-downstream-improvements.patch
 		"${FILESDIR}"/7.3.x/30129-7.3.8-thermal-cix-add-safe-ipa-support.patch

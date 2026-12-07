@@ -12,8 +12,8 @@ for `1.3` (`fw1.3`). The 1.3 replacement DSDT was derived from 1.3.1.
 The published 1.3.1 and 1.3.2 DSDTs are byte-identical on each board, as
 are the O6N board SSDTs. The O6 full board SSDT incorporates the shared
 RTS5453 interrupts from 1.3.2. Firmware 1.3.0 has a different DSDT and
-board resources. Point releases outside the stated baselines have no
-independent qualification.
+board resources. The supplemental admission checks below also cover stock
+point releases with a verified combination of native AML tables.
 The version-family selector in `kconfig_update.py` also accepts custom
 version strings. Confirm the actual ACPI layout before selecting a profile.
 Custom firmware that already supplies these corrections normally
@@ -335,19 +335,33 @@ built-in profile. This applies to both full and SSDT-only profiles, including
 O6N firmware 1.3. The built-in loader returns before scanning the archive.
 An external initrd remains available for normal boot. Loading external ACPI
 tables requires the kernel configuration that selects the external archive.
-Stock firmware and firmware built with fixes disabled normally omit the marker.
-If fixes-enabled firmware fails to publish it, Linux follows the same path.
-A full profile still needs matching native table fingerprints and EFI NVS
-coverage. The xHCI supplemental table also needs an admitted full composition
-and selection of its matching replacement DSDT. An SSDT-only package omits
-that xHCI table and does not use the full-profile fingerprint check.
+When firmware omits the GUID, Linux checks the boot-native tables before
+reading the packaged archive. For a supplemental profile it follows the EFI
+root and FADT, verifies the DSDT and board SSDT against an approved pair for
+the selected board and family, and verifies the complete CPU SSDT. An extra
+executable table, a duplicate, an unknown combination, or an alternate
+DSDT or root causes Linux to skip the whole packaged profile. A filename
+exclusion takes effect only after admission. The boot log gives the reason
+when a profile is skipped.
 
-Check the native namespace before combining supplemental tables with custom
-firmware. In the reviewed O6 1.3.3 fixes-enabled image the native DSDT already
-defines `\_SB.DSUP`, `\_SB.CI70` and `\_SB.MMHB`, which overlap O6DSUP and
-O6BPERF. The corresponding fixes-disabled image also defines DSUP, even
-though the device is disabled. The stock 1.3.3 image lacks all three names.
-Use the one-boot off control below when compatibility is uncertain.
+The supplemental checks cover nine distinct stock DSDT and board-SSDT pairs
+from O6 and O6N firmware 1.2.1–1.2.4 and 1.3.0–1.3.3. The complete native
+table set was observed on O6 1.2.4. For the other profiles, offline checks
+used vendor images and the expected firmware table fixups. At boot, the
+actual table bytes must match, including the CPU SSDT produced by firmware.
+A fixes-disabled build with a recognized, compatible composition takes the
+same path as stock.
+
+In the reviewed O6 1.3.3 fixes-disabled build, the native DSDT defines
+`\_SB.DSUP` even though the device is disabled. The fixes-enabled DSDT also
+defines `\_SB.CI70` and `\_SB.MMHB`. These definitions overlap O6DSUP and
+O6BPERF. The supplemental check skips both compositions when the GUID is
+absent, including an older fixes-enabled build that predates the GUID.
+
+Full profiles retain their additional topology and EFI NVS checks.
+S1XHCSCT remains exclusive to a verified full composition for which ACPICA
+selected the matching replacement DSDT. The independent external-archive
+route and the manual one-boot controls below remain available.
 
 The configuration helper enables `CONFIG_ACPI_CIX_ORION_PACKAGED_UPGRADE`
 when the selected built-in source is the matching board/firmware/mode list

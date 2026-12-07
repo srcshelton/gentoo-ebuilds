@@ -2923,6 +2923,7 @@ def build_config_updates(
     else:
         raise ValueError(f"unknown ACPI table-upgrade mode: {acpi_table_upgrade}")
 
+    packaged_archive = False
     if symbol_types.get(ORION_PACKAGED_UPGRADE_SYMBOL) == "bool":
         packaged_archive = uses_orion_packaged_acpi_archive(
             kernel_tree,
@@ -2941,6 +2942,16 @@ def build_config_updates(
         if symbol_types.get(guard) == "bool":
             guarded_full = profile == board and firmware == family and acpi_table_upgrade == "dsdt"
             updates.append((guard, "y" if guarded_full else "n"))
+
+    for board in ("o6", "o6n"):
+        for family in ("1.2", "1.3"):
+            guard = f"ACPI_CIX_{board.upper()}_FW{family.replace('.', '')}_SUPPLEMENTAL_GUARD"
+            if symbol_types.get(guard) == "bool":
+                selected = (
+                    packaged_archive and acpi_table_upgrade == "ssdt"
+                    and profile == f"{board}-acpi" and firmware == family
+                )
+                updates.append((guard, "y" if selected else "n"))
 
     diagnostic_updates: dict[str, str] = {}
     for profile_updates in (
