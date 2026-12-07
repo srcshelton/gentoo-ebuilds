@@ -65,8 +65,8 @@ diff --git a/drivers/firmware/arm_scmi/driver.c b/drivers/firmware/arm_scmi/driv
 +		scmi_dev->handle = scmi_handle_get(dev);
 +		/*
 +		 * Normal and DEBUG_TEST_DRIVER_REMOVE teardown release devres
-+		 * while the parent link is held. Failed probe calls clear_handle
-+		 * in DRIVER_NOT_BOUND before dropping the link.
++		 * while the parent link is held. DRIVER_NOT_BOUND disarms the
++		 * action and releases the handle before dropping that link.
 +		 */
 +		if (scmi_dev->handle &&
 +		    devm_add_action_or_reset(dev, scmi_release_perf_handle, scmi_dev))
@@ -92,6 +92,16 @@ diff --git a/drivers/firmware/arm_scmi/driver.c b/drivers/firmware/arm_scmi/driv
  			ret = 0;
  	}
  
+@@ -2894,6 +2932,9 @@ static int scmi_bus_notifier(struct notifier_block *nb,
+ 		status = "about to be BOUND.";
+ 		break;
+ 	case BUS_NOTIFY_DRIVER_NOT_BOUND:
++		/* The action also belongs to the supplier's module. */
++		if (sdev->protocol_id == SCMI_PROTOCOL_PERF)
++			devm_remove_action_nowarn(&sdev->dev, scmi_release_perf_handle, sdev);
+ 		scmi_clear_handle(sdev);
+ 		status = "NOT BOUND.";
+ 		break;
 diff --git a/drivers/firmware/arm_scmi/transports/mailbox.c b/drivers/firmware/arm_scmi/transports/mailbox.c
 --- a/drivers/firmware/arm_scmi/transports/mailbox.c
 +++ b/drivers/firmware/arm_scmi/transports/mailbox.c
@@ -564,7 +574,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  
 +	if (genpd->leaf && !try_module_get(genpd->leaf->owner)) {
 +		genpd_free_dev_data(dev, gpd_data);
-+		return -ENODEV;
++		return -EPROBE_DEFER;
 +	}
 +
  	gpd_data->cpu = genpd_get_cpu(genpd, base_dev);
