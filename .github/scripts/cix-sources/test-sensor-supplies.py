@@ -21,7 +21,6 @@ SUPPORT = r"""
 #define IS_ERR(ptr) ((uintptr_t)(ptr) >= (uintptr_t)-4095)
 #define dev_err(dev, ...) ((void)(dev))
 #define dev_warn(dev, ...) ((void)(dev))
-#define dev_err_probe(dev, ret, ...) ((void)(dev), (ret))
 
 enum { IMGS_POWER_ENABLE, IMGS_POWER_REST, IMGS_POWER_MCLK, IMGS_POWER_PWDN,
        IMGS_POWER_AVDD, IMGS_POWER_DVDD, IMGS_POWER_VIO };
@@ -32,6 +31,14 @@ union acpi_object { int type; struct { int type; int count; } package; };
 struct acpi_device { struct fwnode_handle *node; };
 struct fwnode_handle { enum property props[2]; bool is_of; };
 struct device { struct fwnode_handle fwnode; };
+
+static int dev_err_probe(const struct device *dev, int err, const char *fmt, ...)
+{
+    (void)dev;
+    (void)fmt;
+    return err;
+}
+
 struct regulator { int votes, enables, disables, error; };
 struct armcb_camera_inst { int *rst_gpio, *pwn_gpio, *mclk; };
 struct armcb_imgsens_subdev {
