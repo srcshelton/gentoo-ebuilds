@@ -1,0 +1,20 @@
+--- a/c/coli
++++ b/c/coli
+@@ -3718,5 +3718,6 @@
+ def cmd_ui(a):
+     """the chat UI (ui/server.py) against a running gateway (`coli serve`), the browser
+     opened on it once it answers"""
+-    cands = [os.path.join(HERE, "ui", "server.py"),
++    cands = [os.path.join(_LIBEXEC, "ui", "server.py"),
++             os.path.join(HERE, "ui", "server.py"),
+              os.path.join(os.path.dirname(os.path.abspath(HERE)), "ui", "server.py")]
+@@ -3755,7 +3756,8 @@
+ def cmd_web(a):
+     """serve + open the dashboard in the browser once the API answers."""
+     need_model(a.model)
+     # Same two layouts openai_server.py resolves: next to this script (release
+     # archive / installed tree) or one level up (source checkout, where this is c/coli).
+-    cands = [os.path.join(HERE, "web", "dist"),
++    cands = [os.path.join(_LIBEXEC, "web", "dist"),
++             os.path.join(HERE, "web", "dist"),
+              os.path.join(os.path.dirname(os.path.abspath(HERE)), "web", "dist")]
