@@ -1,0 +1,92 @@
+ACPI: apply the supplemental check to the selected packaged Orion profile
+
+diff --git a/drivers/acpi/Kconfig b/drivers/acpi/Kconfig
+--- a/drivers/acpi/Kconfig
++++ b/drivers/acpi/Kconfig
+@@ -392,18 +392,22 @@ config ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD
+ 
+ 	  See Documentation/admin-guide/acpi/initrd_table_override.rst for details
+ 
+-config ACPI_CIX_ORION_FULL_UPGRADE_GUARD
++config ACPI_CIX_ORION_NATIVE_GUARD
+ 	bool
+ 	select CRYPTO_LIB_SHA256
+ 
++config ACPI_CIX_ORION_FULL_UPGRADE_GUARD
++	bool
++	select ACPI_CIX_ORION_NATIVE_GUARD
++
+ choice
+-	prompt "CIX Orion built-in full ACPI upgrade profile"
++	prompt "CIX Orion built-in ACPI upgrade profile"
+ 	depends on ARM64 && EFI && ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD
+ 	default ACPI_CIX_ORION_FULL_UPGRADE_UNGUARDED
+ 	help
+-	  Select a matching guard for the Orion full built-in initrd only.
+-	  The guard skips the whole built-in upgrade if the boot-native
+-	  firmware has unexpected ACPI tables or an invalid NVS descriptor.
++	  Select the matching board, firmware family and packaged ACPI profile.
++	  The supplemental guard checks the native executable table inventory.
++	  The full guard also verifies topology tables and the EFI NVS range.
+ 
+ config ACPI_CIX_ORION_FULL_UPGRADE_UNGUARDED
+ 	bool "Other ACPI table upgrade profile"
+@@ -420,10 +424,27 @@ config ACPI_CIX_O6N_FW12_UPGRADE_GUARD
+ 	bool "Orion O6N firmware 1.2 full"
+ 	select ACPI_CIX_ORION_FULL_UPGRADE_GUARD
+ 
++config ACPI_CIX_O6_FW12_SUPPLEMENTAL_GUARD
++	bool "Orion O6 firmware 1.2 supplemental"
++	depends on ACPI_CIX_ORION_PACKAGED_UPGRADE
++
++config ACPI_CIX_O6_FW13_SUPPLEMENTAL_GUARD
++	bool "Orion O6 firmware 1.3 supplemental"
++	depends on ACPI_CIX_ORION_PACKAGED_UPGRADE
++
++config ACPI_CIX_O6N_FW12_SUPPLEMENTAL_GUARD
++	bool "Orion O6N firmware 1.2 supplemental"
++	depends on ACPI_CIX_ORION_PACKAGED_UPGRADE
++
++config ACPI_CIX_O6N_FW13_SUPPLEMENTAL_GUARD
++	bool "Orion O6N firmware 1.3 supplemental"
++	depends on ACPI_CIX_ORION_PACKAGED_UPGRADE
++
+ endchoice
+ 
+ config ACPI_CIX_ORION_PACKAGED_UPGRADE
+ 	bool "CIX Orion packaged built-in ACPI upgrade"
++	select ACPI_CIX_ORION_NATIVE_GUARD
+ 	depends on ARM64 && EFI && ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD
+ 	help
+ 	  Select this for built-in full or supplemental ACPI table upgrades
+diff --git a/drivers/acpi/Makefile b/drivers/acpi/Makefile
+--- a/drivers/acpi/Makefile
++++ b/drivers/acpi/Makefile
+@@ -18,7 +18,7 @@ tables.o: $(src)/../../include/$(CONFIG_ACPI_CUSTOM_DSDT_FILE) ;
+ endif
+ 
+ obj-$(CONFIG_ACPI)		+= tables.o
+-obj-$(CONFIG_ACPI_CIX_ORION_FULL_UPGRADE_GUARD) += cix-orion-acpi-guard.o
++obj-$(CONFIG_ACPI_CIX_ORION_NATIVE_GUARD) += cix-orion-acpi-guard.o
+ 
+ #
+ # ACPI Core Subsystem (Interpreter)
+diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
+--- a/drivers/acpi/tables.c
++++ b/drivers/acpi/tables.c
+@@ -661,6 +661,15 @@ void __init acpi_table_upgrade(void)
+ 				return;
+ 			}
+ 			pr_info("Table Upgrade: %s full admitted\n", profile);
++		} else if (IS_ENABLED(CONFIG_ACPI_CIX_ORION_PACKAGED_UPGRADE)) {
++			const char *profile, *reason;
++
++			reason = acpi_cix_orion_supplemental_upgrade_reject(&profile);
++			if (reason) {
++				pr_warn("Table Upgrade: %s supplemental skipped: %s\n", profile, reason);
++				return;
++			}
++			pr_info("Table Upgrade: %s supplemental admitted\n", profile);
+ 		}
+ 		data = __initramfs_start;
+ 		size = __initramfs_size;

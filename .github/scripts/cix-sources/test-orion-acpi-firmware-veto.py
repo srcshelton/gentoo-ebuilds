@@ -104,14 +104,19 @@ struct acpi_table_header { char signature[4], oem_id[6], oem_table_id[8]; u32 le
 struct cpio_data { void *data; size_t size; const char *name; };
 static const char table_sigs[][4] = { "SSDT" };
 static struct cpio_data acpi_initrd_files[NR_ACPI_INITRD_TABLES];
-static struct acpi_table_header archive_table = { .signature = "SSDT", .length = sizeof(archive_table) };
+static struct acpi_table_header archive_tables[] = {
+    { .signature = "SSDT", .oem_table_id = "FIRST", .length = sizeof(struct acpi_table_header) },
+    { .signature = "SSDT", .oem_table_id = "SECOND", .length = sizeof(struct acpi_table_header) },
+};
 static char __initramfs_start[2], external_initrd[2];
 static unsigned long __initramfs_size = sizeof(__initramfs_start);
 static unsigned long initrd_start, initrd_end;
-static unsigned char installed_table[sizeof(archive_table)];
+static unsigned char installed_table[sizeof(archive_tables)];
 static unsigned long acpi_tables_addr, all_tables_size;
-static bool acpi_table_upgrade_disabled, reject_full, saw_manual_off;
-static unsigned int guard_calls, archive_reads, table_allocations, payload_hashes, payload_checks;
+static bool acpi_table_upgrade_disabled, reject_native, saw_manual_off;
+static unsigned int full_calls, supplemental_calls, archive_reads, table_allocations;
+static unsigned int payload_hashes, payload_checks;
+static const char *acpi_table_upgrade_exclude;
 static unsigned long orion_replacement_dsdt;
 
 #define ACPI_SIG_DSDT "DSDT"
@@ -122,7 +127,6 @@ static void *first_archive;
 
 #define pr_info(format, ...) (saw_manual_off |= strstr(format, "disabled by acpi_table_upgrade=off") != NULL)
 #define pr_warn(...) ((void)0)
-#define acpi_table_upgrade_is_excluded(...) false
 #define security_locked_down(...) false
 #define acpi_table_checksum(...) 0
 #define arch_reserve_mem_area(...) ((void)0)
@@ -139,25 +143,36 @@ static void *early_memremap(phys_addr_t address, unsigned long size)
 static unsigned long memblock_phys_alloc_range(unsigned long size, unsigned long align,
                                                unsigned long start, unsigned long end)
 {
-    assert(size == sizeof(archive_table));
+    assert(size == sizeof(archive_tables[0]) || size == sizeof(archive_tables));
     table_allocations++;
     return PAGE_SIZE;
 }
 
 static const char *acpi_cix_orion_full_upgrade_reject(const char **profile)
 {
-    guard_calls++;
+    full_calls++;
     *profile = "test profile";
-    return reject_full ? "fixture rejected" : NULL;
+    return reject_native ? "fixture rejected" : NULL;
+}
+
+static const char *acpi_cix_orion_supplemental_upgrade_reject(const char **profile)
+{
+    supplemental_calls++;
+    *profile = "test supplemental";
+    return reject_native ? "unsupported native tuple" : NULL;
 }
 
 static struct cpio_data find_cpio_data(const char *path, void *data, size_t size, long *offset)
 {
     assert(strcmp(path, ACPI_TABLE_UPGRADE_PATH) == 0);
-    if (archive_reads++ == 0) {
+    static const char *const names[] = { "first.aml", "second.aml" };
+    unsigned int index = archive_reads++;
+    if (index == 0)
         first_archive = data;
+    if (index < ARRAY_SIZE(archive_tables)) {
+        assert(size > 0 && data == (char *)first_archive + index);
         *offset = 1;
-        return (struct cpio_data){ &archive_table, sizeof(archive_table), "fixture.aml" };
+        return (struct cpio_data){ &archive_tables[index], sizeof(archive_tables[index]), names[index] };
     }
     return (struct cpio_data){ 0 };
 }
@@ -173,7 +188,7 @@ static unsigned char known_record[16] = { 1, 0, 0, 0, 16, 0, 0, 0, 1 };
 static unsigned char unknown_record[16] = { 2, 0, 0, 0, 16, 0, 0, 0, 128 };
 static unsigned char malformed_record[1];
 
-static void check(bool matching_guid, void *record, bool off, bool reject)
+static void check(bool matching_guid, void *record, bool off, bool reject, bool exclude_first)
 {
     efi_config_table_t entries[] = {
         { .guid = marker_guid, .table = record },
@@ -188,8 +203,10 @@ static void check(bool matching_guid, void *record, bool off, bool reject)
     initrd_end = initrd_start + sizeof(external_initrd);
     first_archive = NULL;
     all_tables_size = acpi_tables_addr = 0;
-    guard_calls = archive_reads = table_allocations = payload_hashes = payload_checks = 0;
-    reject_full = reject;
+    full_calls = supplemental_calls = archive_reads = table_allocations = 0;
+    payload_hashes = payload_checks = 0;
+    reject_native = reject;
+    acpi_table_upgrade_exclude = exclude_first ? "/kernel/firmware/acpi/first.aml" : "";
     saw_manual_off = false;
     efi_orion_builtin_acpi_veto = false;
     ordinary_efi_entries = 0;
@@ -202,33 +219,45 @@ static void check(bool matching_guid, void *record, bool off, bool reject)
     assert(acpi_table_upgrade_setup(off ? "off" : "on") == 0);
     acpi_table_upgrade();
 
-    bool suppressed = !off && recognized;
-    bool check_fingerprints = !off && !suppressed && CONFIG_ACPI_CIX_ORION_FULL_UPGRADE_GUARD;
-    bool admit = !off && !suppressed && !(check_fingerprints && reject);
+    bool allowed = !off && !recognized;
+    bool full = allowed && CONFIG_ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD &&
+                CONFIG_ACPI_CIX_ORION_FULL_UPGRADE_GUARD;
+    bool supplemental = allowed && CONFIG_ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD &&
+                        CONFIG_ACPI_CIX_ORION_PACKAGED_UPGRADE && !full;
+    bool admit = allowed && !((full || supplemental) && reject);
     assert(saw_manual_off == off);
-    assert(guard_calls == (unsigned int)check_fingerprints);
+    assert(full_calls == (unsigned int)full && supplemental_calls == (unsigned int)supplemental);
     assert(table_allocations == (unsigned int)admit);
-    assert(payload_hashes == (unsigned int)(admit && check_fingerprints));
-    assert(payload_checks == payload_hashes);
-    assert(archive_reads == (admit ? 2u : 0u));
+    assert(payload_hashes == (admit && full ? ARRAY_SIZE(archive_tables) : 0));
+    assert(payload_checks == (unsigned int)(admit && full));
+    assert(archive_reads == (admit ? ARRAY_SIZE(archive_tables) + 1 : 0));
     if (admit) {
+        size_t first = exclude_first ? 1 : 0;
+        size_t expected = (ARRAY_SIZE(archive_tables) - first) * sizeof(archive_tables[0]);
         assert(first_archive == (CONFIG_ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD
                                 ? __initramfs_start : external_initrd));
-        assert(memcmp(installed_table, &archive_table, sizeof(archive_table)) == 0);
+        assert(all_tables_size == expected);
+        assert(memcmp(installed_table, &archive_tables[first], expected) == 0);
+    } else {
+        assert(first_archive == NULL && all_tables_size == 0 && acpi_tables_addr == 0);
     }
+    assert(initrd_start == (uintptr_t)external_initrd);
+    assert(initrd_end == initrd_start + sizeof(external_initrd));
 }
 
 int main(void)
 {
-    check(false, NULL, false, false);
-    check(false, known_record, false, true);
-    check(true, known_record, false, false);
-    check(true, NULL, false, false);
-    check(true, (void *)1, false, false);
-    check(true, unknown_record, false, false);
-    check(true, malformed_record, false, false);
-    check(true, known_record, true, false);
-    check(false, NULL, true, false);
+    check(false, NULL, false, false, false);
+    check(false, NULL, false, false, true);
+    check(false, known_record, false, true, false);
+    check(false, known_record, false, true, true);
+    check(true, known_record, false, false, false);
+    check(true, NULL, false, false, false);
+    check(true, (void *)1, false, true, true);
+    check(true, unknown_record, false, false, false);
+    check(true, malformed_record, false, false, false);
+    check(true, known_record, true, true, true);
+    check(false, NULL, true, true, false);
     return 0;
 }
 """
@@ -251,12 +280,16 @@ def main(tree):
     marker_def = definitions(efi + "\n" + header, "EFI_ORION_BUILTIN_ACPI_VETO_GUID")
     test = "\n".join((FIXTURE, marker_def, latch[0], function(efi, "efi_config_parse_tables"),
                       function(acpi, "acpi_table_upgrade_setup"),
+                      function(acpi, "acpi_table_upgrade_token_eq"),
+                      function(acpi, "acpi_table_upgrade_token_matches"),
+                      function(acpi, "acpi_table_upgrade_is_excluded"),
                       function(acpi, "acpi_table_upgrade"), CASES))
 
     profiles = {
         "Orion full": (1, 1, 1),
         "Orion supplemental": (1, 1, 0),
-        "generic built-in": (1, 0, 0),
+        "custom or mixed built-in": (1, 0, 0),
+        "custom full built-in retaining full guard": (1, 0, 1),
         "external": (0, 0, 0),
     }
     options = (
