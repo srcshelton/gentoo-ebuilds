@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the actual ACPI camera-link and clock ownership functions."""
+import os
 import pathlib
 import re
 import subprocess
@@ -483,14 +484,14 @@ for root in ROOTS:
         source = work / 'test.c'
         binary = work / 'test'
         source.write_text('\n'.join([PROLOGUE, *functions, TEST]))
-        subprocess.run(['clang', '-DCONFIG_ACPI', '-std=gnu11', '-Wall', '-Werror',
+        subprocess.run([os.environ.get('CC', 'cc'), '-DCONFIG_ACPI', '-std=gnu11', '-Wall', '-Werror',
                         '-fsanitize=address,undefined', str(source), '-o', str(binary)], check=True)
         subprocess.run([str(binary)], check=True)
         active = '\tfwnode_links_purge(&acpi_dev->fwnode);'
         assert functions[-1].count(active) == 1
         functions[-1] = functions[-1].replace(active, '')
         source.write_text('\n'.join([PROLOGUE, *functions, TEST]))
-        subprocess.run(['clang', '-DCONFIG_ACPI', '-std=gnu11', '-Wall', '-Werror',
+        subprocess.run([os.environ.get('CC', 'cc'), '-DCONFIG_ACPI', '-std=gnu11', '-Wall', '-Werror',
                         '-Wno-unused-function', '-fsanitize=address,undefined',
                         str(source), '-o', str(binary)], check=True)
         failure = subprocess.run([str(binary)], capture_output=True)
