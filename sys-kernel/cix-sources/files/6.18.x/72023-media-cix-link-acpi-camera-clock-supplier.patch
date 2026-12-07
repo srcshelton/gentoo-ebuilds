@@ -2,10 +2,10 @@ The CIX ACPI bridge sees platform consumers during its one-shot scan.
 Orion camera mclk entries belong to I2C clients, which may be created
 later or replaced when an adapter is rebound.
 
-Publish verified camera CLKT dependencies before registering the I2C
-client. The driver core resolves the firmware edge when both physical
-devices exist and orders probing, power management and removal. Keep
-the firmware clock lookup name and release each acquired reference
+Publish the validated camera CLKT dependency before every physical
+client registration when fw_devlink is enabled. The driver core resolves
+it when both devices exist and applies the selected fw_devlink policy.
+Use the firmware clock lookup name and release the acquired reference
 with the physical I2C client.
 
 Purge pending fwnode links in the ACPI device release path so an edge
@@ -22,6 +22,21 @@ diff --git a/drivers/acpi/scan.c b/drivers/acpi/scan.c
  	acpi_free_properties(acpi_dev);
  	acpi_free_pnp_ids(&acpi_dev->pnp);
  	acpi_free_power_resources_lists(acpi_dev);
+diff --git a/drivers/base/core.c b/drivers/base/core.c
+--- a/drivers/base/core.c
++++ b/drivers/base/core.c
+@@ -1782,6 +1782,11 @@ static bool fw_devlink_is_permissive(void)
+ 	return fw_devlink_flags == FW_DEVLINK_FLAGS_PERMISSIVE;
+ }
+ 
++bool fw_devlink_is_enabled(void)
++{
++	return fw_devlink_flags != 0;
++}
++
+ bool fw_devlink_is_strict(void)
+ {
+ 	return fw_devlink_strict && !fw_devlink_is_permissive();
 diff --git a/drivers/i2c/i2c-core-acpi.c b/drivers/i2c/i2c-core-acpi.c
 --- a/drivers/i2c/i2c-core-acpi.c
 +++ b/drivers/i2c/i2c-core-acpi.c
@@ -159,7 +174,7 @@ diff --git a/drivers/soc/cix/cix-acpi-resource-lookup.c b/drivers/soc/cix/cix-ac
  
  #define CIX_CLKDEV_CON_ID_LEN	32
  
-@@ -535,6 +536,86 @@ static struct device *cix_acpi_clock_supplier(void)
+@@ -535,6 +536,90 @@ static struct device *cix_acpi_clock_supplier(void)
  	return dev;
  }
  
@@ -196,7 +211,8 @@ diff --git a/drivers/soc/cix/cix-acpi-resource-lookup.c b/drivers/soc/cix/cix-ac
 +	int ret;
 +
 +	if (!adev || !adev->status.present ||
-+	    !acpi_dev_hid_uid_match(adev, "CIXH3024", NULL))
++	    (!acpi_dev_hid_uid_match(adev, "CIXH3024", "0") &&
++	     !acpi_dev_hid_uid_match(adev, "CIXH3024", "1")))
 +		return 0;
 +
 +	status = acpi_get_handle(adev->handle, "CLKT", &clkt);
@@ -225,6 +241,9 @@ diff --git a/drivers/soc/cix/cix-acpi-resource-lookup.c b/drivers/soc/cix/cix-ac
 +	struct acpi_device *supplier;
 +	int ret;
 +
++	if (!fw_devlink_is_enabled())
++		return 0;
++
 +	ret = cix_acpi_camera_mclk_present(adev);
 +	if (ret <= 0)
 +		return ret;
@@ -246,6 +265,17 @@ diff --git a/drivers/soc/cix/cix-acpi-resource-lookup.c b/drivers/soc/cix/cix-ac
  static int cix_acpi_resource_bridge_probe(struct platform_device *pdev)
  {
  	struct cix_acpi_bridge bridge = {
+diff --git a/include/linux/fwnode.h b/include/linux/fwnode.h
+--- a/include/linux/fwnode.h
++++ b/include/linux/fwnode.h
+@@ -254,6 +254,7 @@ int fwnode_link_add(struct fwnode_handle *con, struct fwnode_handle *sup,
+ void fwnode_links_purge(struct fwnode_handle *fwnode);
+ void fw_devlink_purge_absent_suppliers(struct fwnode_handle *fwnode);
+ void fw_devlink_refresh_fwnode(struct fwnode_handle *fwnode);
++bool fw_devlink_is_enabled(void);
+ bool fw_devlink_is_strict(void);
+ 
+ #endif
 diff --git a/include/linux/soc/cix/acpi-resource-lookup.h b/include/linux/soc/cix/acpi-resource-lookup.h
 new file mode 100644
 --- /dev/null

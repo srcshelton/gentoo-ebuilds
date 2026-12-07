@@ -14,6 +14,7 @@ ROOTS = [pathlib.Path(arg) for arg in sys.argv[1:]]
 BRIDGE = 'drivers/soc/cix/cix-acpi-resource-lookup.c'
 SENSOR = 'drivers/media/platform/cix/armcb-isp/sensor/armcb_sensor.c'
 I2C = 'drivers/i2c/i2c-core-acpi.c'
+CORE = 'drivers/base/core.c'
 SCAN = 'drivers/acpi/scan.c'
 
 
@@ -48,6 +49,14 @@ PROLOGUE = r'''
 #define to_acpi_device(dev) ((struct acpi_device *)((char *)(dev) - offsetof(struct acpi_device, dev)))
 #define IS_ERR_VALUE(x) ((uintptr_t)(x) >= (uintptr_t)-4095)
 #define ACPI_COMPANION(dev) ((dev)->acpi)
+#define __init
+#define DL_FLAG_INFERRED 1U
+#define DL_FLAG_SYNC_STATE_ONLY 2U
+#define DL_FLAG_AUTOPROBE_CONSUMER 4U
+#define DL_FLAG_PM_RUNTIME 8U
+#define DL_FLAG_CYCLE 16U
+#define FWLINK_FLAG_CYCLE 1U
+#define guard(kind) mock_guard
 #define IS_ERR(x) ((uintptr_t)(x) >= (uintptr_t)-4095)
 #define PTR_ERR(x) ((int)(intptr_t)(x))
 #define PTR_ERR_OR_ZERO(x) (IS_ERR(x) ? PTR_ERR(x) : 0)
@@ -55,6 +64,7 @@ PROLOGUE = r'''
 typedef void *acpi_handle;
 typedef int acpi_status;
 struct acpi_buffer { int length; void *pointer; };
+typedef uint8_t u8;
 typedef uint32_t u32;
 union acpi_object {
     int type;
@@ -63,13 +73,14 @@ union acpi_object {
     struct { int type; char *pointer; u32 length; } string;
     struct { int type; acpi_handle handle; } reference;
 };
-struct device { struct acpi_device *acpi; } client;
+struct fwnode_handle { struct acpi_device *owner; };
+struct device { struct acpi_device *acpi; struct fwnode_handle *fwnode; } client;
 struct acpi_device {
     struct { bool present; } status;
-    const char *hid;
+    const char *hid, *uid;
     acpi_handle handle;
     struct device dev;
-    int fwnode;
+    struct fwnode_handle fwnode;
     struct pnp_id_list { int dummy; } pnp;
     struct { struct { bool ignore_parent; } flags; } power;
     bool enumerated;
@@ -83,9 +94,15 @@ struct armcb_imgsens_subdev {
 };
 
 static union acpi_object fields[3], entry, object;
-static bool has_package, missing_supplier, skip_client;
+static bool has_package, missing_supplier;
 static int refs, additions, clock_gets, clock_puts, devm_gets, action_error;
-static int lookup_error, aml_error, link_error, registrations, log_errors;
+static int lookup_error, aml_error, link_error, log_errors;
+static int fwnode_link_lock, consumer_visits, supplier_visits, callback_calls, registrations;
+static bool supplier_physical, skip_client;
+static u32 managed_flags;
+static void fw_devlink_link_device(struct device *dev);
+static inline u32 fw_devlink_get_flags(u8 flags);
+bool fw_devlink_is_enabled(void);
 static int release_count;
 static bool pending_edge, releasing_supplier;
 static struct clk *clock_result;
@@ -95,8 +112,8 @@ static void *release_data;
 static bool acpi_dev_hid_uid_match(struct acpi_device *adev, const char *hid,
                                   const char *uid)
 {
-    assert(!uid);
-    return !strcmp(adev->hid, hid);
+    assert(uid);
+    return !strcmp(adev->hid, hid) && !strcmp(adev->uid, uid);
 }
 
 static acpi_status acpi_get_handle(acpi_handle parent, const char *name,
@@ -137,13 +154,48 @@ static void *acpi_fwnode_handle(struct acpi_device *adev)
     return &adev->fwnode;
 }
 
-static int fwnode_link_add(void *consumer, void *provide, int flags)
+static int fwnode_link_add(struct fwnode_handle *consumer, struct fwnode_handle *provide, int flags)
 {
     assert(consumer == &client.acpi->fwnode && provide == &supplier.fwnode && refs == 1 && !flags);
     ++additions;
     if (!link_error)
         pending_edge = true;
     return link_error;
+}
+
+static void mock_guard(int *lock)
+{
+    assert(lock == &fwnode_link_lock);
+}
+
+static void fw_devlink_parse_fwtree(struct fwnode_handle *fwnode)
+{
+    assert(fwnode == client.fwnode || fwnode == &supplier.fwnode);
+    ++callback_calls;
+}
+
+static void mock_convert_edge(void)
+{
+    if (pending_edge && supplier_physical) {
+        pending_edge = false;
+        managed_flags = fw_devlink_get_flags(0);
+    }
+}
+
+static void __fw_devlink_link_to_consumers(struct device *dev)
+{
+    assert(dev == &client || dev == &supplier.dev);
+    ++consumer_visits;
+    if (dev == &supplier.dev)
+        mock_convert_edge();
+}
+
+static void __fw_devlink_link_to_suppliers(struct device *dev, struct fwnode_handle *node)
+{
+    assert(node == dev->fwnode);
+    ++supplier_visits;
+    if (dev == &client)
+        mock_convert_edge();
 }
 
 static bool acpi_quirk_skip_i2c_client_enumeration(struct acpi_device *adev)
@@ -162,7 +214,14 @@ static void *i2c_new_client_device(struct i2c_adapter *adap, struct i2c_board_in
 {
     assert(adap == &adapter && arg == &info && client.acpi->enumerated);
     ++registrations;
+    fw_devlink_link_device(&client);
     return &client;
+}
+
+static void mock_remove_client(void)
+{
+    managed_flags = 0;
+    client.acpi->enumerated = false;
 }
 
 static void dev_warn(struct device *dev, const char *fmt, int ret)
@@ -209,7 +268,7 @@ static struct acpi_device *releasing_device(void)
     return releasing_supplier ? &supplier : client.acpi;
 }
 
-static void fwnode_links_purge(int *fwnode)
+static void fwnode_links_purge(struct fwnode_handle *fwnode)
 {
     assert(fwnode == &releasing_device()->fwnode);
     pending_edge = false;
@@ -253,6 +312,12 @@ int main(void)
     first.handle = &first;
     second.handle = &second;
     first.hid = second.hid = "CIXH3024";
+    first.uid = "0";
+    second.uid = "1";
+    first.fwnode.owner = &first;
+    second.fwnode.owner = &second;
+    supplier.fwnode.owner = &supplier;
+    supplier.dev.fwnode = &supplier.fwnode;
     fields[0].integer.type = ACPI_TYPE_INTEGER;
     fields[0].integer.value = 0x48;
     fields[1].string.type = ACPI_TYPE_STRING;
@@ -272,6 +337,8 @@ int main(void)
     assert(armcb_imgsens_get_mclk(&sensor) == 0);
     assert(devm_gets == 1 && additions == 0 && clock_gets == 0);
     client.acpi = &first;
+    client.fwnode = &first.fwnode;
+    assert(cix_acpi_register_camera_clock(NULL) == 0);
     supplier.status.present = true;
     first.status.present = false;
     assert(cix_acpi_camera_mclk_present(&first) == 0);
@@ -279,6 +346,9 @@ int main(void)
     first.hid = "OTHER";
     assert(cix_acpi_camera_mclk_present(&first) == 0);
     first.hid = "CIXH3024";
+    first.uid = "2";
+    assert(cix_acpi_camera_mclk_present(&first) == 0);
+    first.uid = "0";
     has_package = false;
     assert(cix_acpi_camera_mclk_present(&first) == 0);
     has_package = true;
@@ -318,8 +388,35 @@ int main(void)
     i2c_acpi_register_device(&adapter, &first, &info);
     assert(additions == 1 && !registrations && !first.enumerated && log_errors == 2);
     link_error = 0;
+
+    assert(fw_devlink_get_flags(0) == FW_DEVLINK_FLAGS_RPM);
     i2c_acpi_register_device(&adapter, &first, &info);
-    assert(additions == 2 && registrations == 1 && first.enumerated && refs == 0);
+    assert(additions == 2 && registrations == 1 && callback_calls == 1);
+    assert(pending_edge && !managed_flags && !refs);
+    supplier_physical = true;
+    fw_devlink_link_device(&supplier.dev);
+    assert(!pending_edge && managed_flags == FW_DEVLINK_FLAGS_RPM);
+
+    mock_remove_client();
+    i2c_acpi_register_device(&adapter, &first, &info);
+    assert(additions == 3 && registrations == 2 && callback_calls == 3);
+    assert(!pending_edge && managed_flags == FW_DEVLINK_FLAGS_RPM);
+
+    mock_remove_client();
+    assert(fw_devlink_setup("off") == 0);
+    i2c_acpi_register_device(&adapter, &first, &info);
+    assert(additions == 3 && registrations == 3 && callback_calls == 3);
+    assert(!pending_edge && !managed_flags);
+
+    mock_remove_client();
+    assert(fw_devlink_setup("permissive") == 0);
+    assert(fw_devlink_is_permissive());
+    i2c_acpi_register_device(&adapter, &first, &info);
+    assert(additions == 4 && registrations == 4 && callback_calls == 4);
+    assert(!pending_edge && managed_flags == FW_DEVLINK_FLAGS_PERMISSIVE);
+    assert(fw_devlink_setup("on") == 0);
+    assert(fw_devlink_get_flags(0) == FW_DEVLINK_FLAGS_ON);
+    assert(fw_devlink_setup("rpm") == 0);
 
     clock_result = NULL;
     assert(armcb_imgsens_get_mclk(&sensor) == -EPROBE_DEFER);
@@ -337,10 +434,12 @@ int main(void)
     assert(clock_puts == 3);
 
     client.acpi = &second;
+    client.fwnode = &second.fwnode;
     fields[0].integer.value = 0x4a;
     fields[2].reference.handle = second.handle;
+    supplier_physical = false;
     i2c_acpi_register_device(&adapter, &second, &info);
-    assert(additions == 3 && registrations == 2 && second.enumerated && refs == 0);
+    assert(additions == 5 && registrations == 5 && refs == 0);
     assert(armcb_imgsens_get_mclk(&sensor) == 0 && release_action && refs == 0);
     mock_unbind();
     assert(clock_puts == 4);
@@ -355,7 +454,7 @@ int main(void)
     releasing_supplier = true;
     acpi_device_release(&supplier.dev);
     assert(!pending_edge && release_count == 2);
-    puts("camera CLKT validation, I2C enumeration, allocation retry, pending edge removal and clk ownership passed");
+    puts("camera CLKT validation, native fw_devlink modes, pending edge removal and clk ownership passed");
 }
 '''
 
@@ -363,13 +462,22 @@ for root in ROOTS:
     bridge = (root / BRIDGE).read_text()
     sensor = (root / SENSOR).read_text()
     i2c = (root / I2C).read_text()
+    core = (root / CORE).read_text()
     scan = (root / SCAN).read_text()
+    start = core.index('#define FW_DEVLINK_FLAGS_PERMISSIVE')
+    end = core.index('static int __init fw_devlink_setup', start)
+    flag_definitions = core[start:end]
+    driver_core = [function(core, name) for name in (
+        'fw_devlink_setup', 'fw_devlink_get_flags', 'fw_devlink_is_permissive', 'fw_devlink_is_enabled',
+        'fw_devlink_link_device',
+    )]
     functions = [function(bridge, name) for name in (
         'cix_clock_entry_valid', 'cix_acpi_camera_clk_entries',
         'cix_acpi_camera_mclk_present', 'cix_acpi_register_camera_clock',
     )] + [function(sensor, name) for name in (
         'armcb_imgsens_put_mclk', 'armcb_imgsens_get_acpi_mclk', 'armcb_imgsens_get_mclk',
-    )] + [function(i2c, 'i2c_acpi_register_device'), function(scan, 'acpi_device_release')]
+    )] + [flag_definitions, *driver_core, function(i2c, 'i2c_acpi_register_device'),
+          function(scan, 'acpi_device_release')]
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
         source = work / 'test.c'
