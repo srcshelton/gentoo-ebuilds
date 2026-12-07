@@ -545,6 +545,7 @@ src_prepare() {
 		"${FILESDIR}"/72015-media-cix-harden-armcb-isp-v4l2-streaming.patch
 		"${FILESDIR}"/72020-media-cix-harden-armcb-isp-dma-legacy-abi.patch
 		"${FILESDIR}"/72022-media-cix-handle-subdevice-probe-deferral.patch
+		"${FILESDIR}"/7.3.x/72023-media-cix-link-acpi-camera-clock-supplier.patch
 		"${FILESDIR}"/7.3.x/72025-media-cix-coordinate-ddr-low-power-with-isp.patch
 		"${FILESDIR}"/72030-media-cix-port-isp-to-linux-7.2.patch
 		"${FILESDIR}"/7.3.x/72031-media-cix-use-current-rcu-free-head.patch
