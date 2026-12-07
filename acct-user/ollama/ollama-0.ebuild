@@ -14,7 +14,7 @@ ACCT_USER_HOME=/var/lib/ollama
 ACCT_USER_HOME_PERMS=0750
 ACCT_USER_GROUPS=( ollama )
 
-IUSE="-compat cuda"
+IUSE="-compat cuda rocm vulkan"
 
 acct-user_add_deps
 
@@ -22,12 +22,23 @@ RDEPEND+="
 	cuda? (
 		acct-group/video
 	)
+	rocm? (
+		acct-group/video
+	)
+	vulkan? (
+		acct-group/render
+	)
 "
 
 pkg_setup() {
 	# sci-ml/ollama[cuda]
-	if use cuda; then
+	if use cuda || use rocm; then
 		ACCT_USER_GROUPS+=( video )
+	fi
+
+	# sci-ml/ollama[vulkan]
+	if use vulkan; then
+		ACCT_USER_GROUPS+=( render )
 	fi
 
 	if use compat; then
