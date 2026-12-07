@@ -427,6 +427,7 @@ src_prepare() {
 		"${FILESDIR}"/30124-acpi-check-orion-native-full-profile-tables.patch
 		"${FILESDIR}"/6.18.x/30125-6.18.65-acpi-table-upgrade-add-disable-and-exclude-options.patch
 		"${FILESDIR}"/6.18.x/30126-acpi-wire-orion-full-upgrade-guard.patch
+	"${FILESDIR}"/30126a-acpi-guard-orion-xhci-overlay.patch
 		"${FILESDIR}"/6.18.x/30127-acpi-thermal-filter-orion-o6-ectz-zero-readings.patch
 		"${FILESDIR}"/6.18.x/30128-6.18.58-acpi-thermal-retain-downstream-improvements.patch
 		"${FILESDIR}"/6.18.x/30129-6.18.67-thermal-cix-add-safe-ipa-support.patch

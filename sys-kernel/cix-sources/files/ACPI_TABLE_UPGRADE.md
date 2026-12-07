@@ -357,6 +357,16 @@ leading slash. Linux logs every excluded file. `O6TZSNS.aml` contains the
 supplemental O6 SoC/board sensors; `O6ECTZ.aml` contains the separate EC
 critical trip, so the two thermal changes can be isolated independently.
 
+On Linux 6.18.67 and 7.3.8, `S1XHCSCT.aml` requires the matching Orion
+built-in full-profile guard, the verified executable AML in that archive,
+and the replacement DSDT selected by ACPICA. Excluding `DSDT.aml` or
+building with a different executable table set skips the xHCI overlay.
+The remaining requested table upgrades follow their existing admission
+rules. `acpi_table_upgrade.exclude=S1XHCSCT.aml` still removes only the
+xHCI overlay. The guard covers the packaged overlay and its boot-time
+composition. Independently authored or dynamically loaded AML can supply
+its own properties.
+
 On maintained Linux 6.18 and 7.3, leave PCIe translation and ATS at kernel
 defaults. Omit the retired `arm-smmu-v3.cix_sky1_pcie_quirks` and
 `arm-smmu-v3.cix_sky1_pcie_ats_override` options from new boot entries.
