@@ -335,8 +335,19 @@ built-in profile. This applies to both full and SSDT-only profiles, including
 O6N firmware 1.3. The built-in loader returns before scanning the archive.
 An external initrd remains available for normal boot. Loading external ACPI
 tables requires the kernel configuration that selects the external archive.
-Without the marker, the existing full-profile admission checks still apply.
-Firmware and packaged AML equivalence requires separate verification.
+Stock firmware and firmware built with fixes disabled normally omit the marker.
+If fixes-enabled firmware fails to publish it, Linux follows the same path.
+A full profile still needs matching native table fingerprints and EFI NVS
+coverage. The xHCI supplemental table also needs an admitted full composition
+and selection of its matching replacement DSDT. An SSDT-only package omits
+that xHCI table and does not use the full-profile fingerprint check.
+
+Check the native namespace before combining supplemental tables with custom
+firmware. In the reviewed O6 1.3.3 fixes-enabled image the native DSDT already
+defines `\_SB.DSUP`, `\_SB.CI70` and `\_SB.MMHB`, which overlap O6DSUP and
+O6BPERF. The corresponding fixes-disabled image also defines DSUP, even
+though the device is disabled. The stock 1.3.3 image lacks all three names.
+Use the one-boot off control below when compatibility is uncertain.
 
 The configuration helper enables `CONFIG_ACPI_CIX_ORION_PACKAGED_UPGRADE`
 when the selected built-in source is the matching board/firmware/mode list
@@ -346,9 +357,10 @@ disabled for custom archives, combined source lists, and external-only setups.
 Firmware publishes the veto as UEFI configuration table GUID
 `afd4f104-b31c-4204-9ab2-64d099ec7928`. The version 1 record is 16 bytes in
 little-endian order and contains a 32-bit version of 1, a 32-bit size of 16 and
-64-bit flags equal to 1. The presence of the GUID suppresses the packaged
-archive even if the corresponding record is malformed or its version is
-unknown.
+64-bit flags equal to 1. The GUID permanently means that Linux must suppress
+the packaged profile. The kernel checks for its presence without dereferencing
+the payload, including when the payload is unreadable or its version is unknown.
+Future semantics that could permit the packaged profile require a different GUID.
 
 To disable all initramfs ACPI table upgrades for one boot, add:
 

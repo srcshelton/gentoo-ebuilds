@@ -466,6 +466,9 @@ src_prepare() {
 		"${FILESDIR}"/60050-usb-xhci-plat-add-acpi-cadence-stream-context-opt-in.patch
 		"${FILESDIR}"/6.18.x/60060-usb-cdns3-publish-role-switch-after-controller-setup.patch
 		"${FILESDIR}"/6.18.x/60061-usb-cdnsp-pci-own-core-per-bind.patch
+		"${FILESDIR}"/6.18.x/60062-usb-cdns3-preserve-role-switch-errors.patch
+		"${FILESDIR}"/6.18.x/60063-usb-cdns3-pass-resume-power-loss-snapshot.patch
+		"${FILESDIR}"/6.18.x/60064-usb-cdns3-avoid-recursive-runtime-resume.patch
 		"${FILESDIR}"/70020-drm-cix-gate-virtual-encoder-build.patch
 		# CIX-QUESTIONED-PATCH: optional extra DPTX stream-clock policy.
 		"${FILESDIR}"/6.18.x/70030-drm-cix-dptx-make-extra-stream-clocks-optional.patch
@@ -526,7 +529,9 @@ src_prepare() {
 		"${FILESDIR}"/72010-media-cix-harden-armcb-isp-platform-subdevices.patch
 		"${FILESDIR}"/72015-media-cix-harden-armcb-isp-v4l2-streaming.patch
 		"${FILESDIR}"/72020-media-cix-harden-armcb-isp-dma-legacy-abi.patch
+		"${FILESDIR}"/6.18.x/72023-media-cix-link-acpi-camera-clock-supplier.patch
 		"${FILESDIR}"/6.18.x/72025-media-cix-coordinate-ddr-low-power-with-isp.patch
+		"${FILESDIR}"/72026-media-cix-reject-unavailable-declared-sensor-supplies.patch
 		"${FILESDIR}"/6.18.x/73050-sound-soc-cix-harden-audio-paths.patch
 		"${FILESDIR}"/6.18.x/73060-sound-cix-declare-runtime-provider-dependencies.patch
 		"${FILESDIR}"/73066-sound-soc-cix-serialize-single-channel-stream-control.patch

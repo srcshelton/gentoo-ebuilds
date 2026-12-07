@@ -1,0 +1,76 @@
+usb: cdns3: use one power-loss snapshot per resume
+
+Use the same marker sample to restore platform and PHY state and
+to recover the core and role. Callers without platform recovery
+continue to take a single sample before core resume.
+
+diff --git a/drivers/usb/cdns3/cdns3-plat.c b/drivers/usb/cdns3/cdns3-plat.c
+--- a/drivers/usb/cdns3/cdns3-plat.c
++++ b/drivers/usb/cdns3/cdns3-plat.c
+@@ -400,6 +400,7 @@ static int cdns3_controller_resume(struct device *dev, pm_message_t msg)
+ {
+ 	struct cdns *cdns = dev_get_drvdata(dev);
+ 	unsigned long flags;
++	bool power_lost;
+ 	int ret, rollback_ret;
+ 
+ 	if (!READ_ONCE(cdns->in_lpm))
+@@ -410,7 +411,8 @@ static int cdns3_controller_resume(struct device *dev, pm_message_t msg)
+ 	if (ret)
+ 		goto err_enter_low_power;
+ 
+-	if (cdns_power_is_lost(cdns)) {
++	power_lost = cdns_power_is_lost(cdns);
++	if (power_lost) {
+ 		ret = cdns3_restore_platform(cdns);
+ 		if (ret)
+ 			goto err_enter_low_power;
+@@ -428,7 +430,7 @@ static int cdns3_controller_resume(struct device *dev, pm_message_t msg)
+ 	if (ret)
+ 		goto err_enter_low_power;
+ 
+-	ret = cdns_resume(cdns);
++	ret = cdns_resume(cdns, power_lost);
+ 	if (ret)
+ 		goto err_enter_low_power;
+ 
+@@ -478,7 +480,7 @@ static int cdns3_plat_suspend(struct device *dev)
+ 
+ 	ret = cdns3_controller_suspend(dev, PMSG_SUSPEND);
+ 	if (ret) {
+-		cdns_resume(cdns);
++		cdns_resume(cdns, cdns_power_is_lost(cdns));
+ 		return ret;
+ 	}
+ 
+diff --git a/drivers/usb/cdns3/core.c b/drivers/usb/cdns3/core.c
+--- a/drivers/usb/cdns3/core.c
++++ b/drivers/usb/cdns3/core.c
+@@ -533,9 +533,8 @@ int cdns_suspend(struct cdns *cdns)
+ }
+ EXPORT_SYMBOL_GPL(cdns_suspend);
+ 
+-int cdns_resume(struct cdns *cdns)
++int cdns_resume(struct cdns *cdns, bool power_lost)
+ {
+-	bool power_lost = cdns_power_is_lost(cdns);
+ 	enum usb_role real_role;
+ 	bool role_changed = false;
+ 	int ret = 0;
+diff --git a/drivers/usb/cdns3/core.h b/drivers/usb/cdns3/core.h
+--- a/drivers/usb/cdns3/core.h
++++ b/drivers/usb/cdns3/core.h
+@@ -154,11 +154,11 @@ int cdns_remove(struct cdns *cdns);
+ int cdns_core_init_role(struct cdns *cdns);
+ 
+ #ifdef CONFIG_PM_SLEEP
+-int cdns_resume(struct cdns *cdns);
++int cdns_resume(struct cdns *cdns, bool power_lost);
+ int cdns_suspend(struct cdns *cdns);
+ void cdns_set_active(struct cdns *cdns, u8 set_active);
+ #else /* CONFIG_PM_SLEEP */
+-static inline int cdns_resume(struct cdns *cdns)
++static inline int cdns_resume(struct cdns *cdns, bool power_lost)
+ { return 0; }
+ static inline void cdns_set_active(struct cdns *cdns, u8 set_active) { }
+ static inline int cdns_suspend(struct cdns *cdns)

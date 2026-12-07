@@ -1,0 +1,306 @@
+The CIX ACPI bridge sees platform consumers during its one-shot scan.
+Orion camera mclk entries belong to I2C clients, which may be created
+later or replaced when an adapter is rebound.
+
+Publish the validated camera CLKT dependency before every physical
+client registration when fw_devlink is enabled. The driver core resolves
+it when both devices exist and applies the selected fw_devlink policy.
+Use the firmware clock lookup name and release the acquired reference
+with the physical I2C client.
+
+Purge pending fwnode links in the ACPI device release path so an edge
+cannot outlive either ACPI node when its physical device is absent.
+
+diff --git a/drivers/acpi/scan.c b/drivers/acpi/scan.c
+--- a/drivers/acpi/scan.c
++++ b/drivers/acpi/scan.c
+@@ -582,6 +582,7 @@ static void acpi_device_release(struct device *dev)
+ {
+ 	struct acpi_device *acpi_dev = to_acpi_device(dev);
+ 
++	fwnode_links_purge(&acpi_dev->fwnode);
+ 	acpi_free_properties(acpi_dev);
+ 	acpi_free_pnp_ids(&acpi_dev->pnp);
+ 	acpi_free_power_resources_lists(acpi_dev);
+diff --git a/drivers/base/core.c b/drivers/base/core.c
+--- a/drivers/base/core.c
++++ b/drivers/base/core.c
+@@ -1788,6 +1788,11 @@ static bool fw_devlink_is_permissive(void)
+ 	return fw_devlink_flags == FW_DEVLINK_FLAGS_PERMISSIVE;
+ }
+ 
++bool fw_devlink_is_enabled(void)
++{
++	return fw_devlink_flags != 0;
++}
++
+ bool fw_devlink_is_strict(void)
+ {
+ 	return fw_devlink_strict && !fw_devlink_is_permissive();
+diff --git a/drivers/i2c/i2c-core-acpi.c b/drivers/i2c/i2c-core-acpi.c
+--- a/drivers/i2c/i2c-core-acpi.c
++++ b/drivers/i2c/i2c-core-acpi.c
+@@ -12,6 +12,7 @@
+ #include <linux/list.h>
+ #include <linux/module.h>
+ #include <linux/slab.h>
++#include <linux/soc/cix/acpi-resource-lookup.h>
+ 
+ #include "i2c-core.h"
+ 
+@@ -279,6 +280,8 @@ static void i2c_acpi_register_device(struct i2c_adapter *adapter,
+ 				     struct acpi_device *adev,
+ 				     struct i2c_board_info *info)
+ {
++	int ret;
++
+ 	/*
+ 	 * Skip registration on boards where the ACPI tables are
+ 	 * known to contain bogus I2C devices.
+@@ -286,6 +289,14 @@ static void i2c_acpi_register_device(struct i2c_adapter *adapter,
+ 	if (acpi_quirk_skip_i2c_client_enumeration(adev))
+ 		return;
+ 
++	/* Establish firmware dependencies before the physical client can probe. */
++	ret = cix_acpi_register_camera_clock(adev);
++	if (ret) {
++		dev_warn(&adev->dev, "failed to describe camera clock supplier: %d\n",
++			 ret);
++		return;
++	}
++
+ 	adev->power.flags.ignore_parent = true;
+ 	acpi_device_set_enumerated(adev);
+ 
+diff --git a/drivers/media/platform/cix/armcb-isp/sensor/armcb_sensor.c b/drivers/media/platform/cix/armcb-isp/sensor/armcb_sensor.c
+--- a/drivers/media/platform/cix/armcb-isp/sensor/armcb_sensor.c
++++ b/drivers/media/platform/cix/armcb-isp/sensor/armcb_sensor.c
+@@ -26,6 +26,7 @@
+ #include <linux/delay.h>
+ #include <linux/pinctrl/consumer.h>
+ #include <linux/reset.h>
++#include <linux/soc/cix/acpi-resource-lookup.h>
+ 
+ #ifdef LOG_MODULE
+ #undef LOG_MODULE
+@@ -439,12 +440,60 @@ static bool armcb_optional_resource_missing(int ret)
+ 	return ret == -ENODEV || ret == -ENOENT || ret == -EINVAL;
+ }
+ 
++#ifdef CONFIG_ACPI
++static void armcb_imgsens_put_mclk(void *data)
++{
++	clk_put(data);
++}
++
++static int armcb_imgsens_get_acpi_mclk(struct armcb_imgsens_subdev *sensor)
++{
++	struct device *dev = sensor->pdev;
++	struct acpi_device *adev = ACPI_COMPANION(dev);
++	struct clk *mclk;
++	int ret;
++
++	ret = cix_acpi_camera_mclk_present(adev);
++	if (ret < 0)
++		return ret;
++
++	/* CLKT lookups use the ACPI name. The I2C client owns the reference. */
++	mclk = clk_get_optional(&adev->dev, "mclk");
++	if (IS_ERR(mclk))
++		return PTR_ERR(mclk);
++	if (!mclk)
++		return ret ? -EPROBE_DEFER : 0;
++
++	ret = devm_add_action_or_reset(dev, armcb_imgsens_put_mclk, mclk);
++	if (!ret)
++		sensor->imgs_inst.mclk = mclk;
++	return ret;
++}
++#endif
++
++static int armcb_imgsens_get_mclk(struct armcb_imgsens_subdev *sensor)
++{
++	struct device *dev = sensor->pdev;
++
++#ifdef CONFIG_ACPI
++	if (ACPI_COMPANION(dev))
++		return armcb_imgsens_get_acpi_mclk(sensor);
++#endif
++
++	sensor->imgs_inst.mclk = devm_clk_get_optional(dev, "mclk");
++	return PTR_ERR_OR_ZERO(sensor->imgs_inst.mclk);
++}
++
+ static int armcb_imgsens_get_resources(struct armcb_imgsens_subdev *sensor)
+ {
+ 	struct armcb_camera_inst *inst = &sensor->imgs_inst;
+ 	struct device *dev = sensor->pdev;
+ 	int ret;
+ 
++	ret = armcb_imgsens_get_mclk(sensor);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get mclk\n");
++
+ 	inst->pinctrl = devm_pinctrl_get(dev);
+ 	if (IS_ERR(inst->pinctrl)) {
+ 		ret = PTR_ERR(inst->pinctrl);
+@@ -507,18 +556,6 @@ static int armcb_imgsens_get_resources(struct armcb_imgsens_subdev *sensor)
+ 			return dev_err_probe(dev, ret, "failed to get power1\n");
+ 	}
+ 
+-	/* ACPI clocks are published on the companion device, not the client. */
+-#if IS_ENABLED(CONFIG_ACPI)
+-	if (is_acpi_device_node(dev_fwnode(dev)))
+-		inst->mclk = devm_clk_get_optional(
+-			&to_acpi_device_node(dev_fwnode(dev))->dev, "mclk");
+-	else
+-#endif
+-		inst->mclk = devm_clk_get_optional(dev, "mclk");
+-	if (IS_ERR(inst->mclk))
+-		return dev_err_probe(dev, PTR_ERR(inst->mclk),
+-				     "failed to get mclk\n");
+-
+ 	return 0;
+ }
+ 
+diff --git a/drivers/soc/cix/cix-acpi-resource-lookup.c b/drivers/soc/cix/cix-acpi-resource-lookup.c
+--- a/drivers/soc/cix/cix-acpi-resource-lookup.c
++++ b/drivers/soc/cix/cix-acpi-resource-lookup.c
+@@ -17,6 +17,7 @@
+ #include <linux/overflow.h>
+ #include <linux/platform_device.h>
+ #include <linux/slab.h>
++#include <linux/soc/cix/acpi-resource-lookup.h>
+ #include <linux/uuid.h>
+ 
+ #define CIX_CLKDEV_CON_ID_LEN	32
+@@ -783,6 +784,90 @@ static struct device *cix_acpi_clock_supplier(void)
+ 	return dev;
+ }
+ 
++static int cix_acpi_camera_clk_entries(acpi_handle handle,
++				      const union acpi_object *obj)
++{
++	bool found = false;
++	u32 i;
++
++	for (i = 0; i < obj->package.count; i++) {
++		const union acpi_object *entry = &obj->package.elements[i];
++		const union acpi_object *el;
++
++		if (!cix_clock_entry_valid(entry))
++			return -EINVAL;
++
++		el = entry->package.elements;
++		if (strcmp(el[1].string.pointer, "mclk"))
++			continue;
++
++		if (el[2].reference.handle != handle || found)
++			return -EINVAL;
++		found = true;
++	}
++
++	return found ? 1 : -EINVAL;
++}
++
++int cix_acpi_camera_mclk_present(struct acpi_device *adev)
++{
++	struct acpi_buffer output = { ACPI_ALLOCATE_BUFFER, NULL };
++	acpi_handle clkt;
++	acpi_status status;
++	int ret;
++
++	if (!adev || !adev->status.present ||
++	    (!acpi_dev_hid_uid_match(adev, "CIXH3024", "0") &&
++	     !acpi_dev_hid_uid_match(adev, "CIXH3024", "1")))
++		return 0;
++
++	status = acpi_get_handle(adev->handle, "CLKT", &clkt);
++	if (status == AE_NOT_FOUND)
++		return 0;
++	if (status == AE_NO_MEMORY)
++		return -ENOMEM;
++	if (ACPI_FAILURE(status))
++		return -EINVAL;
++
++	status = acpi_evaluate_object_typed(clkt, NULL, NULL, &output,
++					    ACPI_TYPE_PACKAGE);
++	if (status == AE_NO_MEMORY)
++		return -ENOMEM;
++	if (ACPI_FAILURE(status))
++		return -EINVAL;
++
++	ret = cix_acpi_camera_clk_entries(adev->handle, output.pointer);
++	ACPI_FREE(output.pointer);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(cix_acpi_camera_mclk_present);
++
++int cix_acpi_register_camera_clock(struct acpi_device *adev)
++{
++	struct acpi_device *supplier;
++	int ret;
++
++	if (!fw_devlink_is_enabled())
++		return 0;
++
++	ret = cix_acpi_camera_mclk_present(adev);
++	if (ret <= 0)
++		return ret;
++
++	supplier = acpi_dev_get_first_match_dev("CIXHA010", NULL, -1);
++	if (!supplier)
++		return -ENODEV;
++
++	/* Both physical devices may be created after this dependency. */
++	ret = -ENODEV;
++	if (supplier->status.present)
++		ret = fwnode_link_add(acpi_fwnode_handle(adev),
++				      acpi_fwnode_handle(supplier), 0);
++	acpi_dev_put(supplier);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(cix_acpi_register_camera_clock);
++
+ static int cix_acpi_resource_bridge_probe(struct platform_device *pdev)
+ {
+ 	struct cix_acpi_bridge bridge = {
+diff --git a/include/linux/fwnode.h b/include/linux/fwnode.h
+--- a/include/linux/fwnode.h
++++ b/include/linux/fwnode.h
+@@ -258,6 +258,7 @@ int fwnode_link_add(struct fwnode_handle *con, struct fwnode_handle *sup,
+ void fwnode_links_purge(struct fwnode_handle *fwnode);
+ void fw_devlink_purge_absent_suppliers(struct fwnode_handle *fwnode);
+ void fw_devlink_refresh_fwnode(struct fwnode_handle *fwnode);
++bool fw_devlink_is_enabled(void);
+ bool fw_devlink_is_strict(void);
+ 
+ #endif
+diff --git a/include/linux/soc/cix/acpi-resource-lookup.h b/include/linux/soc/cix/acpi-resource-lookup.h
+new file mode 100644
+--- /dev/null
++++ b/include/linux/soc/cix/acpi-resource-lookup.h
+@@ -0,0 +1,23 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _LINUX_SOC_CIX_ACPI_RESOURCE_LOOKUP_H
++#define _LINUX_SOC_CIX_ACPI_RESOURCE_LOOKUP_H
++
++struct acpi_device;
++
++#ifdef CONFIG_CIX_ACPI_RESOURCE_LOOKUP
++/* Return 1 for a valid CLKT mclk, 0 when absent, or a negative errno. */
++int cix_acpi_camera_mclk_present(struct acpi_device *adev);
++int cix_acpi_register_camera_clock(struct acpi_device *adev);
++#else
++static inline int cix_acpi_camera_mclk_present(struct acpi_device *adev)
++{
++	return 0;
++}
++
++static inline int cix_acpi_register_camera_clock(struct acpi_device *adev)
++{
++	return 0;
++}
++#endif
++
++#endif /* _LINUX_SOC_CIX_ACPI_RESOURCE_LOOKUP_H */
