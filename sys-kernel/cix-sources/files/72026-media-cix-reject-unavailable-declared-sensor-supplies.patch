@@ -1,0 +1,76 @@
+diff --git a/drivers/media/platform/cix/armcb-isp/sensor/armcb_sensor.c b/drivers/media/platform/cix/armcb-isp/sensor/armcb_sensor.c
+--- a/drivers/media/platform/cix/armcb-isp/sensor/armcb_sensor.c
++++ b/drivers/media/platform/cix/armcb-isp/sensor/armcb_sensor.c
+@@ -22,7 +22,9 @@
+ #include <media/media-device.h>
+ #include <media/v4l2-async.h>
+ 
++#include <linux/acpi.h>
+ #include <linux/gpio/consumer.h>
++#include <linux/property.h>
+ #include <linux/delay.h>
+ #include <linux/pinctrl/consumer.h>
+ #include <linux/reset.h>
+@@ -220,6 +222,13 @@ static int armcb_imgsens_hw_apply(struct cmd_buf *cmd,
+ 		return -EINVAL;
+ 
+ 	settings = cmd->settings.ahb_power;
++	if (pimgsens_sd->acpi_supply_unavailable) {
++		/* Check the whole sequence before changing any pins or clocks. */
++		for (i = 0; i < cmd->cmd_cnt; i++)
++			if (settings[i].reg_addr == IMGS_POWER_ENABLE)
++				return -ENODEV;
++	}
++
+ 	for (i = 0; i < cmd->cmd_cnt; i++) {
+ 		switch (settings[i].reg_addr) {
+ 		case IMGS_POWER_AVDD:
+@@ -484,6 +493,26 @@ static int armcb_imgsens_get_mclk(struct armcb_imgsens_subdev *sensor)
+ 	return PTR_ERR_OR_ZERO(sensor->imgs_inst.mclk);
+ }
+ 
++static bool armcb_acpi_supply_unavailable(struct device *dev, const char *name,
++					  struct regulator *supply)
++{
++	struct acpi_device *adev = to_acpi_device_node(dev_fwnode(dev));
++	const union acpi_object *prop;
++	struct fwnode_handle *supplier;
++
++	if (!adev || acpi_dev_get_property(adev, name, ACPI_TYPE_ANY, &prop))
++		return false;
++	if (!supply || (prop->type == ACPI_TYPE_PACKAGE && prop->package.count != 1))
++		return true;
++
++	supplier = fwnode_find_reference(dev_fwnode(dev), name, 0);
++	if (IS_ERR(supplier))
++		return true;
++
++	fwnode_handle_put(supplier);
++	return false;
++}
++
+ static int armcb_imgsens_get_resources(struct armcb_imgsens_subdev *sensor)
+ {
+ 	struct armcb_camera_inst *inst = &sensor->imgs_inst;
+@@ -556,6 +585,10 @@ static int armcb_imgsens_get_resources(struct armcb_imgsens_subdev *sensor)
+ 			return dev_err_probe(dev, ret, "failed to get power1\n");
+ 	}
+ 
++	sensor->acpi_supply_unavailable =
++		armcb_acpi_supply_unavailable(dev, "power0-supply", sensor->vsupply_0) ||
++		armcb_acpi_supply_unavailable(dev, "power1-supply", sensor->vsupply_1);
++
+ 	return 0;
+ }
+ 
+diff --git a/drivers/media/platform/cix/armcb-isp/sensor/armcb_sensor.h b/drivers/media/platform/cix/armcb-isp/sensor/armcb_sensor.h
+--- a/drivers/media/platform/cix/armcb-isp/sensor/armcb_sensor.h
++++ b/drivers/media/platform/cix/armcb-isp/sensor/armcb_sensor.h
+@@ -115,6 +115,7 @@ struct armcb_imgsens_subdev {
+ 	wait_queue_head_t state_wait;
+ 	struct regulator *vsupply_0;
+ 	struct regulator *vsupply_1;
++	bool acpi_supply_unavailable;
+ 	bool mclk_on;
+ 	BOOL power_on;
+ };

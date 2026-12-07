@@ -530,6 +530,7 @@ src_prepare() {
 		"${FILESDIR}"/72020-media-cix-harden-armcb-isp-dma-legacy-abi.patch
 		"${FILESDIR}"/6.18.x/72023-media-cix-link-acpi-camera-clock-supplier.patch
 		"${FILESDIR}"/6.18.x/72025-media-cix-coordinate-ddr-low-power-with-isp.patch
+		"${FILESDIR}"/72026-media-cix-reject-unavailable-declared-sensor-supplies.patch
 		"${FILESDIR}"/6.18.x/73050-sound-soc-cix-harden-audio-paths.patch
 		"${FILESDIR}"/6.18.x/73060-sound-cix-declare-runtime-provider-dependencies.patch
 		"${FILESDIR}"/73066-sound-soc-cix-serialize-single-channel-stream-control.patch
