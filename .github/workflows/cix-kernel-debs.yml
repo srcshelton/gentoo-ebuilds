@@ -1055,6 +1055,11 @@ jobs:
             fi
           done
 
+          if grep -Fq '30126b-acpi-honor-orion-firmware-veto.patch' "${KERNEL_EBUILD}"; then
+            require_config "CONFIG_INITRAMFS_SOURCE=\"${acpi_table_upgrade_initramfs_source}\""
+            require_config 'CONFIG_ACPI_CIX_ORION_PACKAGED_UPGRADE=y'
+          fi
+
           for expected in \
             CONFIG_ARCH_CIX=y \
             CONFIG_CIX_ORION_HIFI5_EARLY_RESERVE=y \

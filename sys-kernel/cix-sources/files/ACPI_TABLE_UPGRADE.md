@@ -329,6 +329,27 @@ controller and resctrl interface before enabling a resource policy.
 
 ## Boot-time controls
 
+On Linux 6.18.67 and 7.3.8 with the Orion EFI veto support, firmware can
+ask Linux to keep the native ACPI tables by suppressing the whole packaged
+built-in profile. This applies to both full and SSDT-only profiles, including
+O6N firmware 1.3. The built-in loader returns before scanning the archive.
+An external initrd remains available for normal boot. Loading external ACPI
+tables requires the kernel configuration that selects the external archive.
+Without the marker, the existing full-profile admission checks still apply.
+Firmware and packaged AML equivalence requires separate verification.
+
+The configuration helper enables `CONFIG_ACPI_CIX_ORION_PACKAGED_UPGRADE`
+when the selected built-in source is the matching board/firmware/mode list
+under `/usr/src/linux` or the selected kernel source tree. Keep this option
+disabled for custom archives, combined source lists, and external-only setups.
+
+Firmware publishes the veto as UEFI configuration table GUID
+`afd4f104-b31c-4204-9ab2-64d099ec7928`. The version 1 record is 16 bytes in
+little-endian order and contains a 32-bit version of 1, a 32-bit size of 16 and
+64-bit flags equal to 1. The presence of the GUID suppresses the packaged
+archive even if the corresponding record is malformed or its version is
+unknown.
+
 To disable all initramfs ACPI table upgrades for one boot, add:
 
 ```text

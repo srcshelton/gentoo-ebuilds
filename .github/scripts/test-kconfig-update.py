@@ -70,46 +70,90 @@ class CommandLineTests(unittest.TestCase):
 
         self.assertEqual(args.enable_hifi5_dsp, "xaf")
 
-    def test_full_acpi_admission_matches_maintained_firmware_profiles(self) -> None:
-        guards = tuple(f"ACPI_CIX_{profile}_UPGRADE_GUARD" for profile in ("O6_FW12", "O6_FW13", "O6N_FW12"))
+    def test_acpi_upgrade_switches_match_packaged_and_custom_profiles(self) -> None:
+        veto = "ACPI_CIX_ORION_PACKAGED_UPGRADE"
+        guards = tuple(
+            f"ACPI_CIX_{profile}_UPGRADE_GUARD"
+            for profile in ("O6_FW12", "O6_FW13", "O6N_FW12")
+        )
+        packaged_root = Path("/usr/src/linux")
         with tempfile.TemporaryDirectory() as directory:
             tree = Path(directory)
-            (tree / "Kconfig").write_text("".join(f"config {guard}\n\tbool\n" for guard in guards))
-            for profile, firmware, mode, expected in (
-                ("o6-acpi", "1.2", "dsdt", guards[:1]),
-                ("o6-acpi", "1.3", "dsdt", guards[1:2]),
-                ("o6n-acpi", "1.2", "dsdt", guards[2:]),
-                ("o6-acpi", "1.2", "ssdt", ()),
-                ("o6-acpi", "1.2", None, ()),
-                ("o6n-acpi", "1.3", "ssdt", ()),
+            config = tree / ".config"
+            config.write_text(f"CONFIG_{veto}=y\n")
+
+            for profile, firmware, mode, source, expected_veto, expected_guards in (
+                ("o6-acpi", "1.2", "dsdt", "o6/1.2/initramfs-dsdt.list", "y", guards[:1]),
+                ("o6-acpi", "1.3", "dsdt", "o6/1.3/initramfs-dsdt.list", "y", guards[1:2]),
+                ("o6n-acpi", "1.2", "dsdt", "o6n/1.2/initramfs-dsdt.list", "y", guards[2:]),
+                ("o6-acpi", "1.2", "ssdt", "o6/1.2/initramfs.list", "y", ()),
+                ("o6-acpi", "1.3", "ssdt", "o6/1.3/initramfs.list", "y", ()),
+                ("o6n-acpi", "1.2", "ssdt", "o6n/1.2/initramfs.list", "y", ()),
+                ("o6n-acpi", "1.3", "ssdt", "o6n/1.3/initramfs.list", "y", ()),
+                ("o6-acpi", "1.2", "dsdt", "o6/1.2/initramfs.list", "n", guards[:1]),
+                ("o6-acpi", "1.2", "dsdt", "o6n/1.2/initramfs-dsdt.list", "n", guards[:1]),
+                ("o6-acpi", "1.2", "dsdt", "o6/1.3/initramfs-dsdt.list", "n", guards[:1]),
+                ("o6n-acpi", "1.3", "dsdt", "o6n/1.3/initramfs-dsdt.list", "n", ()),
+                ("o6-acpi", "1.2", "dsdt", "initramfs-dsdt.list", "n", guards[:1]),
+                ("o6-acpi", "1.2", "dsdt", "/opt/custom/initramfs-dsdt.list", "n", guards[:1]),
+                ("o6-acpi", "1.2", "ssdt", "o6/1.2/initramfs.list /opt/custom.list", "n", ()),
+                ("o6-acpi", "1.2", "ssdt", "/opt/external.cpio", "n", ()),
+                ("o6-acpi", "1.2", "dsdt", "o6/1.2/initramfs-dsdt.list", None, guards[:1]),
+                ("o6-acpi", "1.2", None, None, "n", ()),
+                ("o6-dt", "1.2", None, None, "n", ()),
             ):
-                with self.subTest(profile=profile, firmware=firmware, mode=mode):
-                    updates, _ = KCONFIG.build_config_updates(
-                        kernel_tree=tree,
-                        profile=profile,
-                        firmware=firmware,
-                        hardware_profile="full",
-                        graphics_profile="auto",
-                        audio_profile="auto",
-                        include_vendor=True,
-                        driver_preference="builtin",
-                        existing_config=None,
-                        prune=False,
-                        with_tpm=False,
-                        with_npu=False,
-                        with_edp=False,
-                        with_touchscreen=False,
-                        acpi_table_upgrade=mode,
-                        acpi_table_upgrade_initramfs_source="initramfs.list" if mode else None,
-                        rewrite_existing_driver_states=False,
-                        enable_kernel_memory_debug=False,
-                        enable_runtime_qualification=False,
-                        enable_fault_injection=False,
-                        hifi5_dsp=None,
-                    )
-                    resolved = dict(updates)
-                    self.assertEqual(tuple(guard for guard in guards if resolved[guard] == "y"), expected)
-                    self.assertEqual(resolved["ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD"], "y" if mode else "n")
+                symbols = (*guards, veto) if expected_veto is not None else guards
+                (tree / "Kconfig").write_text(
+                    "".join(f"config {symbol}\n\tbool\n" for symbol in symbols)
+                )
+                sources = [source]
+                if source and not source.startswith("/") and "/" in source:
+                    sources = [
+                        str(root / "cix-acpi-table-upgrade" / source)
+                        for root in (packaged_root, tree)
+                    ]
+                for initramfs in sources:
+                    with self.subTest(
+                        profile=profile, firmware=firmware, mode=mode,
+                        source=initramfs, expected_veto=expected_veto,
+                    ):
+                        updates, _ = KCONFIG.build_config_updates(
+                            kernel_tree=tree,
+                            profile=profile,
+                            firmware=firmware,
+                            hardware_profile="full",
+                            graphics_profile="auto",
+                            audio_profile="auto",
+                            include_vendor=True,
+                            driver_preference="builtin",
+                            existing_config=config,
+                            prune=False,
+                            with_tpm=False,
+                            with_npu=False,
+                            with_edp=False,
+                            with_touchscreen=False,
+                            acpi_table_upgrade=mode,
+                            acpi_table_upgrade_initramfs_source=initramfs,
+                            rewrite_existing_driver_states=False,
+                            enable_kernel_memory_debug=False,
+                            enable_runtime_qualification=False,
+                            enable_fault_injection=False,
+                            hifi5_dsp=None,
+                        )
+                        resolved = dict(updates)
+                        self.assertEqual(resolved.get(veto), expected_veto)
+                        self.assertEqual(
+                            tuple(guard for guard in guards if resolved[guard] == "y"),
+                            expected_guards,
+                        )
+                        self.assertEqual(
+                            resolved["ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD"],
+                            "y" if mode else "n",
+                        )
+                        if expected_veto == "n":
+                            updated = KCONFIG.apply_updates_to_config(config.read_text(), updates, profile)
+                            self.assertIn(f"# CONFIG_{veto} is not set", updated)
+                            self.assertNotIn(f"CONFIG_{veto}=y", updated)
 
     def test_fragment_update_help_has_semantic_option_order(self) -> None:
         with patch.object(sys, "argv", [str(SCRIPT), "--help"]):
