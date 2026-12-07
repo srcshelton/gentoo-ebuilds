@@ -477,6 +477,8 @@ src_prepare() {
 		"${FILESDIR}"/60040-usb-cdns3-propagate-phy-mode-errors.patch
 		"${FILESDIR}"/60050-usb-xhci-plat-add-acpi-cadence-stream-context-opt-in.patch
 		"${FILESDIR}"/7.3.x/60060-usb-cdns3-publish-role-switch-after-controller-setup.patch
+		"${FILESDIR}"/7.3.x/60062-usb-cdns3-preserve-role-switch-errors.patch
+		"${FILESDIR}"/7.3.x/60063-usb-cdns3-pass-resume-power-loss-snapshot.patch
 		"${FILESDIR}"/70020-drm-cix-gate-virtual-encoder-build.patch
 		# CIX-QUESTIONED-PATCH: optional extra DPTX stream-clock policy.
 		"${FILESDIR}"/70030-drm-cix-dptx-make-extra-stream-clocks-optional.patch

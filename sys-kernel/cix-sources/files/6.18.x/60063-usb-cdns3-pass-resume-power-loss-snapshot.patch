@@ -1,0 +1,114 @@
+usb: cdns3: use one power-loss snapshot per resume
+
+Use the same marker sample to restore platform and PHY state and
+to recover the core and role. Callers without platform recovery
+continue to take a single sample before core resume.
+
+diff --git a/drivers/usb/cdns3/cdns3-plat.c b/drivers/usb/cdns3/cdns3-plat.c
+--- a/drivers/usb/cdns3/cdns3-plat.c
++++ b/drivers/usb/cdns3/cdns3-plat.c
+@@ -250,11 +250,13 @@ static int cdns3_controller_resume(struct device *dev, pm_message_t msg)
+ 	struct cdns *cdns = dev_get_drvdata(dev);
+ 	int ret;
+ 	unsigned long flags;
++	bool power_lost;
+ 
+ 	if (!cdns->in_lpm)
+ 		return 0;
+ 
+-	if (cdns_power_is_lost(cdns)) {
++	power_lost = cdns_power_is_lost(cdns);
++	if (power_lost) {
+ 		phy_exit(cdns->usb2_phy);
+ 		ret = phy_init(cdns->usb2_phy);
+ 		if (ret)
+@@ -274,7 +276,7 @@ static int cdns3_controller_resume(struct device *dev, pm_message_t msg)
+ 	if (ret)
+ 		goto err_power_off_phys;
+ 
+-	ret = cdns_resume(cdns);
++	ret = cdns_resume(cdns, power_lost);
+ 	if (ret)
+ 		goto err_enter_low_power;
+ 
+@@ -320,7 +322,7 @@ static int cdns3_plat_suspend(struct device *dev)
+ 
+ 	ret = cdns3_controller_suspend(dev, PMSG_SUSPEND);
+ 	if (ret) {
+-		cdns_resume(cdns);
++		cdns_resume(cdns, cdns_power_is_lost(cdns));
+ 		return ret;
+ 	}
+ 
+diff --git a/drivers/usb/cdns3/cdnsp-pci.c b/drivers/usb/cdns3/cdnsp-pci.c
+--- a/drivers/usb/cdns3/cdnsp-pci.c
++++ b/drivers/usb/cdns3/cdnsp-pci.c
+@@ -16,6 +16,7 @@
+ #include <linux/pci.h>
+ 
+ #include "core.h"
++#include "drd.h"
+ #include "gadget-export.h"
+ 
+ #define PCI_BAR_HOST		0
+@@ -275,7 +276,7 @@ static int __maybe_unused cdnsp_pci_resume(struct device *dev)
+ 	if (!cdns->dev)
+ 		return 0;
+ 
+-	ret = cdns_resume(cdns);
++	ret = cdns_resume(cdns, cdns_power_is_lost(cdns));
+ 	if (ret)
+ 		return ret;
+ 
+diff --git a/drivers/usb/cdns3/cdnsp-plat.c b/drivers/usb/cdns3/cdnsp-plat.c
+--- a/drivers/usb/cdns3/cdnsp-plat.c
++++ b/drivers/usb/cdns3/cdnsp-plat.c
+@@ -454,7 +454,7 @@ static int cdnsp_controller_resume(struct device *dev, pm_message_t msg)
+ 	if (ret)
+ 		goto err_enter_low_power;
+ 
+-	ret = cdns_resume(cdns);
++	ret = cdns_resume(cdns, power_lost);
+ 	if (ret)
+ 		goto err_enter_low_power;
+ 
+@@ -502,7 +502,7 @@ static int cdnsp_plat_suspend(struct device *dev)
+ 
+ 	ret = cdnsp_controller_suspend(dev, PMSG_SUSPEND);
+ 	if (ret) {
+-		cdns_resume(cdns);
++		cdns_resume(cdns, cdns_power_is_lost(cdns));
+ 		return ret;
+ 	}
+ 
+diff --git a/drivers/usb/cdns3/core.c b/drivers/usb/cdns3/core.c
+--- a/drivers/usb/cdns3/core.c
++++ b/drivers/usb/cdns3/core.c
+@@ -545,9 +545,8 @@ int cdns_suspend(struct cdns *cdns)
+ }
+ EXPORT_SYMBOL_GPL(cdns_suspend);
+ 
+-int cdns_resume(struct cdns *cdns)
++int cdns_resume(struct cdns *cdns, bool power_lost)
+ {
+-	bool power_lost = cdns_power_is_lost(cdns);
+ 	enum usb_role real_role;
+ 	bool role_changed = false;
+ 	int ret = 0;
+diff --git a/drivers/usb/cdns3/core.h b/drivers/usb/cdns3/core.h
+--- a/drivers/usb/cdns3/core.h
++++ b/drivers/usb/cdns3/core.h
+@@ -145,11 +145,11 @@ int cdns_register_role_switch(struct cdns *cdns);
+ int cdns_remove(struct cdns *cdns);
+ 
+ #ifdef CONFIG_PM_SLEEP
+-int cdns_resume(struct cdns *cdns);
++int cdns_resume(struct cdns *cdns, bool power_lost);
+ int cdns_suspend(struct cdns *cdns);
+ void cdns_set_active(struct cdns *cdns, u8 set_active);
+ #else /* CONFIG_PM_SLEEP */
+-static inline int cdns_resume(struct cdns *cdns)
++static inline int cdns_resume(struct cdns *cdns, bool power_lost)
+ { return 0; }
+ static inline void cdns_set_active(struct cdns *cdns, u8 set_active) { }
+ static inline int cdns_suspend(struct cdns *cdns)
