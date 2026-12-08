@@ -395,8 +395,9 @@ used to build perl)
 * ~~net-misc/minissdpd~~
     * ~~Temporarily retain old ebuild, which doesn't require `USE='old-output'` for sys-apps/net-tools~~
 * net-misc/pixelserv
-* net-misc/unifi-controller-bin
-    * Ubiquiti Networks' UniFi Controller software
+* ~~net-misc/unifi-controller-bin~~
+    * ~~Ubiquiti Networks' UniFi Controller software~~
+* sci-ml/ggml
 * sys-apps/adaptivemm
     * Oracle's adaptivemm memory-reclaim auto-tuning tool
 * sys-apps/bpftune
