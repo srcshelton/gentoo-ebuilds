@@ -42,7 +42,7 @@ _PYTHON_ALL_IMPLS=(
 	# Maintain python3_10 support for kernel rust support prior to linux-6.5.0
 	python3_10
 
-	pypy3_11
+	pypy3_12
 	python3_{12..13}
 	python3_{14..15}{t,}
 )
@@ -54,11 +54,10 @@ readonly _PYTHON_ALL_IMPLS
 # All historical Python implementations that are no longer supported.
 _PYTHON_HISTORICAL_IMPLS=(
 	jython2_7
-	pypy pypy1_{8,9} pypy2_0 pypy3
+	pypy pypy1_{8,9} pypy2_0 pypy3 pypy3_11
 	python2_{5..7}
 	# Maintain python3_10 support for kernel rust support prior to linux-6.5.0
-	python3_{1..9}
-	python3_11
+	python3_{1..9} python3_11
 	python3_13t
 )
 readonly _PYTHON_HISTORICAL_IMPLS
@@ -145,10 +144,10 @@ _python_set_impls() {
 			# Maintain python3_10 support for kernel rust support prior to
 			# linux-6.5.0
 			case ${i} in
-				python3_1[2-5]|python3_1[4-5]t|pypy3_11|python3_10)
+				python3_1[2-5]|python3_1[4-5]t|pypy3_12|python3_10)
 					;;
 				# implementations deprecated prior to EAPI 9 are fatal
-				jython2_7|pypy|pypy1_[89]|pypy2_0|pypy3|python2_[5-7]|python3_[1-9]|python3_11|python3_13t)
+				jython2_7|pypy|pypy1_[89]|pypy2_0|pypy3|pypy3_11|python2_[5-7]|python3_[1-9]|python3_1[1]|python3_13t)
 					[[ ${EAPI} != [78] ]] &&
 						die "Please remove old implementations from PYTHON_COMPAT for EAPI ${EAPI}"
 					;&
@@ -223,6 +222,8 @@ _python_impl_matches() {
 	local impl=${1/./_} pattern
 	shift
 
+	# Maintain python3_10 support for kernel rust support prior to linux-6.5.0
+	#
 	# note: do not add "return 1" below, the function is supposed
 	# to iterate until it matches something
 	for pattern; do
@@ -245,22 +246,18 @@ _python_impl_matches() {
 				fi
 				return 0
 				;;
-			# Maintain python3_10 support for kernel rust support prior to
-			# linux-6.5.0
-			3.[89])
+			3.[89]|3.1[1])
 				[[ ${EAPI} != [78] ]] &&
 					die "Please remove old implementations from ${FUNCNAME[1]} in EAPI ${EAPI}"
 				;&
-			3.1[1-5])
+			3.1[02-5])
 				[[ ${impl%t} == python${pattern/./_} || ${impl} == pypy${pattern/./_} ]] &&
 					return 0
 				;;
-			# Maintain python3_10 support for kernel rust support prior to
-			# linux-6.5.0
-			jython2_7|pypy|pypy1_[89]|pypy2_0|pypy3|python2_[5-7]|python3_[1-9])
+			jython2_7|pypy|pypy1_[89]|pypy2_0|pypy3|pypy3_11|python2_[5-7]|python3_[1-9]|python3_1[1]|python3_13t)
 				[[ ${EAPI} != [78] ]] &&
 					die "Please remove old implementations from ${FUNCNAME[1]} in EAPI ${EAPI}"
-				;;
+				;&
 			*)
 				# unify value style to allow lax matching
 				[[ ${impl} == ${pattern/./_} ]] && return 0
