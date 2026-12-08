@@ -670,6 +670,8 @@ used to build perl)
     * Remove hard dependency on asciidoc
 * sci-libs/blis
     * Disable LTO
+* sci-libs/openblas
+    * Make 'openmp' and 'pthread' non-mutually-exclusive
 * sys-apps/baselayout-java
     * Fix UID logic
 * sys-apps/busybox
