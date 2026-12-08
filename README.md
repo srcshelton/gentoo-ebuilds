@@ -308,6 +308,7 @@ used to build perl)
     * app-containers/slirp4netns replacement for app-containers/podman - see https://github.com/containers/podman/pull/16141
 * ~~app-containers/wa-linux-agent~~
 * app-ml/colibri
+    * Hierarchical inference engine for frontier MoE models
 * app-ml/ollama
     * Machine Learning Large Language Model runner
 * dev-debug/filter-flags
@@ -820,6 +821,7 @@ directory is an additional QA check which reports an error if files deployed to
 * net-fs/samba
 * net-im/bitlbee
 * net-mail/dovecot
+* net-misc/chrony
 * net-misc/dhcpcd
 * net-misc/iperf
 * net-misc/kea
