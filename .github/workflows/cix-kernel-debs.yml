@@ -558,7 +558,6 @@ jobs:
             "${uapi_preimage_dir}"
           if [[ ${KERNEL_LINE} == 6.18 || ${KERNEL_LINE} == 7.3 ]]; then
             python3 .github/scripts/cix-sources/test-linlondp-acpi-components.py "${source_dir}"
-            python3 .github/scripts/cix-sources/test-orion-acpi-firmware-veto.py "${source_dir}"
             python3 .github/scripts/test-cix-dpu-sequencing.py \
               --kernel-tree "${source_dir}" --work-dir "${work_root}/dpu-tests"
             python3 .github/scripts/test-cix-trm-restrictions.py \
@@ -568,14 +567,40 @@ jobs:
             python3 .github/scripts/cix-sources/test-sensor-supplies.py "${source_dir}"
           fi
 
+          if grep -Fq '/70204-drm-cix-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-dptx-adapter.py "${source_dir}"
+          fi
+
+          if grep -Fq '/70205-drm-cix-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-dptx-hpd.py "${source_dir}"
+          fi
+
+          if grep -Fq '/40053-pinctrl-acpi-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-pinctrl-config-path.py "${source_dir}"
+          fi
+
+          if grep -Fq '/30221-dmaengine-arm-dma350-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-dma350-direct-irq.py "${source_dir}/drivers/dma/arm-dma350.c"
+          fi
+
+          if grep -Fq '/30220-dmaengine-arm-dma350-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/test-cix-dma350-channel-admission.py \
+              "${source_dir}/drivers/dma/arm-dma350.c"
+          fi
+
           if grep -Fq '/30126c-' "${KERNEL_EBUILD}"; then
             python3 .github/scripts/cix-sources/test-orion-acpi-firmware-veto.py "${source_dir}"
           fi
 
-          if grep -Fq '90221-arm64-require-orion-hifi5-exclusion-before-image-load.patch' "${KERNEL_EBUILD}"; then
+          if grep -Fq '90221-arm64-preserve-orion-hifi5-aperture-compatibly.patch' "${KERNEL_EBUILD}"; then
             cc -std=gnu11 -Wall -Wextra -Werror -I"${source_dir}/include" \
               .github/scripts/cix-sources/test-orion-hifi5-policy.c -o "${work_root}/test-orion-hifi5"
             "${work_root}/test-orion-hifi5"
+            python3 .github/scripts/cix-sources/test-orion-hifi5-dt.py "${source_dir}"
+          fi
+
+          if grep -Fq '60065-usb-cdns3-sky1-keep-wrapper-powered-for-bound-child-at-shutdown.patch' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-usb-sky1-shutdown.py "${source_dir}"
           fi
 
           expected_uapi=()
@@ -598,7 +623,7 @@ jobs:
   build:
     name: Build ${{ matrix.version }} ${{ matrix.board_profile }} ${{ matrix.config_flavour }} firmware ${{ matrix.firmware }} debs${{ endsWith(matrix.board_package, '-ssdt') && ' (SSDT-only)' || '' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 180
+    timeout-minutes: 240
     needs:
       - discover
       - external-inputs
@@ -945,6 +970,9 @@ jobs:
             --require-npu-abi "${NPU_ABI}"
             --apply
           )
+          if grep -Fq '/90221-arm64-preserve-orion-hifi5-' "${KERNEL_EBUILD}"; then
+            kconfig_update_args+=(--enable-hifi5-dsp xaf)
+          fi
           if [[ -n "${acpi_table_upgrade_initramfs_source}" ]]; then
             kconfig_update_args+=(
               --firmware "${FIRMWARE_PROFILE}"
@@ -1054,6 +1082,14 @@ jobs:
             require_config 'CONFIG_ACPI_CIX_ORION_PACKAGED_UPGRADE=y'
           fi
 
+          if grep -Fq '/90221-arm64-preserve-orion-hifi5-' "${KERNEL_EBUILD}"; then
+            require_config 'CONFIG_CIX_DSP_RPROC=m'
+            if [[ ${KERNEL_LINE} == 7.3 ]]; then
+              require_config 'CONFIG_CIX_HIFI5_FIRMWARE_XAF=y'
+              reject_enabled_config SND_SOC_SOF_CIX_SKY1
+            fi
+          fi
+
           for expected in \
             CONFIG_ARCH_CIX=y \
             CONFIG_CIX_ORION_HIFI5_EARLY_RESERVE=y \
@@ -1156,16 +1192,16 @@ jobs:
             package_root="$(mktemp -d "${RUNNER_TEMP}/linux-image-deb.XXXXXX")"
             dpkg-deb -R "${image_deb}" "${package_root}"
 
+            if grep -Fq '/90221-arm64-preserve-orion-hifi5-' "${KERNEL_EBUILD}"; then
+              if ! find "${package_root}" -type f -path '*/lib/modules/*/kernel/drivers/remoteproc/cix_dsp_rproc.ko*' -print -quit | grep -q .; then
+                echo "::error::Missing XAF remoteproc module in ${image_deb}" >&2
+                exit 1
+              fi
+            fi
+
             install -D -m 0755 \
               "${GITHUB_WORKSPACE}/sys-kernel/cix-sources/files/kconfig_update.py" \
               "${package_root}/usr/local/bin/kconfig_update.py"
-
-            test -s "${KERNEL_EBUILD}"
-            if grep -Fq '90221-arm64-require-orion-hifi5-exclusion-before-image-load.patch' "${KERNEL_EBUILD}"; then
-              package_name="$(dpkg-deb -f "${image_deb}" Package)"
-              install -D -m 0644 -t "${package_root}/usr/share/doc/${package_name}/orion-o6-efi" \
-                "${GITHUB_WORKSPACE}"/sys-kernel/cix-sources/files/orion-o6-efi/*
-            fi
 
             python3 - "${package_root}/DEBIAN/control" <<'PY'
           import sys

@@ -10,30 +10,11 @@ known-good installation. Confirm the recovery entry by its actual release
 and Image hash before selecting a candidate. A menu label can be reused for
 another Image.
 
-On stock BIOS 1.2.4, require evidence that the exact candidate protects the
-firmware-owned HiFi5 aperture before Linux can allocate from it. Hold any
-candidate without that protection, including one that already reached login.
-Passive collection remains available with `--collect-only`. Device checks
-require the early ownership message and a readable physical resource map with
-no System RAM intersecting 0xcde00000 through 0xcfffffff. When the kernel
-reports an EFI claim, the boot log must also contain the exact vendor-type
-descriptor for that interval. A Linux-only early no-map witness cannot admit
-device checks. For packaging and production boot restrictions see the
-[HiFi5 boot kit](../../../sys-kernel/cix-sources/files/orion-o6-efi/README.md).
-
-For the protected O6 1.2.4 full-profile qualification, start independent
-COM2 capture at 115200 and open a fresh GRUB prompt. Use `chainloader`
-with the exact staged `o6-protected-launch.efi` path supplied for the run.
-After a successful load, type `boot` to enter that launcher. Confirm
-`BOOT-O6-TEST` only when ready for one attempt. The launcher reserves the
-aperture before it loads the kernel or initrd, checks both file hashes, and
-prints `O6-IMAGE-AND-INITRD-LOADED HIFI5-EFI-CLAIM-CONFIRMED` immediately
-before handing control to Linux. A stop or unexpected return requires
-operator recovery to the verified fallback.
-
-The earlier SSDT-only `qualify-v2.cfg` checks GRUB staging. Both SSDT-only
-Images from the original 6.18.66 and 7.3.7 qualification run leave the
-34 MiB aperture exposed and remain held on stock O6 BIOS 1.2.4.
+Collect the EFI and early Linux memory-map evidence when qualifying HiFi5.
+Use the ordinary console and recovery procedure for the tested boot.
+[Orion HiFi5 memory ownership](../../../sys-kernel/cix-sources/files/ACPI_TABLE_UPGRADE.md#orion-hifi5-memory-ownership)
+describes the current kernel checks. Passive collection remains available with
+`--collect-only`.
 
 The separately named `-cix-o6-acpi-fw1.2-arm64-64k-ssdt` qualification
 images embed eleven supplemental tables from `o6/1.2/initramfs.list`.

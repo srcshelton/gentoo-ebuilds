@@ -1235,10 +1235,6 @@ def parse_args() -> argparse.Namespace:
                 "'--acpi-table-upgrade dsdt' is not available for "
                 f"'--board-profile {args.board_profile} --firmware {args.firmware}'"
             )
-        if args.enable_hifi5_dsp == "sof" and args.acpi_table_upgrade != "dsdt":
-            parser.error(
-                "'--enable-hifi5-dsp sof' requires '--acpi-table-upgrade dsdt'"
-            )
         if args.acpi_table_upgrade is None:
             if args.acpi_table_upgrade_initramfs_source:
                 warn_ignored(parser, "'--acpi-table-upgrade-initramfs-source' ignored without '--acpi-table-upgrade'")

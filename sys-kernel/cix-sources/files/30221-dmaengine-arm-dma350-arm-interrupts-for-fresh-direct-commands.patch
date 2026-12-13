@@ -1,0 +1,25 @@
+diff --git a/drivers/dma/arm-dma350.c b/drivers/dma/arm-dma350.c
+--- a/drivers/dma/arm-dma350.c
++++ b/drivers/dma/arm-dma350.c
+@@ -934,6 +934,9 @@ static void d350_start_next(struct d350_chan *dch)
+ 	struct virt_dma_desc *vd;
+ 	u32 hdr, *reg;
+ 
++	if (!dch->resources_allocated || dch->quiesce_failed)
++		return;
++
+ 	vd = vchan_next_desc(&dch->vc);
+ 	if (!vd) {
+ 		dch->desc = NULL;
+@@ -956,8 +959,11 @@ static void d350_start_next(struct d350_chan *dch)
+ 	hdr = dch->desc->command[0];
+ 	reg = &dch->desc->command[1];
+ 
++	/* A retained allocation may have lost its interrupt mask in reset. */
+ 	if (hdr & LINK_INTREN)
+ 		writel_relaxed(*reg++, dch->base + CH_INTREN);
++	else
++		writel_relaxed(CH_INTREN_DONE | CH_INTREN_ERR, dch->base + CH_INTREN);
+ 	if (hdr & LINK_CTRL)
+ 		writel_relaxed(*reg++, dch->base + CH_CTRL);
+ 	if (hdr & LINK_SRCADDR)

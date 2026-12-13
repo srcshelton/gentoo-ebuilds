@@ -52,23 +52,17 @@ class CommandLineTests(unittest.TestCase):
                 with patch.object(Path, "read_text", return_value=version):
                     self.assertEqual(KCONFIG.infer_firmware_profile(), expected)
 
-    def test_hifi5_dsp_selects_one_interface(self) -> None:
-        with patch.object(
-            sys,
-            "argv",
-            [
-                str(SCRIPT),
-                "--mode",
-                "fragment",
-                "--board-profile",
-                "o6-acpi",
-                "--enable-hifi5-dsp",
-                "xaf",
-            ],
-        ):
-            args = KCONFIG.parse_args()
-
-        self.assertEqual(args.enable_hifi5_dsp, "xaf")
+    def test_hifi5_selection_is_independent_of_acpi_archive(self) -> None:
+        for interface in ("xaf", "sof"):
+            for mode in (None, "ssdt", "dsdt"):
+                argv = [str(SCRIPT), "--mode", "fragment", "--board-profile", "o6-acpi",
+                        "--enable-hifi5-dsp", interface]
+                if mode is not None:
+                    argv.extend(["--firmware", "1.2", "--acpi-table-upgrade", mode])
+                with self.subTest(interface=interface, mode=mode), patch.object(sys, "argv", argv):
+                    args = KCONFIG.parse_args()
+                    self.assertEqual(args.enable_hifi5_dsp, interface)
+                    self.assertEqual(args.acpi_table_upgrade, mode)
 
     def test_acpi_upgrade_switches_match_packaged_and_custom_profiles(self) -> None:
         veto = "ACPI_CIX_ORION_PACKAGED_UPGRADE"

@@ -28,7 +28,7 @@ detect_arch
 
 #ECLASS_DEBUG_OUTPUT="on"
 
-EGIT_CIX_COMMIT="3d5f8237c5a84629efb55c2c103806c00f94f161"
+EGIT_CIX_COMMIT="99c1300ff6f8a1a457d5055782dc21fd5705c780"
 
 DESCRIPTION="CIX sources including the Gentoo, CIX and audited overlay patchsets for the ${KV_MAJOR}.${KV_MINOR} kernel tree"
 HOMEPAGE="https://github.com/cixtech/cix-linux-main/
@@ -460,11 +460,14 @@ src_prepare() {
 		"${FILESDIR}"/30217-dmaengine-arm-dma350-serialize-stop-and-interrupts.patch
 		"${FILESDIR}"/30218-dmaengine-arm-dma350-preserve-terminal-errors.patch
 		"${FILESDIR}"/30219-dmaengine-arm-dma350-recognize-finite-transfer-completion.patch
+		"${FILESDIR}"/30220-dmaengine-arm-dma350-reject-work-on-quarantined-channels.patch
+		"${FILESDIR}"/30221-dmaengine-arm-dma350-arm-interrupts-for-fresh-direct-commands.patch
 		"${FILESDIR}"/7.3.x/30220-mailbox-cix-reserve-only-the-SCMI-register-window.patch
 		"${FILESDIR}"/40042-platform-acpi-resolve-named-irq-resources.patch
 		# CIX-QUESTIONED-PATCH: stock-firmware log demotion; upgraded DSDTs remove the duplicate.
 		"${FILESDIR}"/7.3.x/40046-acpi-demote-cix-sky1-ecam-duplicate-reservations.patch
 		"${FILESDIR}"/40052-pinctrl-sky1-validate-o6-camera-mclk-duplication.patch
+		"${FILESDIR}"/40053-pinctrl-acpi-own-deferred-config-pathnames.patch
 		"${FILESDIR}"/40055-gpio-pinctrl-enforce-sky1-pad-ownership.patch
 		"${FILESDIR}"/7.3.x/40056-soc-cix-add-safe-bus-performance-domain-driver.patch
 		"${FILESDIR}"/7.3.x/40070-soc-cix-arbitrate-acpi-pcie-models.patch
@@ -482,6 +485,8 @@ src_prepare() {
 		"${FILESDIR}"/7.3.x/60062-usb-cdns3-preserve-role-switch-errors.patch
 		"${FILESDIR}"/7.3.x/60063-usb-cdns3-pass-resume-power-loss-snapshot.patch
 		"${FILESDIR}"/7.3.x/60064-usb-cdns3-avoid-recursive-runtime-resume.patch
+		"${FILESDIR}"/7.3.x/60065-usb-cdns3-sky1-keep-wrapper-powered-for-bound-child-at-shutdown.patch
+		"${FILESDIR}"/7.3.x/60066-usb-cdns3-sky1-stub-acpi-child-check-for-dt-only-builds.patch
 		"${FILESDIR}"/70020-drm-cix-gate-virtual-encoder-build.patch
 		# CIX-QUESTIONED-PATCH: optional extra DPTX stream-clock policy.
 		"${FILESDIR}"/70030-drm-cix-dptx-make-extra-stream-clocks-optional.patch
@@ -505,6 +510,8 @@ src_prepare() {
 		"${FILESDIR}"/7.3.x/70201-drm-cix-scope-recovery-to-atomic-commit.patch
 		"${FILESDIR}"/7.3.x/70202-drm-cix-check-gop-flush-before-reset.patch
 		"${FILESDIR}"/7.3.x/70203-drm-cix-propagate-dptx-connect-failures.patch
+		"${FILESDIR}"/7.3.x/70204-drm-cix-bound-display-adapter-register-access.patch
+		"${FILESDIR}"/7.3.x/70205-drm-cix-skip-idle-link-maintenance-and-resume-clients.patch
 		"${FILESDIR}"/7.3.x/70990-media-cix-import-and-integrate-mvx-vpu-driver.patch
 		"${FILESDIR}"/71050-cix-mvx-enable-jpeg-mjpeg-devices.patch
 		"${FILESDIR}"/71060-cix-mvx-port-sky1p-reset-sequencing.patch
@@ -592,7 +599,7 @@ src_prepare() {
 	eapply "${FILESDIR}"/7.3.x/90210-drm-panthor-correct-sky1-acpi-dma-coherency.patch || die
 	eapply "${FILESDIR}"/90219-arm64-add-orion-o6-hifi5-ownership-policy.patch || die
 	eapply "${FILESDIR}"/7.3.x/90220-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch || die
-	eapply "${FILESDIR}"/90221-arm64-require-orion-hifi5-exclusion-before-image-load.patch || die
+	eapply "${FILESDIR}"/7.3.x/90221-arm64-preserve-orion-hifi5-aperture-compatibly.patch || die
 
 	kernel-2_src_prepare
 }
@@ -884,9 +891,6 @@ src_install() {
 	fi
 	mv "${ED}/usr/src/linux-${CKV}" "${ED%"/"}/${kernel_dir#"/"}" || die
 
-	insinto "${kernel_dir}/orion-o6-efi"
-	doins "${FILESDIR}"/orion-o6-efi/*
-
 	# Preserve the applied questioned-policy selection in source and binpkgs.
 	insinto "${kernel_dir}/cix-patch-policy"
 	for policy_marker in cix-dptx-extra-stream-clock-policy \
@@ -949,18 +953,6 @@ src_install() {
 
 pkg_postinst() {
 	kernel-2_pkg_postinst
-
-	elog "Stock O6/O6N 1.2 boot requires HiFi5 protection before loading the kernel or initrd."
-	elog "Review orion-o6-efi/README.md in the installed kernel source before staging a boot entry."
-
-	elog "The ArmChina NPU has separate R2P1 (armchina_npu) and R2P0"
-	elog "(armchina_npu_r2p0) modules. Stop users and unload one before"
-	elog "loading the other; both expose /dev/aipu. R2P2 is unsupported."
-	elog "Maintained board profiles enable only the Sky1 Zhouyi V3 NPU and"
-	elog "CIX ISP operation. R2P1 enables V3 ASID arenas by default."
-	elog "Fixed IOVA allocation and REBIND use driver-managed arenas."
-	elog "DMA-BUF BIND requires a supported buffer and mapping."
-	elog "Qualify accelerator workloads on the intended hardware and userspace."
 
 	if use acpi-table-upgrade; then
 		local linux_dir="linux-${PV%_p*}-cix"

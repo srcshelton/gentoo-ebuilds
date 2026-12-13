@@ -1,0 +1,40 @@
+diff --git a/drivers/usb/cdns3/cdns3-sky1.c b/drivers/usb/cdns3/cdns3-sky1.c
+--- a/drivers/usb/cdns3/cdns3-sky1.c
++++ b/drivers/usb/cdns3/cdns3-sky1.c
+@@ -804,11 +804,35 @@ static void cdnsp_sky1_remove(struct platform_device *pdev)
+ 	mutex_unlock(&cdnsp_sky1_init_lock);
+ }
+ 
++static int cdnsp_sky1_child_in_use(struct device *child, void *unused)
++{
++	bool bound;
++
++	/* A concurrent unbind may still be disconnecting the root hubs. */
++	if (!device_trylock(child))
++		return 1;
++	bound = child->driver != NULL;
++	device_unlock(child);
++
++	return bound;
++}
++
+ static void cdnsp_sky1_shutdown(struct platform_device *pdev)
+ {
+ 	struct cdnsp_sky1 *data = platform_get_drvdata(pdev);
+ 
+-	/* Child CDNSP/xHCI shutdown callbacks run first through device links. */
++	/*
++	 * Shutdown ordering halts xHCI before this callback, but does not
++	 * disconnect the root hubs. A bound child can still access PORTSC.
++	 * Leave its current power state intact until platform reset or off.
++	 */
++#ifdef CONFIG_ACPI
++	if (data->acpi_child && cdnsp_sky1_child_in_use(data->acpi_child, NULL))
++		return;
++#endif
++	if (device_for_each_child(&pdev->dev, NULL, cdnsp_sky1_child_in_use))
++		return;
++
+ 	mutex_lock(&cdnsp_sky1_init_lock);
+ 	cdnsp_sky1_hw_stop(data);
+ 	mutex_unlock(&cdnsp_sky1_init_lock);
