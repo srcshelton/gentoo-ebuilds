@@ -28,7 +28,7 @@ detect_arch
 
 #ECLASS_DEBUG_OUTPUT="on"
 
-EGIT_CIX_COMMIT="3d5f8237c5a84629efb55c2c103806c00f94f161"
+EGIT_CIX_COMMIT="99c1300ff6f8a1a457d5055782dc21fd5705c780"
 
 DESCRIPTION="CIX sources including the Gentoo, CIX and audited overlay patchsets for the ${KV_MAJOR}.${KV_MINOR} kernel tree"
 HOMEPAGE="https://github.com/cixtech/cix-linux-main/

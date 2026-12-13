@@ -27,9 +27,8 @@ detect_arch
 
 #ECLASS_DEBUG_OUTPUT="on"
 
-# 324be9a4 updates vendor patch context; 3d5f8237 adjusts the fixed-regulator
-# probe guard. The affected 00135, 00304 and 0033 patches remain intercepted.
-EGIT_CIX_COMMIT="3d5f8237c5a84629efb55c2c103806c00f94f161"
+# The 6.18.67 vendor refresh affects the intercepted codec and DST patches.
+EGIT_CIX_COMMIT="99c1300ff6f8a1a457d5055782dc21fd5705c780"
 
 DESCRIPTION="CIX sources including the Gentoo, CIX and audited overlay patchsets for the ${KV_MAJOR}.${KV_MINOR} kernel tree"
 HOMEPAGE="https://github.com/cixtech/cix-linux-main/
