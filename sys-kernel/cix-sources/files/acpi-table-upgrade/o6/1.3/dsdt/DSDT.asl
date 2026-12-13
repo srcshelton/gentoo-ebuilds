@@ -9575,7 +9575,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     )
                 Memory32Fixed (ReadWrite,
                     0x14050000,         // Address Base
-                    0x00000304,         // Address Length
+                    0x00000400,         // Address Length
                     )
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, ,, )
                 {
@@ -9585,8 +9585,14 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */, 
-                Package (0x03)
+                Package (0x04)
                 {
+                    Package (0x02)
+                    {
+                        "cfg_adapter_port",
+                        Zero
+                    },
+
                     Package (0x02)
                     {
                         "dp_phy", 
@@ -9770,7 +9776,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     )
                 Memory32Fixed (ReadWrite,
                     0x140C0000,         // Address Base
-                    0x00000304,         // Address Length
+                    0x00000400,         // Address Length
                     )
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, ,, )
                 {
@@ -9780,8 +9786,14 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */, 
-                Package (0x03)
+                Package (0x04)
                 {
+                    Package (0x02)
+                    {
+                        "cfg_adapter_port",
+                        One
+                    },
+
                     Package (0x02)
                     {
                         "dp_phy", 
@@ -9965,7 +9977,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     )
                 Memory32Fixed (ReadWrite,
                     0x14130000,         // Address Base
-                    0x00000320,         // Address Length
+                    0x00000400,         // Address Length
                     )
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, ,, )
                 {
@@ -9975,8 +9987,14 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */, 
-                Package (0x03)
+                Package (0x04)
                 {
+                    Package (0x02)
+                    {
+                        "cfg_adapter_port",
+                        0x02
+                    },
+
                     Package (0x02)
                     {
                         "dp_phy", 
@@ -10176,7 +10194,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     )
                 Memory32Fixed (ReadWrite,
                     0x141A0000,         // Address Base
-                    0x00000304,         // Address Length
+                    0x00000400,         // Address Length
                     )
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, ,, )
                 {
@@ -10186,8 +10204,14 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */, 
-                Package (0x03)
+                Package (0x04)
                 {
+                    Package (0x02)
+                    {
+                        "cfg_adapter_port",
+                        0x03
+                    },
+
                     Package (0x02)
                     {
                         "dp_phy", 
@@ -10371,7 +10395,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     )
                 Memory32Fixed (ReadWrite,
                     0x14210000,         // Address Base
-                    0x00000304,         // Address Length
+                    0x00000400,         // Address Length
                     )
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, ,, )
                 {
@@ -10381,8 +10405,14 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */, 
-                Package (0x03)
+                Package (0x04)
                 {
+                    Package (0x02)
+                    {
+                        "cfg_adapter_port",
+                        0x04
+                    },
+
                     Package (0x02)
                     {
                         "dp_phy", 
