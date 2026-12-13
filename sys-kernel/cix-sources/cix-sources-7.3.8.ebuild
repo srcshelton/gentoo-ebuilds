@@ -466,6 +466,7 @@ src_prepare() {
 		# CIX-QUESTIONED-PATCH: stock-firmware log demotion; upgraded DSDTs remove the duplicate.
 		"${FILESDIR}"/7.3.x/40046-acpi-demote-cix-sky1-ecam-duplicate-reservations.patch
 		"${FILESDIR}"/40052-pinctrl-sky1-validate-o6-camera-mclk-duplication.patch
+		"${FILESDIR}"/40053-pinctrl-acpi-own-deferred-config-pathnames.patch
 		"${FILESDIR}"/40055-gpio-pinctrl-enforce-sky1-pad-ownership.patch
 		"${FILESDIR}"/7.3.x/40056-soc-cix-add-safe-bus-performance-domain-driver.patch
 		"${FILESDIR}"/7.3.x/40070-soc-cix-arbitrate-acpi-pcie-models.patch
