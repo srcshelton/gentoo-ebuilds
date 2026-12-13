@@ -600,6 +600,10 @@ jobs:
             python3 .github/scripts/cix-sources/test-dptx-adapter.py "${source_dir}"
           fi
 
+          if grep -Fq '/70205-drm-cix-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-dptx-hpd.py "${source_dir}"
+          fi
+
           if grep -Fq '/40053-pinctrl-acpi-' "${KERNEL_EBUILD}"; then
             python3 .github/scripts/cix-sources/test-pinctrl-config-path.py "${source_dir}"
           fi
