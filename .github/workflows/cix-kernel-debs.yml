@@ -596,6 +596,11 @@ jobs:
             python3 .github/scripts/cix-sources/test-sensor-supplies.py "${source_dir}"
           fi
 
+          if grep -Fq '/30220-dmaengine-arm-dma350-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/test-cix-dma350-channel-admission.py \
+              "${source_dir}/drivers/dma/arm-dma350.c"
+          fi
+
           if grep -Fq '/30126c-' "${KERNEL_EBUILD}"; then
             python3 .github/scripts/cix-sources/test-orion-acpi-firmware-veto.py "${source_dir}"
           fi
@@ -626,7 +631,7 @@ jobs:
   build:
     name: Build ${{ matrix.version }} ${{ matrix.board_profile }} ${{ matrix.config_flavour }} firmware ${{ matrix.firmware }} debs${{ endsWith(matrix.board_package, '-ssdt') && ' (SSDT-only)' || '' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 180
+    timeout-minutes: 240
     needs:
       - discover
       - external-inputs
