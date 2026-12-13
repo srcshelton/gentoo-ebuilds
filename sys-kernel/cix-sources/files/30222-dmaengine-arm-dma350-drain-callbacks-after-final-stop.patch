@@ -1,0 +1,20 @@
+diff --git a/drivers/dma/arm-dma350.c b/drivers/dma/arm-dma350.c
+--- a/drivers/dma/arm-dma350.c
++++ b/drivers/dma/arm-dma350.c
+@@ -1179,6 +1179,8 @@ static void d350_free_chan_resources(struct dma_chan *chan)
+ 	int ret;
+ 
+ 	ret = d350_terminate_all(chan);
++	/* A final stop failure also suppresses new callbacks under vc.lock. */
++	d350_synchronize(chan);
+ 	if (ret) {
+ 		/*
+ 		 * device_free_chan_resources() cannot report failure.  Leaking a
+@@ -1190,7 +1192,6 @@ static void d350_free_chan_resources(struct dma_chan *chan)
+ 			 dch->id, ret);
+ 		return;
+ 	}
+-	d350_synchronize(chan);
+ 
+ 	writel_relaxed(0, dch->base + CH_INTREN);
+ 	if (dch->irq_routed) {
