@@ -486,6 +486,7 @@ src_prepare() {
 		"${FILESDIR}"/7.3.x/60063-usb-cdns3-pass-resume-power-loss-snapshot.patch
 		"${FILESDIR}"/7.3.x/60064-usb-cdns3-avoid-recursive-runtime-resume.patch
 		"${FILESDIR}"/7.3.x/60065-usb-cdns3-sky1-keep-wrapper-powered-for-bound-child-at-shutdown.patch
+		"${FILESDIR}"/7.3.x/60066-usb-cdns3-sky1-stub-acpi-child-check-for-dt-only-builds.patch
 		"${FILESDIR}"/70020-drm-cix-gate-virtual-encoder-build.patch
 		# CIX-QUESTIONED-PATCH: optional extra DPTX stream-clock policy.
 		"${FILESDIR}"/70030-drm-cix-dptx-make-extra-stream-clocks-optional.patch
