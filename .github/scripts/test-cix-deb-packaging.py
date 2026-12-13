@@ -111,17 +111,29 @@ class PackageTests(unittest.TestCase):
         (package / "boot").mkdir()
         boot_image = package / "boot/vmlinuz"
         boot_image.write_bytes(b"kernel image")
+        module = "usr/lib/modules/6.18.67-cix/kernel/drivers/remoteproc/cix_dsp_rproc.ko"
+        (package / module).parent.mkdir(parents=True)
+        (package / module).write_bytes(b"module fixture")
         deb = ASSEMBLE.build_package(package, self.work)
+        ebuild = self.work / "package.ebuild"
+        ebuild.write_text('${FILESDIR}/90221-arm64-preserve-orion-hifi5-aperture-compatibly.patch\n')
         env = dict(os.environ, RUNNER_TEMP=str(self.work), GITHUB_WORKSPACE=str(ROOT),
-                   BOARD_PROFILE="o6-acpi", KERNEL_EBUILD=str(ROOT / "sys-kernel/cix-sources/cix-sources-6.18.67.ebuild"))
-        subprocess.run(["bash", "-euc", 'image_debs=("$1")\n' + repackage, "bash", deb],
-                       env=env, check=True, capture_output=True)
+                   BOARD_PROFILE="o6-acpi", KERNEL_EBUILD=str(ebuild))
+        repack_command = ["bash", "-euc", 'image_debs=("$1")\n' + repackage, "bash", deb]
+        subprocess.run(repack_command, env=env, check=True, capture_output=True)
         installed = self.work / "repacked"
         subprocess.run(["dpkg-deb", "-R", deb, installed], check=True, capture_output=True)
         self.assertEqual((installed / "DEBIAN/postinst").read_text(), postinst)
         self.assertEqual((installed / "boot/vmlinuz").read_bytes(), boot_image.read_bytes())
         self.assertEqual({name for name, entry in ASSEMBLE.inventory(installed).items() if entry[0] == "file"},
-                         {"boot/vmlinuz", "usr/local/bin/kconfig_update.py"})
+                         {"boot/vmlinuz", "usr/local/bin/kconfig_update.py", module})
+
+        deb.unlink()
+        (package / module).unlink()
+        ASSEMBLE.build_package(package, self.work)
+        failed = subprocess.run(repack_command, env=env, capture_output=True, text=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("Missing XAF remoteproc module", failed.stderr)
 
     def matrix(self, *, o6_ssdt_qualification=False):
         package = self.work / "ebuilds"

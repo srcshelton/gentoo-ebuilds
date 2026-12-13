@@ -594,7 +594,7 @@ src_prepare() {
 	eapply "${FILESDIR}"/7.3.x/90210-drm-panthor-correct-sky1-acpi-dma-coherency.patch || die
 	eapply "${FILESDIR}"/90219-arm64-add-orion-o6-hifi5-ownership-policy.patch || die
 	eapply "${FILESDIR}"/7.3.x/90220-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch || die
-	eapply "${FILESDIR}"/90221-arm64-require-orion-hifi5-exclusion-before-image-load.patch || die
+	eapply "${FILESDIR}"/90221-arm64-preserve-orion-hifi5-aperture-compatibly.patch || die
 
 	kernel-2_src_prepare
 }

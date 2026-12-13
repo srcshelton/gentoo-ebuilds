@@ -196,11 +196,25 @@ handoff. On identified Orion firmware with the legacy layout they can claim the
 A recognised firmware reservation is preserved. The native 1.3 layout covers
 50 MiB at `0xcde00000–0xd0ffffff`.
 
+The EFI claim establishes ownership from the point when it succeeds. On stock
+O6 BIOS 1.2.4 the early firmware releases the HiFi5 interconnect reset. There
+is no recorded conflicting DSP access before Linux starts. With a conventional
+DT handoff, Linux can recognise the original DSP-specific reserved-memory
+regions. Existing kernel, initrd and foreign reservations take precedence.
+
 Early arm64 setup checks the memory map and boot allocations before admitting
 HiFi5. An unsafe or unverifiable aperture disables the affected remoteproc,
 SOF and DSP DMA-heap paths. Linux continues booting. ACPI table upgrades describe
 devices and resources. The memory ownership check applies independently of
 which ACPI tables Linux loads.
+
+The Debian builds supply XAF as a loadable remoteproc driver. Loading it
+registers the DSP for userspace to start explicitly. To run without XAF,
+leave the module unloaded or use ordinary module blacklisting. Stop the DSP
+and release its consumers before unloading. On 7.3, builders can select
+the alternative SOF owner with `--enable-hifi5-dsp sof`; SOF starts its
+firmware when its driver binds. See the [driver and firmware guide](README.md).
+
 
 Do not install the artifact's `linux-libc-dev` merely to test the kernel; that
 would replace the system-wide userspace headers. Confirm that the bootloader
