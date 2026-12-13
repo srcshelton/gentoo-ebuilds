@@ -448,6 +448,7 @@ src_prepare() {
 		"${FILESDIR}"/30218-dmaengine-arm-dma350-preserve-terminal-errors.patch
 		"${FILESDIR}"/30219-dmaengine-arm-dma350-recognize-finite-transfer-completion.patch
 		"${FILESDIR}"/30220-dmaengine-arm-dma350-reject-work-on-quarantined-channels.patch
+		"${FILESDIR}"/30221-dmaengine-arm-dma350-arm-interrupts-for-fresh-direct-commands.patch
 		"${FILESDIR}"/6.18.x/30216-mailbox-cix-skip-shutdown-after-failed-startup.patch
 		"${FILESDIR}"/6.18.x/30220-mailbox-cix-reserve-only-the-SCMI-register-window.patch
 		"${FILESDIR}"/6.18.x/40042-platform-acpi-resolve-named-irq-resources.patch
