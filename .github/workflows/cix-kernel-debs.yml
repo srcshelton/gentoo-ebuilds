@@ -604,6 +604,10 @@ jobs:
             python3 .github/scripts/cix-sources/test-pinctrl-config-path.py "${source_dir}"
           fi
 
+          if grep -Fq '/30221-dmaengine-arm-dma350-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-dma350-direct-irq.py "${source_dir}/drivers/dma/arm-dma350.c"
+          fi
+
           if grep -Fq '/30220-dmaengine-arm-dma350-' "${KERNEL_EBUILD}"; then
             python3 .github/scripts/test-cix-dma350-channel-admission.py \
               "${source_dir}/drivers/dma/arm-dma350.c"
