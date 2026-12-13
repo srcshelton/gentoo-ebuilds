@@ -628,6 +628,10 @@ jobs:
             python3 .github/scripts/cix-sources/test-orion-hifi5-dt.py "${source_dir}"
           fi
 
+          if grep -Fq '60065-usb-cdns3-sky1-keep-wrapper-powered-for-bound-child-at-shutdown.patch' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-usb-sky1-shutdown.py "${source_dir}"
+          fi
+
           expected_uapi=()
           if [[ ${KERNEL_LINE} == 7.3 ]]; then
             expected_uapi=(sys-kernel/cix-headers/files/7.1-cix-sof-topology-tokens.patch)
