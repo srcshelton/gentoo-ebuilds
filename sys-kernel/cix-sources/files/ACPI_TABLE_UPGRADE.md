@@ -194,7 +194,8 @@ On Linux 6.18.67 and 7.3.8, the raw and compressed EFI stubs check the firmware
 handoff. On identified Orion firmware with the legacy layout they can claim the
 34 MiB aperture at `0xcde00000–0xcfffffff` before relocating the kernel.
 A recognised firmware reservation is preserved. The native 1.3 layout covers
-50 MiB at `0xcde00000–0xd0ffffff`.
+50 MiB at `0xcde00000–0xd0ffffff`. On identified 1.3 EFI firmware, an
+all-conventional map leaves the DSP disabled even with the stock DT roles.
 
 The EFI claim establishes ownership from the point when it succeeds. On stock
 O6 BIOS 1.2.4 the early firmware releases the HiFi5 interconnect reset. There

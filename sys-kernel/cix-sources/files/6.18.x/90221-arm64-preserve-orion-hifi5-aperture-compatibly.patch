@@ -1,7 +1,7 @@
 diff --git a/arch/arm64/Kconfig.platforms b/arch/arm64/Kconfig.platforms
 --- a/arch/arm64/Kconfig.platforms
 +++ b/arch/arm64/Kconfig.platforms
-@@ -136,7 +136,7 @@ config ARCH_BST
+@@ -121,7 +121,7 @@ config ARCH_BLAIZE
  
  config CIX_ORION_HIFI5_EARLY_RESERVE
  	def_bool y
@@ -47,7 +47,7 @@ diff --git a/arch/arm64/mm/cix-hifi5.c b/arch/arm64/mm/cix-hifi5.c
  			continue;
  		p = early_memremap_ro(entries[i], 32);
  		if (!p)
-@@ -33,165 +37,204 @@ static int __init orion_early_match_board(void)
+@@ -33,165 +37,227 @@ static int __init orion_early_match_board(void)
  		if (!match)
  			continue;
  		len = min_t(u32, len, SZ_64K);
@@ -66,10 +66,6 @@ diff --git a/arch/arm64/mm/cix-hifi5.c b/arch/arm64/mm/cix-hifi5.c
  }
  
 -static bool __init orion_hifi5_overlap(u64 base, u64 size)
--{
--	return size && base < CIX_HIFI5_AUDIO_BASE + CIX_HIFI5_AUDIO_SIZE &&
--	       (base >= CIX_HIFI5_AUDIO_BASE || size > CIX_HIFI5_AUDIO_BASE - base);
--}
 +struct orion_hifi5_dt_region {
 +	const char *name;
 +	u64 base;
@@ -85,6 +81,23 @@ diff --git a/arch/arm64/mm/cix-hifi5.c b/arch/arm64/mm/cix-hifi5.c
 +};
 +
 +#define ORION_HIFI5_DT_COMPLETE GENMASK(ARRAY_SIZE(orion_hifi5_dt_regions) - 1, 0)
++
++/* Match the explicit cell counts required by the OF reserved-memory scanner. */
++static int __init orion_hifi5_dt_cells(const void *fdt, int parent, const char *name)
+ {
+-	return size && base < CIX_HIFI5_AUDIO_BASE + CIX_HIFI5_AUDIO_SIZE &&
+-	       (base >= CIX_HIFI5_AUDIO_BASE || size > CIX_HIFI5_AUDIO_BASE - base);
++	const __be32 *root_cells, *cells;
++	int len;
++
++	root_cells = fdt_getprop(fdt, 0, name, &len);
++	if (!root_cells || len != sizeof(*root_cells))
++		return -EINVAL;
++	cells = fdt_getprop(fdt, parent, name, &len);
++	if (!cells || len != sizeof(*cells) || *cells != *root_cells)
++		return -EINVAL;
++	return fdt32_to_cpu(*cells);
+ }
  
  /*
 - * Check fixed owners before reserved-memory initializers get a chance to
@@ -129,9 +142,11 @@ diff --git a/arch/arm64/mm/cix-hifi5.c b/arch/arm64/mm/cix-hifi5.c
 +		return 0;
  	if (parent < 0)
 -		return true;
+-	naddr = fdt_address_cells(fdt, parent);
+-	nsize = fdt_size_cells(fdt, parent);
 +		return -EINVAL;
- 	naddr = fdt_address_cells(fdt, parent);
- 	nsize = fdt_size_cells(fdt, parent);
++	naddr = orion_hifi5_dt_cells(fdt, parent, "#address-cells");
++	nsize = orion_hifi5_dt_cells(fdt, parent, "#size-cells");
  	if (naddr < 1 || naddr > 2 || nsize < 1 || nsize > 2)
 -		return true;
 +		return -EINVAL;
@@ -148,9 +163,14 @@ diff --git a/arch/arm64/mm/cix-hifi5.c b/arch/arm64/mm/cix-hifi5.c
  		status = fdt_getprop(fdt, node, "status", &len);
 -		if (status && !((len >= 3 && !memcmp(status, "ok", 3)) ||
 -				(len >= 5 && !memcmp(status, "okay", 5))))
-+		if (status && !((len == 3 && !memcmp(status, "ok", 3)) ||
-+				(len == 5 && !memcmp(status, "okay", 5))))
- 			continue;
+-			continue;
++		if (status) {
++			/* OF accepts the first string. A malformed list is ambiguous. */
++			if (len < 2 || memchr(status, '\0', len) != status + len - 1)
++				return -EINVAL;
++			if (strcmp(status, "ok") && strcmp(status, "okay"))
++				continue;
++		}
  		reg = fdt_getprop(fdt, node, "reg", &len);
  		if (!reg)
  			continue;
@@ -194,6 +214,10 @@ diff --git a/arch/arm64/mm/cix-hifi5.c b/arch/arm64/mm/cix-hifi5.c
 +				return -EBUSY;
 +			compatible = fdt_getprop(fdt, node, "compatible", &len);
 +			if (base == 0xcde08000) {
++				/* OF clears no-map if only the CMA pool initializer runs. */
++				if (IS_ENABLED(CONFIG_DMA_CMA) &&
++				    !IS_ENABLED(CONFIG_DMA_DECLARE_COHERENT))
++					return -EBUSY;
 +				if (!compatible || len != sizeof("shared-dma-pool") ||
 +				    memcmp(compatible, "shared-dma-pool", len))
 +					return -EBUSY;
@@ -330,7 +354,7 @@ diff --git a/arch/arm64/mm/cix-hifi5.c b/arch/arm64/mm/cix-hifi5.c
 +	    memblock_mark_nomap(base, CIX_HIFI5_AUDIO_SIZE))
 +		goto unavailable;
 +
-+	if (dt_board && roles == ORION_HIFI5_DT_COMPLETE) {
++	if (dt_board && roles == ORION_HIFI5_DT_COMPLETE && profile != CIX_HIFI5_NATIVE_13) {
 +		size = CIX_HIFI5_AUDIO_SIZE;
 +		reason = "DT reservation";
 +		goto admitted;
@@ -362,7 +386,7 @@ diff --git a/arch/arm64/mm/cix-hifi5.c b/arch/arm64/mm/cix-hifi5.c
 diff --git a/drivers/dma-buf/heaps/cix_dsp_heap.c b/drivers/dma-buf/heaps/cix_dsp_heap.c
 --- a/drivers/dma-buf/heaps/cix_dsp_heap.c
 +++ b/drivers/dma-buf/heaps/cix_dsp_heap.c
-@@ -149,7 +149,7 @@ static int __init cix_dsp_heap_init(void)
+@@ -160,7 +160,7 @@ static int __init cix_dsp_heap_init(void)
  	struct dma_heap *dma_heap;
  	int ret;
  
@@ -520,7 +544,7 @@ diff --git a/drivers/firmware/efi/libstub/arm64.c b/drivers/firmware/efi/libstub
 diff --git a/drivers/firmware/efi/libstub/efi-stub-entry.c b/drivers/firmware/efi/libstub/efi-stub-entry.c
 --- a/drivers/firmware/efi/libstub/efi-stub-entry.c
 +++ b/drivers/firmware/efi/libstub/efi-stub-entry.c
-@@ -63,15 +63,11 @@ efi_status_t __efiapi efi_pe_entry(efi_handle_t handle,
+@@ -58,15 +58,11 @@ efi_status_t __efiapi efi_pe_entry(efi_handle_t handle,
  	}
  
  	char *cmdline_ptr __free(efi_pool) = NULL;
@@ -540,7 +564,7 @@ diff --git a/drivers/firmware/efi/libstub/efi-stub-entry.c b/drivers/firmware/ef
 diff --git a/drivers/firmware/efi/libstub/efistub.h b/drivers/firmware/efi/libstub/efistub.h
 --- a/drivers/firmware/efi/libstub/efistub.h
 +++ b/drivers/firmware/efi/libstub/efistub.h
-@@ -1092,17 +1092,10 @@ void efi_apply_loadoptions_quirk(const void **load_options, u32 *load_options_si
+@@ -1062,17 +1062,10 @@ void efi_apply_loadoptions_quirk(const void **load_options, u32 *load_options_si
  char *efi_convert_cmdline(efi_loaded_image_t *image);
  
  #ifdef CONFIG_CIX_ORION_HIFI5_EARLY_RESERVE
@@ -596,7 +620,7 @@ diff --git a/drivers/firmware/efi/libstub/zboot.c b/drivers/firmware/efi/libstub
 diff --git a/drivers/soc/cix/cix-hifi5.c b/drivers/soc/cix/cix-hifi5.c
 --- a/drivers/soc/cix/cix-hifi5.c
 +++ b/drivers/soc/cix/cix-hifi5.c
-@@ -52,6 +52,9 @@ int cix_hifi5_validate_memory(struct device *dev)
+@@ -31,6 +31,9 @@ int cix_hifi5_validate_memory(struct device *dev)
  {
  	int ret;
  
