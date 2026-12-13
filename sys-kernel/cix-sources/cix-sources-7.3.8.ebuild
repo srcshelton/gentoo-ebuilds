@@ -460,6 +460,7 @@ src_prepare() {
 		"${FILESDIR}"/30217-dmaengine-arm-dma350-serialize-stop-and-interrupts.patch
 		"${FILESDIR}"/30218-dmaengine-arm-dma350-preserve-terminal-errors.patch
 		"${FILESDIR}"/30219-dmaengine-arm-dma350-recognize-finite-transfer-completion.patch
+		"${FILESDIR}"/30220-dmaengine-arm-dma350-reject-work-on-quarantined-channels.patch
 		"${FILESDIR}"/7.3.x/30220-mailbox-cix-reserve-only-the-SCMI-register-window.patch
 		"${FILESDIR}"/40042-platform-acpi-resolve-named-irq-resources.patch
 		# CIX-QUESTIONED-PATCH: stock-firmware log demotion; upgraded DSDTs remove the duplicate.
