@@ -45,11 +45,13 @@ enum { DMA_IN_PROGRESS, DMA_PAUSED, DMA_ERROR };
 #define IS_ALIGNED(v,a) (((v) & ((a)-1)) == 0)
 #define is_power_of_2(v) ((v) && !((v) & ((v)-1)))
 #define U32_MAX UINT32_MAX
-struct dma_slave_config { phys_addr_t src_addr, dst_addr; enum dma_slave_buswidth src_addr_width, dst_addr_width; };
-struct d350 { unsigned nreq; struct {unsigned src_addr_widths, dst_addr_widths;} dma; };
+struct dma_slave_config { phys_addr_t src_addr, dst_addr; enum dma_slave_buswidth src_addr_width, dst_addr_width; bool client_managed_stop; };
+struct d350 { unsigned nreq; struct {unsigned src_addr_widths, dst_addr_widths; bool managed_stop_required;} dma; bool managed_stop_required, reserved_mem; };
 struct dma_chan { struct d350 *device; };
 struct d350_chan { struct {struct dma_chan chan; int lock;} vc; bool quiesce_failed, initialized, has_trig; unsigned req_line, tsz; int status; unsigned *base; struct dma_slave_config slave_cfg; };
 #define to_d350_chan(chan) ((struct d350_chan *)(chan))
+#define device_iommu_mapped(dev) ((dev) != NULL)
+#define get_dma_ops(dev) 0
 #define to_d350(dev) (dev)
 static int *lock(int *value) { assert(!*value); *value = 1; return value; }
 static void unlock(int **value) { assert(**value); **value = 0; }
@@ -98,6 +100,15 @@ int main(void)
     active.quiesce_failed=false;
     assert(!d350_device_config(&active.vc.chan,&config) && active.slave_cfg.dst_addr==0x300);
     attempts(&active.vc.chan,true);
+    controller.managed_stop_required = controller.dma.managed_stop_required = true;
+    assert(d350_device_config(&active.vc.chan,&config)==-EOPNOTSUPP);
+    assert(!d350_prep_dma_cyclic(&active.vc.chan,0x4000,1024,256,DMA_MEM_TO_DEV,0));
+    config.client_managed_stop = true;
+    controller.reserved_mem = true;
+    assert(d350_device_config(&active.vc.chan,&config)==-EOPNOTSUPP);
+    controller.reserved_mem = false;
+    assert(!d350_device_config(&active.vc.chan,&config));
+    assert(d350_prep_dma_cyclic(&active.vc.chan,0x4000,1024,256,DMA_MEM_TO_DEV,0));
     active.has_trig=false;
     assert(!d350_prep_dma_cyclic(&active.vc.chan,0x4000,1024,256,DMA_MEM_TO_DEV,0));
     assert(!active.vc.lock);

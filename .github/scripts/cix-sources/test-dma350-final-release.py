@@ -13,10 +13,19 @@ model = r"""
 #include <errno.h>
 #include <stdbool.h>
 #include <stddef.h>
-struct d350 { int remote_ctrl; };
+struct d350 {
+    int remote_ctrl, teardown;
+    struct { bool managed_stop_required; } dma;
+    bool final_fault, detached;
+    unsigned long requests;
+};
+static int pins;
+#define guard(type) (void)
+#define __module_get(module) pins++
+#define clear_bit_unlock(n, addr) ((addr) &= ~(1ul << (n)))
 struct dma_chan { struct d350 *device; };
 struct d350_chan {
-    int irq, id, vc, *base;
+    int irq, id, vc, *base, req_line;
     bool irq_routed, resources_allocated;
 };
 static struct d350_chan dch_model;
@@ -66,10 +75,11 @@ static void vchan_free_chan_resources(int *vc)
 cases = r"""
 int main(void)
 {
-    struct d350 ctrl = {};
+    struct d350 ctrl = {.dma.managed_stop_required=true};
     struct dma_chan chan = {.device = &ctrl};
     int reg = 0;
     for (int success = 0; success < 2; success++) {
+        ctrl.requests = 1;
         terminal = success;
         callback_pending = true;
         drained = stop_returned = false;
@@ -77,10 +87,22 @@ int main(void)
                                        .irq_routed = true, .base = &reg};
         d350_free_chan_resources(&chan);
         assert(drained && !callback_pending);
+        assert(ctrl.requests == !success && pins == 1);
+        if (!success) {
+            callback_pending = true;
+            drained = stop_returned = false;
+            d350_free_chan_resources(&chan);
+            assert(drained && !callback_pending && ctrl.requests && pins == 1);
+        }
         assert(dch_model.resources_allocated == !success);
         assert(dch_model.irq_routed == !success);
         assert(mask_writes == success && route_writes == success);
         assert(irq_releases == success && resource_releases == success);
+        ctrl.detached = true;
+        stop_returned = false;
+        d350_free_chan_resources(&chan);
+        assert(!stop_returned);
+        ctrl.detached = false;
     }
 }
 """

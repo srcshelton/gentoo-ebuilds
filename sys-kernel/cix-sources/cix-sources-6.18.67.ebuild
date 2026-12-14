@@ -535,6 +535,8 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/73050-sound-soc-cix-harden-audio-paths.patch
 		"${FILESDIR}"/6.18.x/73060-sound-cix-declare-runtime-provider-dependencies.patch
 		"${FILESDIR}"/73066-sound-soc-cix-serialize-single-channel-stream-control.patch
+		"${FILESDIR}"/6.18.x/73067-dmaengine-retain-unquiesced-sky1-pcm-payloads.patch
+		"${FILESDIR}"/73068-asoc-cix-check-dma-before-directional-fifo-prepare.patch
 		"${FILESDIR}"/6.18.x/73070-alsa-hda-cix-configure-jack-polling.patch
 		"${FILESDIR}"/80000-pci-rtl8126-disable-unreadable-vpd-quietly.patch
 		"${FILESDIR}"/6.18.x/80010-6.18.67-rtw89-disable-hw-rfkill-polling-on-orion-o6.patch
