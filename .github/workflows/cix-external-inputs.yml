@@ -1,12 +1,11 @@
 name: Refresh retained CIX external inputs
 
 on:
-  schedule:
-    - cron: "41 4 * * *"
+  # Schedules run on the default branch and must dispatch this ref.
   workflow_dispatch:
 
 concurrency:
-  group: cix-external-inputs
+  group: cix-external-inputs-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:

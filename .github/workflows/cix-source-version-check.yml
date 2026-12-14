@@ -1,8 +1,7 @@
 name: Check CIX source versions
 
 on:
-  schedule:
-    - cron: "17 6 * * *"
+  # Schedules run on the default branch and must dispatch this ref.
   workflow_dispatch:
 
 permissions:
@@ -21,19 +20,10 @@ jobs:
       - name: Check out overlay
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Restore retained Gentoo source metadata
+      - name: Compare maintained versions with live Gentoo sources
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          .github/scripts/restore-cix-external-inputs.sh \
-            .github/fallbacks/cix-external-inputs \
-            "${RUNNER_TEMP}/cix-external-inputs"
-
-      - name: Compare maintained versions
-        run: |
-          .github/scripts/check-cix-source-versions.py \
-            --upstream-json \
-              "${RUNNER_TEMP}/cix-external-inputs/gentoo-sources/contents.json"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/check-cix-source-versions.py
 
   vendor-freshness:
     name: Check CIX vendor patch freshness

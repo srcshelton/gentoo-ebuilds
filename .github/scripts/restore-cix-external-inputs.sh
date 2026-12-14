@@ -34,7 +34,7 @@ if [[ ${CIX_EXTERNAL_INPUTS_OFFLINE:-0} != 1 && -n ${GITHUB_REPOSITORY:-} ]] &&
 	run_id=$(gh run list \
 		--repo "$GITHUB_REPOSITORY" \
 		--workflow cix-external-inputs.yml \
-		--branch master \
+		--branch cix-sources-dev --event workflow_dispatch \
 		--status success \
 		--limit 1 \
 		--json databaseId \

@@ -381,7 +381,7 @@ class RefreshTests(unittest.TestCase):
         gh = self.root / "gh"
         gh.write_text(
             '#!/bin/bash\n'
-            'if [[ $2 == list ]]; then echo 123; exit; fi\n'
+            'if [[ $2 == list ]]; then echo "$@" > "$TEST_QUERY"; echo 123; exit; fi\n'
             'while [[ $1 != --dir ]]; do shift; done\n'
             'cp -R "$TEST_ARTIFACT" "$2"\n',
         )
@@ -392,9 +392,16 @@ class RefreshTests(unittest.TestCase):
                 **os.environ, "CIX_EXTERNAL_INPUTS_OFFLINE": "0",
                 "GITHUB_REPOSITORY": "example/overlay",
                 "PATH": f"{self.root}:{os.environ['PATH']}", "TEST_ARTIFACT": str(artifact),
+                "TEST_QUERY": str(restored.with_suffix(".query")),
             },
             check=True, capture_output=True, text=True,
         )
+        query = restored.with_suffix(".query").read_text().split()
+        for option, value in (("--workflow", "cix-external-inputs.yml"),
+                              ("--branch", "cix-sources-dev"),
+                              ("--event", "workflow_dispatch"), ("--status", "success")):
+            self.assertEqual(query.count(option), 1)
+            self.assertEqual(query[query.index(option) + 1], value)
         validate_directory(restored)
         return result.stdout
 

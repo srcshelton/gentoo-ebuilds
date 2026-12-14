@@ -2,12 +2,14 @@ name: Validate CIX userspace headers
 
 on:
   push:
+    branches: [cix-sources-dev]
     paths:
       - ".github/scripts/cix-headers/**"
       - ".github/workflows/cix-headers.yml"
       - "sys-kernel/cix-headers/**"
       - "sys-kernel/cix-sources/**"
   pull_request:
+    branches: [cix-sources-dev]
     paths:
       - ".github/scripts/cix-headers/**"
       - ".github/workflows/cix-headers.yml"
