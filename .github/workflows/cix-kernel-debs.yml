@@ -265,6 +265,8 @@ jobs:
           python3 .github/scripts/check-cix-patch-layout.py
           python3 .github/scripts/check-markdown-staleness.py
           python3 .github/scripts/cix-sources/test-patch-policy.py
+          python3 .github/scripts/cix-sources/test-inventory-vendor-changes.py
+          python3 .github/scripts/cix-sources/test-o6-session.py
           python3 .github/scripts/test-kconfig-update.py
           python3 .github/scripts/test-cix-external-inputs.py
           python3 .github/scripts/cix-sources/test-strict-iasl.py
