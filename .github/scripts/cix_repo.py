@@ -4,7 +4,7 @@ import subprocess
 from pathlib import Path
 
 PACKAGE = Path('sys-kernel/cix-sources')
-REFERENCE = re.compile(r'\$\{FILESDIR\}["\']?/([^\s"\'\\]+\.patch)')
+REFERENCE = re.compile(r'\$\{FILESDIR\}["\']?/([\w.+/-]+)(?=[\s"\');}]|$)')
 VERSION = r'\d+\.\d+\.\d+(?:-r\d+)?'
 SOURCE_EBUILD = re.compile(r'^cix-sources-(\d+)\.(\d+)\.(\d+)(?:-r(\d+))?\.ebuild$')
 MAINTAINED_LINES = ("6.18", "7.3")
@@ -62,8 +62,8 @@ class Repository:
         self.paths = tracked(self.root) if paths is None else set(paths)
         self.ebuilds = {}
         self.references = []
-        self.retained = set()
         self.errors = []
+        self.advisories = []
         for path in sorted(self.paths):
             match = re.fullmatch(r'cix-sources-(' + VERSION + r')\.ebuild', path.name)
             if path.parent != PACKAGE or not match:
@@ -79,15 +79,13 @@ class Repository:
             self.ebuilds[path] = (v, '.'.join(v.split('.')[:2]), values)
             guards = []
             for number, line in enumerate(text.splitlines(), 1):
-                if line.lstrip().startswith('#'):
-                    self.retained.update(REFERENCE.findall(line))
-                    continue
+                line = re.split(r'(?:^|\s)#', line, maxsplit=1)[0]
                 # Only the package's explicit USE conditionals are relevant here.
                 if re.match(r'\s*if\b', line):
                     guards.append(line)
                 elif re.match(r'\s*(else|elif)\b', line) and guards:
                     guards[-1] = line
-                for ref in REFERENCE.findall(line.split(' #', 1)[0]):
+                for ref in REFERENCE.findall(line):
                     self.references.append((path, number, ref, '\n'.join(guards)))
                 if re.match(r'\s*fi\b', line) and guards:
                     guards.pop()
@@ -98,6 +96,9 @@ class Repository:
     def fail(self, path, line, message):
         self.errors.append(f'{path}:{line}: {message}')
 
+    def advise(self, path, line, message):
+        self.advisories.append(f'{path}:{line}: advisory: {message}')
+
     def latest(self):
         result = {}
         for path, (v, line, values) in self.ebuilds.items():
@@ -106,4 +107,4 @@ class Repository:
         return result
 
     def active(self):
-        return {ref for _, _, ref, _ in self.references}
+        return {ref for _, _, ref, _ in self.references if ref.endswith('.patch')}

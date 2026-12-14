@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -164,6 +165,186 @@ class CommandLineTests(unittest.TestCase):
                             self.assertIn(f"# CONFIG_{veto} is not set", updated)
                             self.assertNotIn(f"CONFIG_{veto}=y", updated)
 
+    def test_automatic_firmware_requires_matching_orion_board_and_version(self) -> None:
+        argv = [
+            str(SCRIPT), "--mode", "fragment", "--board-profile", "o6n-acpi",
+            "--acpi-table-upgrade", "ssdt",
+        ]
+        for board, firmware, expected in (
+            ("o6n", "1.3", "1.3"),
+            ("o6", "1.2", None),
+            (None, "1.2", None),
+            ("o6n", None, None),
+        ):
+            with (
+                self.subTest(board=board, firmware=firmware),
+                patch.object(sys, "argv", argv),
+                patch.object(KCONFIG, "infer_local_board", return_value=board),
+                patch.object(KCONFIG, "infer_firmware_profile", return_value=firmware),
+            ):
+                if expected:
+                    self.assertEqual(KCONFIG.parse_args().firmware, expected)
+                else:
+                    with redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit):
+                        KCONFIG.parse_args()
+                    self.assertIn("specify the target", stderr.getvalue())
+
+        explicit = [*argv[:-1], "dsdt", "--firmware", "1.3"]
+        with patch.object(sys, "argv", explicit):
+            with redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit):
+                KCONFIG.parse_args()
+            self.assertIn("use '--acpi-table-upgrade ssdt'", stderr.getvalue())
+
+    def test_installed_acpi_list_must_match_target_tree_and_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            resolve = KCONFIG.resolve_acpi_initramfs_source
+            with self.assertRaisesRegex(SystemExit, "unavailable"):
+                resolve(source, "o6n-acpi", "1.3", "ssdt", None)
+            installed = source / "cix-acpi-table-upgrade/o6n/1.3/initramfs.list"
+            installed.parent.mkdir(parents=True)
+            installed.write_text("# staged list\n")
+            self.assertEqual(resolve(source, "o6n-acpi", "1.3", "ssdt", None), str(installed))
+            self.assertEqual(
+                resolve(source, "o6-acpi", "1.2", "dsdt", "/opt/custom-aml.cpio"),
+                "/opt/custom-aml.cpio",
+            )
+            with self.assertRaisesRegex(SystemExit, "does not match"):
+                resolve(source, "o6-acpi", "1.3", "ssdt", str(installed))
+
+    def test_mpam_uses_the_prepared_source_capabilities(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            makefile = tree / "Makefile"
+
+            def write(path: str, content: str) -> Path:
+                target = tree / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content)
+                return target
+
+            arm64 = write(
+                "arch/arm64/Kconfig",
+                'config ARM64_MPAM\n\tbool "Enable support for MPAM"\n'
+                '\tselect ARM64_MPAM_DRIVER\n\tselect ARCH_HAS_CPU_RESCTRL\n',
+            )
+            write("arch/Kconfig", "config ARCH_HAS_CPU_RESCTRL\n\tbool\n")
+            write(
+                "fs/resctrl/Kconfig",
+                'config RESCTRL_FS\n\tbool "CPU Resource Control Filesystem"\n'
+                '\tdepends on ARCH_HAS_CPU_RESCTRL\n',
+            )
+            write("drivers/acpi/arm64/Kconfig", "config ACPI_MPAM\n\tbool\n")
+            driver = write(
+                "drivers/resctrl/Kconfig",
+                'menuconfig ARM64_MPAM_DRIVER\n\tbool "MPAM driver"\n'
+                '\tdepends on ARM64 && ARM64_MPAM\n\tselect ACPI_MPAM if ACPI\n\n'
+                'config ARM64_MPAM_RESCTRL_FS\n\tbool\n'
+                '\tdefault y if ARM64_MPAM_DRIVER && RESCTRL_FS\n',
+            )
+            for minor in (2, 3, 4):
+                with self.subTest(minor=minor):
+                    makefile.write_text(f"VERSION = 7\nPATCHLEVEL = {minor}\n")
+                    self.assertEqual(
+                        dict(KCONFIG.mpam_updates(tree, "o6-acpi", "on")),
+                        {"ARM64_MPAM": "y", "RESCTRL_FS": "y"},
+                    )
+            self.assertEqual(
+                dict(KCONFIG.mpam_updates(tree, "o6-acpi", "off")),
+                {"ARM64_MPAM": "n", "RESCTRL_FS": "n"},
+            )
+            self.assertEqual(KCONFIG.mpam_updates(tree, "o6-acpi", None), ())
+            with self.assertRaisesRegex(SystemExit, "requires an Orion ACPI profile"):
+                KCONFIG.mpam_updates(tree, "o6-dt", "on")
+
+            driver_source = driver.read_text()
+            driver.write_text(driver_source.replace("select ACPI_MPAM if ACPI", "# disabled"))
+            with self.assertRaisesRegex(SystemExit, "lacks the arm64 MPAM/resctrl"):
+                KCONFIG.mpam_updates(tree, "o6-acpi", "on")
+
+            driver.write_text(driver_source)
+            makefile.write_text("VERSION = 6\nPATCHLEVEL = 18\n")
+            # A detached collection of plausible symbols does not enable
+            # arm64 MPAM in a tree that lacks the architecture wiring.
+            (tree / "Kconfig").write_text(arm64.read_text())
+            arm64.write_text("")
+            with self.assertRaisesRegex(SystemExit, "lacks the arm64 MPAM/resctrl"):
+                KCONFIG.mpam_updates(tree, "o6-acpi", "on")
+            self.assertEqual(KCONFIG.mpam_updates(tree, "o6-acpi", "off"), ())
+
+
+    def test_update_preserves_optional_settings_until_explicitly_changed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            for file in ("arch/arm64/Kconfig.platforms", "drivers/platform/arm64/Kconfig"):
+                path = tree / file
+                path.parent.mkdir(parents=True)
+                path.touch()
+            (tree / "arch/arm64/Kconfig").write_text(
+                'config ARM64_MPAM\n\tbool "Enable support for MPAM"\n'
+            )
+            fs_kconfig = tree / "fs/resctrl/Kconfig"
+            fs_kconfig.parent.mkdir(parents=True)
+            fs_kconfig.write_text('config RESCTRL_FS\n\tbool "CPU Resource Control Filesystem"\n')
+            (tree / "Makefile").write_text("VERSION = 7\nPATCHLEVEL = 3\n")
+            optional = {
+                "CIX_DSP_RPROC": "n", "SND_SOC_SOF_CIX_SKY1": "y", "ARMCHINA_NPU": "m",
+                "ARM64_MPAM": "y", "RESCTRL_FS": "y", "DRM_PANTHOR": "y",
+                "SND_HDA_CIX_IPBLOQ": "m", "PWM_SKY1": "m", "BACKLIGHT_PWM": "m",
+                "TOUCHSCREEN_GOODIX": "m", "TCG_TPM": "m",
+                "PM_SLEEP_DEBUG": "y", "FAIL_PAGE_ALLOC": "y", "DEBUG_FS": "y",
+                "ACPI_TABLE_UPGRADE": "y", "ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD": "y",
+                "ACPI_CIX_ORION_PACKAGED_UPGRADE": "y",
+            }
+            (tree / "Kconfig").write_text(
+                "".join(
+                    f"config {symbol}\n\t{'bool' if symbol.startswith('ACPI_') else 'tristate'}\n"
+                    for symbol in optional
+                    if symbol not in ("ARM64_MPAM", "RESCTRL_FS")
+                )
+            )
+            config = tree / ".config"
+            profile_source = '/usr/src/linux/cix-acpi-table-upgrade/o6/1.2/initramfs-dsdt.list'
+            original = (
+                "".join(f"CONFIG_{symbol}={value}\n" for symbol, value in optional.items())
+                + f'CONFIG_INITRAMFS_SOURCE="{profile_source}"\n'
+            )
+            config.write_text(original)
+            argv = [
+                sys.executable, str(SCRIPT), "--mode", "update", "--kernel-tree", str(tree),
+                "--board-profile", "o6-acpi", "--cix-patches", "yes", "--prune", str(config),
+            ]
+            dry = subprocess.run(argv, capture_output=True, text=True, check=True)
+            self.assertIn("Dry run only", dry.stderr)
+            self.assertEqual(config.read_text(), original)
+            for line in original.splitlines():
+                self.assertNotIn(f"-{line}", dry.stdout)
+
+            def apply(*options: str) -> dict[str, str]:
+                subprocess.run([*argv, "--apply", *options], capture_output=True, text=True, check=True)
+                return KCONFIG.parse_existing_config(config)
+
+            preserved = apply("--disable-runtime-qualification")
+            self.assertEqual((tree / ".config.bak").read_text(), original)
+            self.assertEqual(preserved["CONFIG_PM_SLEEP_DEBUG"], "n")
+            self.assertEqual(preserved["CONFIG_DEBUG_FS"], "y")
+            self.assertEqual(preserved["CONFIG_FAIL_PAGE_ALLOC"], "y")
+            self.assertEqual(preserved["CONFIG_INITRAMFS_SOURCE"], f'"{profile_source}"')
+
+            resolved = apply(
+                "--hardware-profile", "server", "--audio-profile", "none", "--without-edp",
+                "--without-touchscreen", "--without-npu", "--without-tpm",
+                "--enable-hifi5-dsp", "off", "--acpi-table-upgrade", "off", "--mpam", "off",
+            )
+            for symbol in (
+                "DRM_PANTHOR", "ARMCHINA_NPU", "SND_HDA_CIX_IPBLOQ", "PWM_SKY1", "BACKLIGHT_PWM",
+                "TOUCHSCREEN_GOODIX", "TCG_TPM", "CIX_DSP_RPROC", "SND_SOC_SOF_CIX_SKY1",
+                "ARM64_MPAM", "RESCTRL_FS", "ACPI_TABLE_UPGRADE",
+                "ACPI_CIX_ORION_PACKAGED_UPGRADE",
+            ):
+                self.assertEqual(resolved[f"CONFIG_{symbol}"], "n", symbol)
+            self.assertEqual(resolved["CONFIG_INITRAMFS_SOURCE"], '""')
+
     def test_fragment_update_help_has_semantic_option_order(self) -> None:
         with patch.object(sys, "argv", [str(SCRIPT), "--help"]):
             stdout = io.StringIO()
@@ -187,6 +368,7 @@ class CommandLineTests(unittest.TestCase):
             "--with-tpm",
             "--acpi-table-upgrade",
             "--acpi-table-upgrade-initramfs-source",
+            "--mpam",
             "--enable-runtime-qualification",
             "--enable-fault-injection",
             "--enable-kernel-memory-debug",

@@ -304,9 +304,13 @@ used to build perl)
     * DNS helper for app-containers/netavark
 * app-containers/netavark
     * app-containers/cni-plugins replacement for app-containers/podman
-* app-containers/passt
+* ~~app-containers/passt~~
     * app-containers/slirp4netns replacement for app-containers/podman - see https://github.com/containers/podman/pull/16141
-* app-containers/wa-linux-agent
+* ~~app-containers/wa-linux-agent~~
+* app-ml/colibri
+    * Hierarchical inference engine for frontier MoE models
+* app-ml/ollama
+    * Machine Learning Large Language Model runner
 * dev-debug/filter-flags
     * Add means to confirm valid \*FLAGS from in-use compiler
 * app-shells/stdlib
@@ -376,8 +380,6 @@ used to build perl)
     * Add updated version
 * media-sound/logitechmediaserver-bin
     * Stuart Hickinbottom's Squeezebox Server ebuild, updated for Perl 5.22 and with minor optimisations
-* ml-apps/ollama
-    * Machine Learning Large Language Model runner
 * ~~net-libs/libhtp~~
     * ~~Add more recent libhtp-0.5.21 release, to prevent net-analyzer/suricata-3.1 from complaining about libhtp being too old~~
 * net-libs/libupnp
@@ -393,8 +395,9 @@ used to build perl)
 * ~~net-misc/minissdpd~~
     * ~~Temporarily retain old ebuild, which doesn't require `USE='old-output'` for sys-apps/net-tools~~
 * net-misc/pixelserv
-* net-misc/unifi-controller-bin
-    * Ubiquiti Networks' UniFi Controller software
+* ~~net-misc/unifi-controller-bin~~
+    * ~~Ubiquiti Networks' UniFi Controller software~~
+* sci-ml/ggml
 * sys-apps/adaptivemm
     * Oracle's adaptivemm memory-reclaim auto-tuning tool
 * sys-apps/bpftune
@@ -594,6 +597,8 @@ used to build perl)
     * Fix `status` reporting, revise installed documentation, add optional systemd service support
 * mail-mta/ssmtp
     * Use acct-group/ssmtp instead of `user` eclass
+* media-libs/mesa
+    * Revise dependencies to allow more minimal installations
 * media-sound/teamspeak-server-bin
     * A more FHS/Gentoo-like installation structure
 * net-analyzer/munin
@@ -648,6 +653,8 @@ used to build perl)
     * Enhance chroot support in init script
 * net-misc/ipv6calc
     * Update to latest release
+* net-misc/ntpsec
+    * Make refclocks explicit
 * net-misc/socat
     * Use privilege-separation group for security, make HTML documentation and additional tools optional installs
 * net-misc/tor
@@ -664,6 +671,8 @@ used to build perl)
     * Remove hard dependency on asciidoc
 * sci-libs/blis
     * Disable LTO
+* sci-libs/openblas
+    * Make 'openmp' and 'pthread' non-mutually-exclusive
 * sys-apps/baselayout-java
     * Fix UID logic
 * sys-apps/busybox
@@ -817,6 +826,7 @@ directory is an additional QA check which reports an error if files deployed to
 * net-fs/samba
 * net-im/bitlbee
 * net-mail/dovecot
+* net-misc/chrony
 * net-misc/dhcpcd
 * net-misc/iperf
 * net-misc/kea

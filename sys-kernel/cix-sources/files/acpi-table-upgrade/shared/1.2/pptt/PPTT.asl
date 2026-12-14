@@ -367,13 +367,13 @@
 [0001]                      Subtable Type : 01 [Cache Type]
 [0001]                             Length : 1C
 [0002]                           Reserved : 0000
-[0004]              Flags (decoded below) : 0000007F
+[0004]              Flags (decoded below) : 0000005F
                                Size valid : 1
                      Number of Sets valid : 1
                       Associativity valid : 1
                     Allocation Type valid : 1
                          Cache Type valid : 1
-                       Write Policy valid : 1
+                       Write Policy valid : 0
                           Line Size valid : 1
                            Cache ID valid : 0
 [0004]                Next Level of Cache : 00000208
@@ -439,13 +439,13 @@
 [0001]                      Subtable Type : 01 [Cache Type]
 [0001]                             Length : 1C
 [0002]                           Reserved : 0000
-[0004]              Flags (decoded below) : 0000007F
+[0004]              Flags (decoded below) : 0000005F
                                Size valid : 1
                      Number of Sets valid : 1
                       Associativity valid : 1
                     Allocation Type valid : 1
                          Cache Type valid : 1
-                       Write Policy valid : 1
+                       Write Policy valid : 0
                           Line Size valid : 1
                            Cache ID valid : 0
 [0004]                Next Level of Cache : 0000025C
@@ -487,13 +487,13 @@
 [0001]                      Subtable Type : 01 [Cache Type]
 [0001]                             Length : 1C
 [0002]                           Reserved : 0000
-[0004]              Flags (decoded below) : 0000007F
+[0004]              Flags (decoded below) : 0000005F
                                Size valid : 1
                      Number of Sets valid : 1
                       Associativity valid : 1
                     Allocation Type valid : 1
                          Cache Type valid : 1
-                       Write Policy valid : 1
+                       Write Policy valid : 0
                           Line Size valid : 1
                            Cache ID valid : 0
 [0004]                Next Level of Cache : 000001EC
@@ -535,13 +535,13 @@
 [0001]                      Subtable Type : 01 [Cache Type]
 [0001]                             Length : 1C
 [0002]                           Reserved : 0000
-[0004]              Flags (decoded below) : 0000007F
+[0004]              Flags (decoded below) : 0000005F
                                Size valid : 1
                      Number of Sets valid : 1
                       Associativity valid : 1
                     Allocation Type valid : 1
                          Cache Type valid : 1
-                       Write Policy valid : 1
+                       Write Policy valid : 0
                           Line Size valid : 1
                            Cache ID valid : 0
 [0004]                Next Level of Cache : 000001EC
@@ -583,13 +583,13 @@
 [0001]                      Subtable Type : 01 [Cache Type]
 [0001]                             Length : 1C
 [0002]                           Reserved : 0000
-[0004]              Flags (decoded below) : 0000007F
+[0004]              Flags (decoded below) : 0000005F
                                Size valid : 1
                      Number of Sets valid : 1
                       Associativity valid : 1
                     Allocation Type valid : 1
                          Cache Type valid : 1
-                       Write Policy valid : 1
+                       Write Policy valid : 0
                           Line Size valid : 1
                            Cache ID valid : 0
 [0004]                Next Level of Cache : 000001EC
@@ -631,13 +631,13 @@
 [0001]                      Subtable Type : 01 [Cache Type]
 [0001]                             Length : 1C
 [0002]                           Reserved : 0000
-[0004]              Flags (decoded below) : 0000007F
+[0004]              Flags (decoded below) : 0000005F
                                Size valid : 1
                      Number of Sets valid : 1
                       Associativity valid : 1
                     Allocation Type valid : 1
                          Cache Type valid : 1
-                       Write Policy valid : 1
+                       Write Policy valid : 0
                           Line Size valid : 1
                            Cache ID valid : 0
 [0004]                Next Level of Cache : 000001EC
@@ -703,13 +703,13 @@
 [0001]                      Subtable Type : 01 [Cache Type]
 [0001]                             Length : 1C
 [0002]                           Reserved : 0000
-[0004]              Flags (decoded below) : 0000007F
+[0004]              Flags (decoded below) : 0000005F
                                Size valid : 1
                      Number of Sets valid : 1
                       Associativity valid : 1
                     Allocation Type valid : 1
                          Cache Type valid : 1
-                       Write Policy valid : 1
+                       Write Policy valid : 0
                           Line Size valid : 1
                            Cache ID valid : 0
 [0004]                Next Level of Cache : 00000390
@@ -775,13 +775,13 @@
 [0001]                      Subtable Type : 01 [Cache Type]
 [0001]                             Length : 1C
 [0002]                           Reserved : 0000
-[0004]              Flags (decoded below) : 0000007F
+[0004]              Flags (decoded below) : 0000005F
                                Size valid : 1
                      Number of Sets valid : 1
                       Associativity valid : 1
                     Allocation Type valid : 1
                          Cache Type valid : 1
-                       Write Policy valid : 1
+                       Write Policy valid : 0
                           Line Size valid : 1
                            Cache ID valid : 0
 [0004]                Next Level of Cache : 000003E4
@@ -847,13 +847,13 @@
 [0001]                      Subtable Type : 01 [Cache Type]
 [0001]                             Length : 1C
 [0002]                           Reserved : 0000
-[0004]              Flags (decoded below) : 0000007F
+[0004]              Flags (decoded below) : 0000005F
                                Size valid : 1
                      Number of Sets valid : 1
                       Associativity valid : 1
                     Allocation Type valid : 1
                          Cache Type valid : 1
-                       Write Policy valid : 1
+                       Write Policy valid : 0
                           Line Size valid : 1
                            Cache ID valid : 0
 [0004]                Next Level of Cache : 00000438
@@ -919,13 +919,13 @@
 [0001]                      Subtable Type : 01 [Cache Type]
 [0001]                             Length : 1C
 [0002]                           Reserved : 0000
-[0004]              Flags (decoded below) : 0000007F
+[0004]              Flags (decoded below) : 0000005F
                                Size valid : 1
                      Number of Sets valid : 1
                       Associativity valid : 1
                     Allocation Type valid : 1
                          Cache Type valid : 1
-                       Write Policy valid : 1
+                       Write Policy valid : 0
                           Line Size valid : 1
                            Cache ID valid : 0
 [0004]                Next Level of Cache : 0000048C
@@ -991,13 +991,13 @@
 [0001]                      Subtable Type : 01 [Cache Type]
 [0001]                             Length : 1C
 [0002]                           Reserved : 0000
-[0004]              Flags (decoded below) : 0000007F
+[0004]              Flags (decoded below) : 0000005F
                                Size valid : 1
                      Number of Sets valid : 1
                       Associativity valid : 1
                     Allocation Type valid : 1
                          Cache Type valid : 1
-                       Write Policy valid : 1
+                       Write Policy valid : 0
                           Line Size valid : 1
                            Cache ID valid : 0
 [0004]                Next Level of Cache : 000004E0
@@ -1063,13 +1063,13 @@
 [0001]                      Subtable Type : 01 [Cache Type]
 [0001]                             Length : 1C
 [0002]                           Reserved : 0000
-[0004]              Flags (decoded below) : 0000007F
+[0004]              Flags (decoded below) : 0000005F
                                Size valid : 1
                      Number of Sets valid : 1
                       Associativity valid : 1
                     Allocation Type valid : 1
                          Cache Type valid : 1
-                       Write Policy valid : 1
+                       Write Policy valid : 0
                           Line Size valid : 1
                            Cache ID valid : 0
 [0004]                Next Level of Cache : 00000534

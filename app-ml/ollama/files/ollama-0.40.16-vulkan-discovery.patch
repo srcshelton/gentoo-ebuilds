@@ -1,0 +1,324 @@
+--- a/discover/llama_server.go
++++ b/discover/llama_server.go
+@@ -282,12 +282,22 @@
+ 		// These are CPU math libraries, not real GPUs — they shouldn't appear
+ 		// as inference compute devices or inflate the scheduler's GPU count.
+ 		if totalMiB == 0 {
+ 			slog.Debug("skipping pseudo-device with zero memory", "name", name, "description", description)
+ 			deviceIndex++
+ 			continue
++		}
++
++		// Vulkan device names use backend-local indices (Vulkan0, Vulkan1, ...).
++		// The global index also counts BLAS pseudo-devices, so it must not
++		// be used for Vulkan UMA and native device metadata lookups.
++		backendIndex := deviceIndex
++		if library == "Vulkan" {
++			if index, err := strconv.Atoi(strings.TrimPrefix(name, "Vulkan")); err == nil {
++				backendIndex = index
++			}
+ 		}
+ 
+ 		// For CUDA devices, check if this variant supports the device's CC
+ 		if library == "CUDA" {
+ 			cc, ok := ccByIndex[deviceIndex]
+ 			if ok && len(cudaArchSet) > 0 {
+@@ -308,13 +318,13 @@
+ 					"architecture filtering disabled. If inference crashes on older GPUs, "+
+ 					"check llama-server system_info output for ARCHS.",
+ 					"device", description, "libDirs", libDirs)
+ 			}
+ 		}
+ 
+-		nativeDevice, hasNativeDevice := nativeByIndex[library][deviceIndex]
++		nativeDevice, hasNativeDevice := nativeByIndex[library][backendIndex]
+ 		totalBytes := totalMiB * 1024 * 1024
+ 		if hasNativeDevice && !nativeProbeMatchesLlamaServerDevice(library, description, totalBytes, nativeDevice) {
+ 			hasNativeDevice = false
+ 		}
+ 		computeMajor, computeMinor := computeVersion(library, deviceIndex, gfxByIndex, ccByIndex)
+ 		dev := ml.DeviceInfo{
+@@ -327,13 +337,13 @@
+ 			TotalMemory:  totalBytes,
+ 			FreeMemory:   freeMiB * 1024 * 1024,
+ 			ComputeMajor: computeMajor,
+ 			ComputeMinor: computeMinor,
+ 			LibraryPath:  libDirs,
+ 			GFXTarget:    gfxByIndex[deviceIndex],
+-			Integrated:   isIntegratedLlamaServerDevice(library, deviceIndex, integratedByIndex),
++			Integrated:   isIntegratedLlamaServerDevice(library, backendIndex, integratedByIndex),
+ 		}
+ 		if hasNativeDevice {
+ 			if nativeDevice.DeviceID != "" {
+ 				dev.PCIID = nativeDevice.DeviceID
+ 			}
+ 			if nativeDevice.IntegratedKnown {
+--- a/discover/llama_server_test.go
++++ b/discover/llama_server_test.go
+@@ -118,12 +118,43 @@
+ 					name:            "Vulkan0",
+ 					library:         "Vulkan",
+ 					totalMiB:        16384,
+ 					checkIntegrated: true,
+ 					integrated:      true,
+ 				}},
++			},
++			{
++				name: "Vulkan UMA after BLAS pseudo-device",
++				output: `ggml_vulkan: 0 = Mali-G720 MC10 (panvk) | uma: 1 | fp16: 1 |
++Available devices:
++  BLAS: BLAS (0 MiB, 0 MiB free)
++  Vulkan0: Mali-G720 MC10 (24258 MiB, 21832 MiB free)
++`,
++				libDirs: []string{"/lib/ollama", "/lib/ollama/vulkan"},
++				want: []wantDevice{{
++					name:            "Vulkan0",
++					library:         "Vulkan",
++					totalMiB:        24258,
++					checkIntegrated: true,
++					integrated:      true,
++				}},
++			},
++			{
++				name: "two Vulkan devices after BLAS pseudo-device",
++				output: `ggml_vulkan: 0 = Integrated GPU (driver) | uma: 1 | fp16: 1 |
++ggml_vulkan: 1 = Discrete GPU (driver) | uma: 0 | fp16: 1 |
++Available devices:
++  BLAS: BLAS (0 MiB, 0 MiB free)
++  Vulkan0: Integrated GPU (16384 MiB, 16000 MiB free)
++  Vulkan1: Discrete GPU (8192 MiB, 8000 MiB free)
++`,
++				libDirs: []string{"/lib/ollama", "/lib/ollama/vulkan"},
++				want: []wantDevice{
++					{name: "Vulkan0", library: "Vulkan", totalMiB: 16384, checkIntegrated: true, integrated: true},
++					{name: "Vulkan1", library: "Vulkan", totalMiB: 8192, checkIntegrated: true, integrated: false},
++				},
+ 			},
+ 			{
+ 				name: "Vulkan without UMA metadata",
+ 				output: `Available devices:
+   Vulkan0: AMD Radeon(TM) Graphics (32768 MiB, 31000 MiB free)
+ `,
+--- a/discover/native_probe_linux.go
++++ b/discover/native_probe_linux.go
+@@ -21,19 +21,29 @@
+ static const char * ollama_dlerror(void) {
+ 	const char * err = dlerror();
+ 	return err ? err : "";
+ }
+ 
+ typedef void * (*ollama_ggml_backend_load_fn)(const char *);
++typedef void (*ollama_ggml_backend_load_all_fn)(void);
++typedef void * (*ollama_ggml_backend_reg_by_name_fn)(const char *);
+ typedef size_t (*ollama_ggml_backend_reg_dev_count_fn)(void *);
+ typedef void * (*ollama_ggml_backend_reg_dev_get_fn)(void *, size_t);
+ typedef const char * (*ollama_ggml_backend_reg_name_fn)(void *);
+ typedef void (*ollama_ggml_backend_dev_get_props_fn)(void *, void *);
+ 
+ static void * ollama_call_ggml_backend_load(void * fn, const char * path) {
+ 	return ((ollama_ggml_backend_load_fn) fn)(path);
++}
++
++static void ollama_call_ggml_backend_load_all(void * fn) {
++	((ollama_ggml_backend_load_all_fn) fn)();
++}
++
++static void * ollama_call_ggml_backend_reg_by_name(void * fn, const char * name) {
++	return ((ollama_ggml_backend_reg_by_name_fn) fn)(name);
+ }
+ 
+ static size_t ollama_call_ggml_backend_reg_dev_count(void * fn, void * reg) {
+ 	return ((ollama_ggml_backend_reg_dev_count_fn) fn)(reg);
+ }
+ 
+@@ -206,18 +216,13 @@
+ 	devGetProps, err := dlsym(base, "ggml_backend_dev_get_props")
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 
+ 	var devices []nativeProbeDevice
+-	for _, backendPath := range nativeProbeBackendFiles(libDirs) {
+-		reg := callGGMLBackendLoad(backendLoad, backendPath)
+-		if reg == nil {
+-			continue
+-		}
+-
++	appendBackend := func(reg unsafe.Pointer) {
+ 		library := ggmlProbeLibraryName(callGGMLRegName(regName, reg))
+ 		count := int(callGGMLRegDevCount(regDevCount, reg))
+ 		for i := range count {
+ 			dev := callGGMLRegDevGet(regDevGet, reg, i)
+ 			if dev == nil {
+ 				continue
+@@ -240,12 +245,41 @@
+ 				FreeMemory:  uint64(props.MemoryFree),
+ 			})
+ 			slog.Debug("GGML GPU device type", "library", library, "index", i, "ggml_type", props.Type, "integrated", ggmlDeviceTypeIntegrated(props.Type))
+ 		}
+ 	}
+ 
++	for _, backendPath := range nativeProbeBackendFiles(libDirs) {
++		if reg := callGGMLBackendLoad(backendLoad, backendPath); reg != nil {
++			appendBackend(reg)
++		}
++	}
++
++	// System-installed ggml may keep Vulkan modules in GGML_BACKEND_DIR,
++	// outside Ollama's libDirs. Let ggml locate its own modules rather
++	// than assuming they are adjacent to llama-server.
++	hasVulkan := false
++	for _, device := range devices {
++		if device.Library == "Vulkan" {
++			hasVulkan = true
++			break
++		}
++	}
++	if !hasVulkan {
++		loadAll, loadErr := dlsym(ggml, "ggml_backend_load_all")
++		regByName, regErr := dlsym(ggml, "ggml_backend_reg_by_name")
++		if loadErr == nil && regErr == nil {
++			C.ollama_call_ggml_backend_load_all(loadAll)
++			name := C.CString("Vulkan")
++			defer C.free(unsafe.Pointer(name))
++			if reg := C.ollama_call_ggml_backend_reg_by_name(regByName, name); reg != nil {
++				appendBackend(reg)
++			}
++		}
++	}
++
+ 	return devices, nil
+ }
+ 
+ func probeCUDADriverLinux() ([]nativeProbeDevice, error) {
+ 	cuda, err := dlopenFirst([]string{"libcuda.so.1", "libcuda.so"}, false)
+ 	if err != nil {
+--- a/discover/runner.go
++++ b/discover/runner.go
+@@ -194,14 +194,15 @@
+ 			} else {
+ 				if _, ok := postFilteredID[devices[i].Library]; !ok {
+ 					postFilteredID[devices[i].Library] = 0
+ 				}
+ 				if _, err := strconv.Atoi(devices[i].ID); err == nil {
+ 					// Replace the numeric ID with the post-filtered IDs
+-					slog.Debug("adjusting filtering IDs", "FilterID", devices[i].ID, "new_ID", strconv.Itoa(postFilteredID[devices[i].Library]))
+-					devices[i].FilterID = devices[i].ID
++					filterID := originalDeviceFilterID(devices[i])
++					slog.Debug("adjusting filtering IDs", "FilterID", filterID, "new_ID", strconv.Itoa(postFilteredID[devices[i].Library]))
++					devices[i].FilterID = filterID
+ 					devices[i].ID = strconv.Itoa(postFilteredID[devices[i].Library])
+ 				}
+ 				remapFilterIDForUserVisibleDevices(&devices[i])
+ 				postFilteredID[devices[i].Library]++
+ 			}
+ 		}
+@@ -583,12 +584,31 @@
+ 	case <-ctx.Done():
+ 		slog.Warn("llama-server GPU discovery watchdog timed out", "OLLAMA_LIBRARY_PATH", ollamaLibDirs, "extra_envs", extraEnvs, "error", ctx.Err())
+ 		return nil, nil, ctx.Err()
+ 	}
+ }
+ 
++// originalDeviceFilterID returns a device index in the namespace expected by
++// the backend's visibility filter. llama-server's numeric DeviceInfo.ID is a
++// GGML-global index, which can include BLAS and other backend devices. The
++// Vulkan filter, however, expects a Vulkan-local index. GGML names its Vulkan
++// devices Vulkan0, Vulkan1, etc., independently of the global registry order.
++func originalDeviceFilterID(device ml.DeviceInfo) string {
++	if device.Library != "Vulkan" {
++		return device.ID
++	}
++	if index, ok := strings.CutPrefix(device.Name, "Vulkan"); ok {
++		if n, err := strconv.Atoi(index); err == nil && n >= 0 {
++			return index
++		}
++	}
++	slog.Warn("unrecognized Vulkan device name; falling back to global device ID",
++		"name", device.Name, "id", device.ID)
++	return device.ID
++}
++
+ func remapFilterIDForUserVisibleDevices(device *ml.DeviceInfo) {
+ 	tokens := visibleDeviceFilterTokens(runtime.GOOS, device.Library)
+ 	if len(tokens) == 0 {
+ 		return
+ 	}
+ 
+--- a/discover/runner_test.go
++++ b/discover/runner_test.go
+@@ -7,12 +7,74 @@
+ 	"testing"
+ 	"time"
+ 
+ 	"github.com/ollama/ollama/llm"
+ 	"github.com/ollama/ollama/ml"
+ )
++
++func TestOriginalDeviceFilterID(t *testing.T) {
++	tests := []struct {
++		name   string
++		device ml.DeviceInfo
++		want   string
++	}{
++		{
++			name: "BLAS preceding a single Vulkan GPU",
++			device: ml.DeviceInfo{
++				DeviceID: ml.DeviceID{Library: "Vulkan", ID: "1"},
++				Name:     "Vulkan0",
++			},
++			want: "0",
++		},
++		{
++			name: "second Vulkan GPU after two non-Vulkan devices",
++			device: ml.DeviceInfo{
++				DeviceID: ml.DeviceID{Library: "Vulkan", ID: "3"},
++				Name:     "Vulkan1",
++			},
++			want: "1",
++		},
++		{
++			name: "CUDA retains its original ID",
++			device: ml.DeviceInfo{
++				DeviceID: ml.DeviceID{Library: "CUDA", ID: "4"},
++				Name:     "CUDA0",
++			},
++			want: "4",
++		},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			if got := originalDeviceFilterID(tt.device); got != tt.want {
++				t.Fatalf("originalDeviceFilterID() = %q, want %q", got, tt.want)
++			}
++		})
++	}
++}
++
++func TestVulkanFilterIDForRunner(t *testing.T) {
++	device := ml.DeviceInfo{
++		DeviceID: ml.DeviceID{Library: "Vulkan", ID: "1"},
++		Name:     "Vulkan0",
++	}
++	device.FilterID = originalDeviceFilterID(device)
++	device.ID = "0"
++	if got := ml.GetDevicesEnv([]ml.DeviceInfo{device})["GGML_VK_VISIBLE_DEVICES"]; got != "0" {
++		t.Fatalf("GGML_VK_VISIBLE_DEVICES = %q, want 0", got)
++	}
++
++	// An existing parent filter changes the Vulkan-local ordinal's meaning.
++	// Preserve Ollama's translation back to the physical index in that list.
++	t.Setenv("GGML_VK_VISIBLE_DEVICES", "2,0")
++	device.Name = "Vulkan1"
++	device.FilterID = originalDeviceFilterID(device)
++	remapFilterIDForUserVisibleDevices(&device)
++	if got := ml.GetDevicesEnv([]ml.DeviceInfo{device})["GGML_VK_VISIBLE_DEVICES"]; got != "0" {
++		t.Fatalf("remapped GGML_VK_VISIBLE_DEVICES = %q, want 0", got)
++	}
++}
+ 
+ func TestFilterOverlapByLibrary(t *testing.T) {
+ 	type testcase struct {
+ 		name string
+ 		inp  map[string]map[string]map[string]int
+ 		exp  []bool

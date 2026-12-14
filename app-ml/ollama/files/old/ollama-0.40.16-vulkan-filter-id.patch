@@ -1,0 +1,130 @@
+From: Gentoo Ollama Vulkan device filtering fix
+Subject: [PATCH] discover: use Vulkan-local ordinal for GGML device filter
+
+GGML's global device list includes other backends (e.g. BLAS), while
+GGML_VK_VISIBLE_DEVICES expects indices in Vulkan's own device list.
+Using the global ID can select an invalid GPU (BLAS0, Vulkan0 -> ID 1),
+causing llama-server to silently fall back to CPU even with -ngl 99.
+
+Derive the filter ordinal from the Vulkan backend device name, which
+GGML names Vulkan0, Vulkan1, etc. Preserve existing mappings for other
+backends and parent GGML_VK_VISIBLE_DEVICES remapping.
+
+---
+ discover/runner.go      | 24 ++++++++++++++++++++++--
+ discover/runner_test.go | 62 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 84 insertions(+), 2 deletions(-)
+
+diff --git a/discover/runner.go b/discover/runner.go
+--- a/discover/runner.go
++++ b/discover/runner.go
+@@ -197,8 +197,9 @@ func GPUDevices(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.DeviceInfo {
+ 				}
+ 				if _, err := strconv.Atoi(devices[i].ID); err == nil {
+ 					// Replace the numeric ID with the post-filtered IDs
+-					slog.Debug("adjusting filtering IDs", "FilterID", devices[i].ID, "new_ID", strconv.Itoa(postFilteredID[devices[i].Library]))
+-					devices[i].FilterID = devices[i].ID
++					filterID := originalDeviceFilterID(devices[i])
++					slog.Debug("adjusting filtering IDs", "FilterID", filterID, "new_ID", strconv.Itoa(postFilteredID[devices[i].Library]))
++					devices[i].FilterID = filterID
+ 					devices[i].ID = strconv.Itoa(postFilteredID[devices[i].Library])
+ 				}
+ 				remapFilterIDForUserVisibleDevices(&devices[i])
+@@ -586,6 +587,25 @@ func runBootstrapDevicesWithStatusWatchdog(
+ 	}
+ }
+ 
++// originalDeviceFilterID returns a device index in the namespace expected by
++// the backend's visibility filter. llama-server's numeric DeviceInfo.ID is a
++// GGML-global index, which can include BLAS and other backend devices. The
++// Vulkan filter, however, expects a Vulkan-local index. GGML names its Vulkan
++// devices Vulkan0, Vulkan1, etc., independently of the global registry order.
++func originalDeviceFilterID(device ml.DeviceInfo) string {
++	if device.Library != "Vulkan" {
++		return device.ID
++	}
++	if index, ok := strings.CutPrefix(device.Name, "Vulkan"); ok {
++		if n, err := strconv.Atoi(index); err == nil && n >= 0 {
++			return index
++		}
++	}
++	slog.Warn("unrecognized Vulkan device name; falling back to global device ID",
++		"name", device.Name, "id", device.ID)
++	return device.ID
++}
++
+ func remapFilterIDForUserVisibleDevices(device *ml.DeviceInfo) {
+ 	tokens := visibleDeviceFilterTokens(runtime.GOOS, device.Library)
+ 	if len(tokens) == 0 {
+diff --git a/discover/runner_test.go b/discover/runner_test.go
+--- a/discover/runner_test.go
++++ b/discover/runner_test.go
+@@ -11,6 +11,68 @@ import (
+ 	"github.com/ollama/ollama/ml"
+ )
+ 
++func TestOriginalDeviceFilterID(t *testing.T) {
++	tests := []struct {
++		name   string
++		device ml.DeviceInfo
++		want   string
++	}{
++		{
++			name: "BLAS preceding a single Vulkan GPU",
++			device: ml.DeviceInfo{
++				DeviceID: ml.DeviceID{Library: "Vulkan", ID: "1"},
++				Name:     "Vulkan0",
++			},
++			want: "0",
++		},
++		{
++			name: "second Vulkan GPU after two non-Vulkan devices",
++			device: ml.DeviceInfo{
++				DeviceID: ml.DeviceID{Library: "Vulkan", ID: "3"},
++				Name:     "Vulkan1",
++			},
++			want: "1",
++		},
++		{
++			name: "CUDA retains its original ID",
++			device: ml.DeviceInfo{
++				DeviceID: ml.DeviceID{Library: "CUDA", ID: "4"},
++				Name:     "CUDA0",
++			},
++			want: "4",
++		},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			if got := originalDeviceFilterID(tt.device); got != tt.want {
++				t.Fatalf("originalDeviceFilterID() = %q, want %q", got, tt.want)
++			}
++		})
++	}
++}
++
++func TestVulkanFilterIDForRunner(t *testing.T) {
++	device := ml.DeviceInfo{
++		DeviceID: ml.DeviceID{Library: "Vulkan", ID: "1"},
++		Name:     "Vulkan0",
++	}
++	device.FilterID = originalDeviceFilterID(device)
++	device.ID = "0"
++	if got := ml.GetDevicesEnv([]ml.DeviceInfo{device})["GGML_VK_VISIBLE_DEVICES"]; got != "0" {
++		t.Fatalf("GGML_VK_VISIBLE_DEVICES = %q, want 0", got)
++	}
++
++	// An existing parent filter changes the Vulkan-local ordinal's meaning.
++	// Preserve Ollama's translation back to the physical index in that list.
++	t.Setenv("GGML_VK_VISIBLE_DEVICES", "2,0")
++	device.Name = "Vulkan1"
++	device.FilterID = originalDeviceFilterID(device)
++	remapFilterIDForUserVisibleDevices(&device)
++	if got := ml.GetDevicesEnv([]ml.DeviceInfo{device})["GGML_VK_VISIBLE_DEVICES"]; got != "0" {
++		t.Fatalf("remapped GGML_VK_VISIBLE_DEVICES = %q, want 0", got)
++	}
++}
++
+ func TestFilterOverlapByLibrary(t *testing.T) {
+ 	type testcase struct {
+ 		name string

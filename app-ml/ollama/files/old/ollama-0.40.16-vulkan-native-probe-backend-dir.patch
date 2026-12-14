@@ -1,0 +1,71 @@
+diff --git a/discover/native_probe_linux.go b/discover/native_probe_linux.go
+--- a/discover/native_probe_linux.go
++++ b/discover/native_probe_linux.go
+@@ -26,3 +26,5 @@
+ typedef void * (*ollama_ggml_backend_load_fn)(const char *);
++typedef void (*ollama_ggml_backend_load_all_fn)(void);
++typedef void * (*ollama_ggml_backend_reg_by_name_fn)(const char *);
+ typedef size_t (*ollama_ggml_backend_reg_dev_count_fn)(void *);
+ typedef void * (*ollama_ggml_backend_reg_dev_get_fn)(void *, size_t);
+@@ -33,5 +33,13 @@
+ static void * ollama_call_ggml_backend_load(void * fn, const char * path) {
+ 	return ((ollama_ggml_backend_load_fn) fn)(path);
++}
++
++static void ollama_call_ggml_backend_load_all(void * fn) {
++	((ollama_ggml_backend_load_all_fn) fn)();
++}
++
++static void * ollama_call_ggml_backend_reg_by_name(void * fn, const char * name) {
++	return ((ollama_ggml_backend_reg_by_name_fn) fn)(name);
+ }
+ 
+ static size_t ollama_call_ggml_backend_reg_dev_count(void * fn, void * reg) {
+@@ -211,10 +211,5 @@
+ 	var devices []nativeProbeDevice
+-	for _, backendPath := range nativeProbeBackendFiles(libDirs) {
+-		reg := callGGMLBackendLoad(backendLoad, backendPath)
+-		if reg == nil {
+-			continue
+-		}
+-
++	appendBackend := func(reg unsafe.Pointer) {
+ 		library := ggmlProbeLibraryName(callGGMLRegName(regName, reg))
+ 		count := int(callGGMLRegDevCount(regDevCount, reg))
+ 		for i := range count {
+@@ -243,6 +238,35 @@
+ 		}
+ 	}
+ 
++	for _, backendPath := range nativeProbeBackendFiles(libDirs) {
++		if reg := callGGMLBackendLoad(backendLoad, backendPath); reg != nil {
++			appendBackend(reg)
++		}
++	}
++
++	// System-installed ggml may keep Vulkan modules in GGML_BACKEND_DIR,
++	// outside Ollama's libDirs. Let ggml locate its own modules rather
++	// than assuming they are adjacent to llama-server.
++	hasVulkan := false
++	for _, device := range devices {
++		if device.Library == "Vulkan" {
++			hasVulkan = true
++			break
++		}
++	}
++	if !hasVulkan {
++		loadAll, loadErr := dlsym(ggml, "ggml_backend_load_all")
++		regByName, regErr := dlsym(ggml, "ggml_backend_reg_by_name")
++		if loadErr == nil && regErr == nil {
++			C.ollama_call_ggml_backend_load_all(loadAll)
++			name := C.CString("Vulkan")
++			defer C.free(unsafe.Pointer(name))
++			if reg := C.ollama_call_ggml_backend_reg_by_name(regByName, name); reg != nil {
++				appendBackend(reg)
++			}
++		}
++	}
++
+ 	return devices, nil
+ }
+ 

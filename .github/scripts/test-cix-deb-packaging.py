@@ -89,10 +89,13 @@ class PackageTests(unittest.TestCase):
                     installed = prefix / "cix-acpi-table-upgrade"
                     self.assertEqual(installed.exists(), acpi == "yes")
                     if acpi == "yes":
-                        self.assertIn("Firmware-specific board initramfs", result.stdout)
+                        self.assertIn("Optional ACPI corrections", result.stdout)
                         self.assertEqual(len(list(installed.rglob("fixture.aml"))), 7)
                     else:
-                        self.assertEqual(result.stdout, "")
+                        self.assertNotIn("Optional ACPI corrections", result.stdout)
+                    self.assertIn("kconfig_update.py --help", result.stdout)
+                    self.assertEqual((prefix / "kconfig_update.py").read_bytes(),
+                                     (package / "files/kconfig_update.py").read_bytes())
 
     def test_debian_workflow_repackages_image_without_qualification_payload(self):
         workflow = (ROOT / ".github/workflows/cix-kernel-debs.yml").read_text()
@@ -126,7 +129,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual((installed / "DEBIAN/postinst").read_text(), postinst)
         self.assertEqual((installed / "boot/vmlinuz").read_bytes(), boot_image.read_bytes())
         self.assertEqual({name for name, entry in ASSEMBLE.inventory(installed).items() if entry[0] == "file"},
-                         {"boot/vmlinuz", "usr/local/bin/kconfig_update.py", module})
+                         {"boot/vmlinuz", f"usr/share/{package_name}/kconfig_update.py", module})
 
         deb.unlink()
         (package / module).unlink()
@@ -138,6 +141,7 @@ class PackageTests(unittest.TestCase):
     def matrix(self, *, o6_ssdt_qualification=False):
         package = self.work / "ebuilds"
         package.mkdir()
+        (package / "files").symlink_to(ROOT / "sys-kernel/cix-sources/files", target_is_directory=True)
         for version in ("6.18.54", "7.2.15", "7.3.7-r1"):
             (package / f"cix-sources-{version}.ebuild").touch()
         return MATRIX.expand_build_matrix(
@@ -160,6 +164,7 @@ class PackageTests(unittest.TestCase):
     def test_o6_ssdt_qualification(self):
         package = self.work / "ebuilds"
         package.mkdir()
+        (package / "files").symlink_to(ROOT / "sys-kernel/cix-sources/files", target_is_directory=True)
         for version in ("6.18.66-r1", "6.18.67", "7.2.15", "7.3.7-r1", "7.3.8"):
             (package / f"cix-sources-{version}.ebuild").touch()
         selected = MATRIX.select_ebuilds(package)
@@ -189,7 +194,7 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(row["config_package"], expected)
 
     def test_package_flavour_matches_frozen_page_size(self):
-        for seed in MATRIX.UBUNTU_CONFIG_ARTIFACT_BY_SEED:
+        for seed in set(MATRIX.UBUNTU_CONFIG_SEED_BY_LINE.values()):
             directory = ROOT / ".github/fallbacks/cix-external-inputs/ubuntu-configs" / seed
             for flavour, symbol in (("generic", "CONFIG_ARM64_4K_PAGES=y"),
                                     ("generic-64k", "CONFIG_ARM64_64K_PAGES=y")):

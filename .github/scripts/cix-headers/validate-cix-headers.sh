@@ -104,12 +104,15 @@ prepare_expected_tree() {
 	rm -rf -- "${patch_tree}"
 }
 
-for specification in 6.18:136 7.0:144 7.1:144; do
-	line=${specification%%:*}
-	expected_perf_size=${specification##*:}
-	cix_ebuild=${overlay_root}/sys-kernel/cix-headers/cix-headers-${line}.ebuild
-	[[ ${line} != 7.1 ]] || \
-		cix_ebuild=${overlay_root}/sys-kernel/cix-headers/cix-headers-7.1-r1.ebuild
+for cix_ebuild in "${overlay_root}"/sys-kernel/cix-headers/cix-headers-*.ebuild; do
+	line=${cix_ebuild##*/cix-headers-}
+	line=${line%.ebuild}
+	line=${line%-r[0-9]*}
+	case ${line} in
+		6.18) expected_perf_size=136 ;;
+		7.1) expected_perf_size=144 ;;
+		*) printf 'error: check perf_event_attr size for %s\n' "${line}" >&2; exit 1 ;;
+	esac
 	gentoo_ebuild=${gentoo_repo}/sys-kernel/linux-headers/linux-headers-${line}.ebuild
 	cix_output=${work_root}/cix-headers-${line}
 	gentoo_output=${work_root}/linux-headers-${line}

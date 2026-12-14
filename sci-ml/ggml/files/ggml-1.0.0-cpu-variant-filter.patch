@@ -1,0 +1,43 @@
+From: Gentoo downstream
+Subject: [PATCH] ggml 1.0.0: select a subset of runtime CPU variants
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -182,4 +182,6 @@ option(GGML_RV_ZVFBFWMA      "ggml: enable riscv zvfbfwma"    OFF)
+ 
+ option(GGML_CPU_ALL_VARIANTS "ggml: build all variants of the CPU backend (requires GGML_BACKEND_DL)" OFF)
++set(GGML_CPU_VARIANTS "" CACHE STRING
++    "ggml: semicolon-separated CPU variants to build (empty: all; requires GGML_CPU_ALL_VARIANTS)")
+ set(GGML_CPU_ARM_ARCH        "" CACHE STRING "ggml: CPU architecture for ARM")
+ set(GGML_CPU_POWERPC_CPUTYPE "" CACHE STRING "ggml: CPU type for PowerPC")
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -439,6 +439,13 @@ function(ggml_add_backend backend)
+ endfunction()
+ 
+ function(ggml_add_cpu_backend_variant tag_name)
++    if (GGML_CPU_VARIANTS)
++        list(FIND GGML_CPU_VARIANTS "${tag_name}" variant_index)
++        if (variant_index EQUAL -1)
++            return()
++        endif()
++    endif()
++
+     set(GGML_CPU_TAG_NAME ${tag_name})
+     # other: OPENMP LLAMAFILE CPU_HBM
+     if (GGML_SYSTEM_ARCH STREQUAL "x86")
+@@ -598,3 +605,14 @@
++if (GGML_CPU_VARIANTS)
++    if (NOT GGML_CPU_ALL_VARIANTS)
++        message(FATAL_ERROR "GGML_CPU_VARIANTS requires GGML_CPU_ALL_VARIANTS")
++    endif()
++    foreach (tag IN LISTS GGML_CPU_VARIANTS)
++        if (NOT TARGET ggml-cpu-${tag})
++            message(FATAL_ERROR "Unknown or unavailable CPU backend variant: ${tag}")
++        endif()
++    endforeach()
++endif()
++
+ ggml_add_backend(BLAS)
+ ggml_add_backend(CANN)
+ ggml_add_backend(CUDA)

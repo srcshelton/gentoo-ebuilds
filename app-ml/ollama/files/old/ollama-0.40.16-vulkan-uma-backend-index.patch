@@ -1,0 +1,79 @@
+diff --git a/discover/llama_server.go b/discover/llama_server.go
+--- a/discover/llama_server.go
++++ b/discover/llama_server.go
+@@ -283,6 +283,16 @@ func parseLlamaServerDevicesWithNative(output, nativeOutput string, libDirs []string, nativeDevices []nativeProbeDevice) []ml.DeviceInfo {
+ 			deviceIndex++
+ 			continue
+ 		}
+ 
++		// Vulkan device names use backend-local indices (Vulkan0, Vulkan1, ...).
++		// The global index also counts BLAS pseudo-devices, so it must not
++		// be used for Vulkan UMA and native device metadata lookups.
++		backendIndex := deviceIndex
++		if library == "Vulkan" {
++			if index, err := strconv.Atoi(strings.TrimPrefix(name, "Vulkan")); err == nil {
++				backendIndex = index
++			}
++		}
++
+ 		// For CUDA devices, check if this variant supports the device's CC
+ 		if library == "CUDA" {
+@@ -311,7 +321,7 @@ func parseLlamaServerDevicesWithNative(output, nativeOutput string, libDirs []string, nativeDevices []nativeProbeDevice) []ml.DeviceInfo {
+ 			}
+ 		}
+ 
+-		nativeDevice, hasNativeDevice := nativeByIndex[library][deviceIndex]
++		nativeDevice, hasNativeDevice := nativeByIndex[library][backendIndex]
+ 		totalBytes := totalMiB * 1024 * 1024
+ 		if hasNativeDevice && !nativeProbeMatchesLlamaServerDevice(library, description, totalBytes, nativeDevice) {
+ 			hasNativeDevice = false
+@@ -330,7 +340,7 @@ func parseLlamaServerDevicesWithNative(output, nativeOutput string, libDirs []string, nativeDevices []nativeProbeDevice) []ml.DeviceInfo {
+ 			ComputeMinor: computeMinor,
+ 			LibraryPath:  libDirs,
+ 			GFXTarget:    gfxByIndex[deviceIndex],
+-			Integrated:   isIntegratedLlamaServerDevice(library, deviceIndex, integratedByIndex),
++			Integrated:   isIntegratedLlamaServerDevice(library, backendIndex, integratedByIndex),
+ 		}
+ 		if hasNativeDevice {
+ 			if nativeDevice.DeviceID != "" {
+diff --git a/discover/llama_server_test.go b/discover/llama_server_test.go
+--- a/discover/llama_server_test.go
++++ b/discover/llama_server_test.go
+@@ -121,6 +121,37 @@ func TestLlamaServerDiscovery(t *testing.T) {
+ 					integrated:      true,
+ 				}},
+ 			},
++			{
++				name: "Vulkan UMA after BLAS pseudo-device",
++				output: `ggml_vulkan: 0 = Mali-G720 MC10 (panvk) | uma: 1 | fp16: 1 |
++Available devices:
++  BLAS: BLAS (0 MiB, 0 MiB free)
++  Vulkan0: Mali-G720 MC10 (24258 MiB, 21832 MiB free)
++`,
++				libDirs: []string{"/lib/ollama", "/lib/ollama/vulkan"},
++				want: []wantDevice{{
++					name:            "Vulkan0",
++					library:         "Vulkan",
++					totalMiB:        24258,
++					checkIntegrated: true,
++					integrated:      true,
++				}},
++			},
++			{
++				name: "two Vulkan devices after BLAS pseudo-device",
++				output: `ggml_vulkan: 0 = Integrated GPU (driver) | uma: 1 | fp16: 1 |
++ggml_vulkan: 1 = Discrete GPU (driver) | uma: 0 | fp16: 1 |
++Available devices:
++  BLAS: BLAS (0 MiB, 0 MiB free)
++  Vulkan0: Integrated GPU (16384 MiB, 16000 MiB free)
++  Vulkan1: Discrete GPU (8192 MiB, 8000 MiB free)
++`,
++				libDirs: []string{"/lib/ollama", "/lib/ollama/vulkan"},
++				want: []wantDevice{
++					{name: "Vulkan0", library: "Vulkan", totalMiB: 16384, checkIntegrated: true, integrated: true},
++					{name: "Vulkan1", library: "Vulkan", totalMiB: 8192, checkIntegrated: true, integrated: false},
++				},
++			},
+ 			{
+ 				name: "Vulkan without UMA metadata",
+ 				output: `Available devices:

@@ -1,0 +1,117 @@
+--- a/common/common.cpp
++++ b/common/common.cpp
+@@ -51,12 +51,16 @@
+ #include <io.h>
+ #else
+ #include <sys/ioctl.h>
+ #include <unistd.h>
+ #endif
+ 
++#if defined(__linux__)
++#include <sched.h>
++#endif
++
+ #if !defined(_WIN32)
+ #include <sys/types.h>
+ #include <pwd.h>
+ #endif
+ 
+ #if defined(_AIX)
+@@ -75,30 +79,61 @@
+     }
+ }
+ 
+ //
+ // CPU utils
+ //
++
++// Number of logical CPUs the scheduler currently permits this process to use.
++// Unlike hardware_concurrency(), this reflects cpuset and taskset restrictions.
++static int32_t common_cpu_get_num_available_cpus() {
++#if defined(__linux__)
++    cpu_set_t allowed;
++    if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0) {
++        const int count = CPU_COUNT(&allowed);
++        if (count > 0) {
++            return count;
++        }
++    }
++#endif
++    return static_cast<int32_t>(std::thread::hardware_concurrency());
++}
+ 
+ int32_t common_cpu_get_num_physical_cores() {
+ #if defined(_AIX)
+     int32_t logical_cpus = _system_configuration.ncpus;
+     int32_t smt_threads = _system_configuration.smt_threads;
+     if (smt_threads > 0) {
+         return static_cast<int32_t>(logical_cpus / smt_threads);
+     }
+     if (logical_cpus > 0) {
+         return static_cast<int32_t>(logical_cpus);
+     }
+ #elif defined(__linux__)
+-    // enumerate the set of thread siblings, num entries is num cores
++    // Count unique physical cores among *allowed* logical CPUs. Sysfs
++    // describes the host's full topology, not the process's CPU affinity.
++    cpu_set_t allowed;
++    const bool have_affinity = sched_getaffinity(0, sizeof(allowed), &allowed) == 0;
+     std::unordered_set<std::string> siblings;
+-    for (uint32_t cpu=0; cpu < UINT32_MAX; ++cpu) {
++    for (uint32_t cpu = 0; cpu < UINT32_MAX; ++cpu) {
++        if (have_affinity) {
++            if (cpu >= static_cast<uint32_t>(CPU_SETSIZE)) {
++                break;
++            }
++            if (!CPU_ISSET(cpu, &allowed)) {
++                continue;
++            }
++        }
+         std::ifstream thread_siblings("/sys/devices/system/cpu/cpu"
+             + std::to_string(cpu) + "/topology/thread_siblings");
+         if (!thread_siblings.is_open()) {
++            if (have_affinity) {
++                // Avoid undercounting when sysfs is unavailable for an
++                // otherwise allowed CPU; logical count is a safe fallback.
++                return common_cpu_get_num_available_cpus();
++            }
+             break; // no more cpus
+         }
+         std::string line;
+         if (std::getline(thread_siblings, line)) {
+             siblings.insert(line);
+         }
+@@ -143,14 +178,18 @@
+         buffer_size -= info->Size;
+         info = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(reinterpret_cast<char*>(info) + info->Size);
+     }
+ 
+     return num_physical_cores > 0 ? num_physical_cores : default_threads;
+ #endif
++#if defined(__linux__)
++    return common_cpu_get_num_available_cpus();
++#else
+     unsigned int n_threads = std::thread::hardware_concurrency();
+     return n_threads > 0 ? (n_threads <= 4 ? n_threads : n_threads / 2) : 4;
++#endif
+ }
+ 
+ #if defined(__x86_64__) && defined(__linux__) && !defined(__ANDROID__)
+ #include <pthread.h>
+ 
+ static void cpuid(unsigned leaf, unsigned subleaf,
+@@ -448,13 +487,13 @@
+     }
+ #if defined(_WIN32) && (_WIN32_WINNT >= 0x0601) && !defined(__MINGW64__) // windows 7 and later
+     // TODO: windows + arm64 + mingw64
+     DWORD logicalProcessorCount = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+     os << " / " << logicalProcessorCount << " | " << llama_print_system_info();
+ #else
+-    os << " / " << std::thread::hardware_concurrency() << " | " << llama_print_system_info();
++    os << " / " << common_cpu_get_num_available_cpus() << " | " << llama_print_system_info();
+ #endif
+ 
+     return os.str();
+ }
+ 
+ //
