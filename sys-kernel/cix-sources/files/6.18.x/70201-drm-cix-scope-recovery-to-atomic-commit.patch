@@ -1,0 +1,110 @@
+drm: cix: scope display recovery and flip waits to the atomic commit
+
+Reset shared display hardware only after every CRTC participates in the
+same transaction and DRM has disabled every previously running output.
+A fault raised after atomic check on a partial commit remains pending.
+A self-refresh exit to active skips the disable hooks and requires a
+separate full disable before a shared clock, LUT or reset transition.
+
+Wait on the transaction's referenced CRTC commit. This keeps the flip
+completion alive across an IRQ and avoids inspecting another commit's
+live CRTC state or event.
+
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c b/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c
+@@ -301,27 +301,17 @@ static struct drm_driver linlondp_kms_driver = {
+ 
+ static void linlondp_kms_atomic_commit_hw_done(struct drm_atomic_state *state)
+ {
+-	struct drm_device *dev = state->dev;
+-	struct linlondp_kms_dev *kms = to_kdev(dev);
++	struct drm_crtc_state *new;
++	struct drm_crtc *crtc;
+ 	int i;
+-	unsigned long flags;
+ 
+-	for (i = 0; i < kms->n_crtcs; i++) {
+-		struct linlondp_crtc *kcrtc = &kms->crtcs[i];
+-
+-		if (kcrtc->base.state->active) {
+-			struct completion *flip_done = NULL;
+-
+-			spin_lock_irqsave(&dev->event_lock, flags);
+-			if (kcrtc->base.state->event)
+-				flip_done = kcrtc->base.state->event->base
+-						    .completion;
+-			spin_unlock_irqrestore(&dev->event_lock, flags);
+-			if (flip_done) {
+-				linlondp_crtc_flush_and_wait_for_flip_done(kcrtc,
+-									   flip_done, false);
+-			}
+-		}
++	/* setup_commit holds this reference until the atomic state is freed. */
++	for_each_new_crtc_in_state(state, crtc, new, i) {
++		struct drm_crtc_commit *commit = state->crtcs[i].commit;
++
++		if (new->active && commit)
++			linlondp_crtc_flush_and_wait_for_flip_done(to_kcrtc(crtc),
++								   &commit->flip_done, false);
+ 	}
+ 	drm_atomic_helper_commit_hw_done(state);
+ }
+@@ -333,7 +323,7 @@ static unsigned long linlondp_kms_recover(struct drm_atomic_state *state)
+ 	struct drm_crtc_state *old, *new;
+ 	struct linlondp_dev *mdev;
+ 	unsigned long refs = 0;
+-	bool all_disabled = true, recovered = false;
++	bool recovered = false;
+ 	int i, j, err;
+ 
+ 	/* A shared MST transmitter may span DPUs: require a full cluster modeset. */
+@@ -342,17 +332,16 @@ static unsigned long linlondp_kms_recover(struct drm_atomic_state *state)
+ 
+ 		old = drm_atomic_get_old_crtc_state(state, &crtc->base);
+ 		new = drm_atomic_get_new_crtc_state(state, &crtc->base);
+-		if ((crtc->prepared || crtc->base.state->active) &&
+-		    (!old || !new || !drm_atomic_crtc_needs_modeset(new) ||
+-		     new->self_refresh_active))
+-			all_disabled = false;
+-		if (old && (old->active || old->self_refresh_active) &&
+-		    (!new || !drm_atomic_crtc_needs_modeset(new) ||
+-		     new->self_refresh_active))
+-			all_disabled = false;
++		/* An absent CRTC may have a concurrent commit tail. */
++		if (!old || !new || new->self_refresh_active)
++			return 0;
++		if ((old->active || old->self_refresh_active) &&
++		    !drm_atomic_crtc_needs_modeset(new))
++			return 0;
++		/* Leaving self refresh for active skips the DRM disable hooks. */
++		if (old->self_refresh_active && new->active)
++			return 0;
+ 	}
+-	if (!all_disabled)
+-		return 0;
+ 
+ 	for (i = 0; i < kms->n_hw_mdevs; i++) {
+ 		mdev = kms->hw_mdevs[i];
+@@ -368,7 +357,7 @@ static unsigned long linlondp_kms_recover(struct drm_atomic_state *state)
+ 		disable_irq(mdev->irq);
+ 		if (mdev->enabled_by_gop) {
+ 			mdev->funcs->close_gop(mdev);
+-			mdev->enabled_by_gop = 0;
++			WRITE_ONCE(mdev->enabled_by_gop, 0);
+ 		}
+ 		err = linlondp_dev_reset(mdev);
+ 		enable_irq(mdev->irq);
+@@ -745,6 +734,12 @@ static int linlondp_kms_check_clocks(struct linlondp_kms_dev *kms,
+ 			/* Disable all shared outputs before changing an active engine clock. */
+ 			to_kcrtc_st(st)->force_full_modeset = reset || change_clock || change_lut;
+ 			if (to_kcrtc_st(st)->force_full_modeset) {
++				struct drm_crtc_state *old;
++
++				old = drm_atomic_get_old_crtc_state(state, &crtc->base);
++				/* A self-refresh exit to active keeps the output running. */
++				if (old->self_refresh_active && st->active)
++					return -EBUSY;
+ 				st->mode_changed = true;
+ 				st->self_refresh_active = false;
+ 			}

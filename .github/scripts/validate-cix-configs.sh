@@ -24,6 +24,7 @@ command -v modinfo >/dev/null || {
 	printf 'error: not a kernel source tree: %s\n' "${source_dir}" >&2
 	exit 1
 }
+source_dir=$(cd -- "${source_dir}" && pwd -P)
 [[ -x ${kconfig_update} ]] || {
 	printf 'error: missing executable config helper: %s\n' "${kconfig_update}" >&2
 	exit 1
@@ -130,7 +131,7 @@ reject_enabled_config() {
 }
 
 # MEDIA_SUBDRV_AUTOSELECT promotes I2C to built-in on Linux 6.18 even
-# when the media and board buckets are modular.  Linux 7.2 preserves I2C's
+# when the media and board buckets are modular. Linux 7.4 preserves I2C's
 # modular state in the same configuration.
 profile_i2c_state() {
 	if [[ $1 == builtin || ${kernel_line} == 6.18 ]]; then
@@ -536,6 +537,7 @@ for hardware_profile in server desktop; do
 		--kernel-tree "${source_dir}" \
 		--board-profile o6-acpi \
 		--hardware-profile "${hardware_profile}" \
+		--without-npu --without-edp --without-touchscreen \
 		--cix-patches yes \
 		--require-npu-abi "${npu_abi}" \
 		--driver-preference module \
@@ -577,6 +579,7 @@ python3 "${kconfig_update}" \
 	--board-profile o6-acpi \
 	--hardware-profile server \
 	--with-touchscreen \
+	--without-npu \
 	--cix-patches yes \
 	--require-npu-abi "${npu_abi}" \
 	--driver-preference module \
@@ -615,6 +618,7 @@ python3 "${kconfig_update}" \
 	--hardware-profile full \
 	--graphics-profile gpu \
 	--audio-profile auto \
+	--without-edp --without-touchscreen \
 	--cix-patches yes \
 	--require-npu-abi "${npu_abi}" \
 	--driver-preference module \
@@ -788,10 +792,14 @@ for profile in o6-acpi o6-dt o6n-acpi o6n-dt; do
 	done
 done
 
-# MPAM.aml is inert when arm64 MPAM is disabled. Prove that the Linux 7.2
-# Kconfig opt-in closes over the hidden resctrl integration while the ordinary
-# DSDT profile and its initramfs path remain unchanged.
-if [[ ${kernel_line} == 7.2 ]]; then
+# Source validation normally runs before AML is compiled. Exercise MPAM
+# against native ACPI there, and check the exact staged list when supplied.
+fw12_full_list=${source_dir}/cix-acpi-table-upgrade/o6/1.2/initramfs-dsdt.list
+mpam_acpi_args=(--acpi-table-upgrade off)
+if [[ -s ${fw12_full_list} ]]; then
+	mpam_acpi_args=(--firmware 1.2 --acpi-table-upgrade dsdt)
+fi
+if [[ ${kernel_line} == 7.4 ]]; then
 	build_dir=${build_root}/mpam-kconfig-o6-acpi
 	rm -rf -- "${build_dir}"
 	mkdir -p -- "${build_dir}"
@@ -800,21 +808,23 @@ if [[ ${kernel_line} == 7.2 ]]; then
 		--mode update \
 		--kernel-tree "${source_dir}" \
 		--board-profile o6-acpi \
-		--firmware 1.2 \
 		--cix-patches yes \
 		--require-npu-abi "${npu_abi}" \
-		--acpi-table-upgrade dsdt \
+		"${mpam_acpi_args[@]}" \
+		--mpam on \
 		--apply \
 		"${build_dir}/.config" >"${build_dir}/kconfig-update.diff"
-	"${source_dir}/scripts/config" --file "${build_dir}/.config" \
-		--enable ARM64_MPAM \
-		--enable RESCTRL_FS
 	make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 olddefconfig
 	require_config "${build_dir}/.config" 'CONFIG_ARM64_MPAM=y'
 	require_config "${build_dir}/.config" 'CONFIG_RESCTRL_FS=y'
-	require_config "${build_dir}/.config" 'CONFIG_ARM64_MPAM_RESCTRL_FS=y'
-	require_config "${build_dir}/.config" \
-		'CONFIG_INITRAMFS_SOURCE="/usr/src/linux/cix-acpi-table-upgrade/o6/1.2/initramfs-dsdt.list"'
+	for symbol in ARM64_MPAM_DRIVER ARCH_HAS_CPU_RESCTRL ACPI_MPAM ARM64_MPAM_RESCTRL_FS; do
+		require_config "${build_dir}/.config" "CONFIG_${symbol}=y"
+	done
+	if [[ -s ${fw12_full_list} ]]; then
+		require_config "${build_dir}/.config" "CONFIG_INITRAMFS_SOURCE=\"${fw12_full_list}\""
+	else
+		reject_enabled_config "${build_dir}/.config" ACPI_TABLE_UPGRADE
+	fi
 
 	# CIX_DSP_RPROC may be modular, but its pre-linear-map ownership
 	# correction and fixed heap must remain built in. Prove that the public
@@ -830,6 +840,7 @@ if [[ ${kernel_line} == 7.2 ]]; then
 		--kernel-tree "${source_dir}" \
 		--board-profile o6-acpi \
 		--driver-preference module \
+		--rewrite-existing-driver-states \
 		--cix-patches yes \
 		--require-npu-abi "${npu_abi}" \
 		--enable-hifi5-dsp xaf \
@@ -858,59 +869,85 @@ if [[ ${kernel_line} == 7.2 ]]; then
 	reject_enabled_config "${build_dir}/.config" SND_SOC_SOF_TOPLEVEL
 	reject_enabled_config "${build_dir}/.config" SND_SOC_SOF_COMPRESS
 
-	# The alternative owner is modular and intentionally excludes XAF.  Its
-	# mailbox doorbells exist only in the full DSDT profile, so the helper must
-	# also retain that exact initramfs selection.  Exercise both tristate
-	# ownership layouts because the hidden compressed-offload symbols propagate
-	# differently from a modular and a built-in SOF owner.
-	for preference in module builtin; do
-		build_dir=${build_root}/hifi5-sof-kconfig-o6-acpi-${preference}
-		rm -rf -- "${build_dir}"
-		mkdir -p -- "${build_dir}"
-		make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 defconfig
-		python3 "${kconfig_update}" \
-			--mode update \
-			--kernel-tree "${source_dir}" \
-			--board-profile o6-acpi \
-			--firmware 1.2 \
-			--cix-patches yes \
-			--driver-preference "${preference}" \
-			--rewrite-existing-driver-states \
-			--require-npu-abi "${npu_abi}" \
-			--acpi-table-upgrade dsdt \
-			--enable-hifi5-dsp sof \
-			--apply \
-			"${build_dir}/.config" >"${build_dir}/kconfig-update.diff"
-		make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 olddefconfig
-		expected=$([[ ${preference} == module ]] && printf m || printf y)
-		require_config "${build_dir}/.config" 'CONFIG_CIX_HIFI5_FIRMWARE_SOF=y'
-		require_config "${build_dir}/.config" "CONFIG_SOUND=${expected}"
-		require_config "${build_dir}/.config" "CONFIG_SND=${expected}"
-		require_config "${build_dir}/.config" "CONFIG_SND_SOC=${expected}"
-		require_config "${build_dir}/.config" "CONFIG_SND_SOC_SOF_CIX_SKY1=${expected}"
-		require_config "${build_dir}/.config" 'CONFIG_CIX_HIFI5_COMMON=y'
-		require_config "${build_dir}/.config" "CONFIG_SND_SOC_SOF=${expected}"
-		require_config "${build_dir}/.config" "CONFIG_SND_SOC_SOF_ACPI_DEV=${expected}"
-		require_config "${build_dir}/.config" \
-			"CONFIG_SND_SOC_SOF_CIX_SKY1_NOCODEC=${expected}"
-		reject_enabled_config "${build_dir}/.config" SND_SOC_SOF_NOCODEC
-		require_config "${build_dir}/.config" "CONFIG_SND_SOC_SOF_XTENSA=${expected}"
-		require_config "${build_dir}/.config" 'CONFIG_SND_SOC_SOF_COMPRESS=y'
-		require_config "${build_dir}/.config" 'CONFIG_SND_SOC_COMPRESS=y'
-		require_config "${build_dir}/.config" "CONFIG_SND_COMPRESS_OFFLOAD=${expected}"
-		reject_enabled_config "${build_dir}/.config" CIX_HIFI5_FIRMWARE_XAF
-		reject_enabled_config "${build_dir}/.config" CIX_DSP_RPROC
-		for symbol in \
-			SND_SOC_SOF_FORCE_PROBE_WORKQUEUE \
-			SND_SOC_SOF_NOCODEC_SUPPORT \
-			SND_SOC_SOF_NOCODEC_DEBUG_SUPPORT \
-			SND_SOC_SOF_STRICT_ABI_CHECKS \
-			SND_SOC_SOF_ALLOW_FALLBACK_TO_NEWER_IPC_VERSION; do
-			reject_enabled_config "${build_dir}/.config" "${symbol}"
+	# SOF uses the native ACPI path when firmware provides the doorbells and
+	# excludes XAF. Exercise modular and built-in owners and check the full
+	# archive selection when the source preparation included one.
+	declare -A sof_native_config=()
+	sof_acpi_modes=(off)
+	if [[ -s ${fw12_full_list} ]]; then
+		sof_acpi_modes+=(dsdt)
+	fi
+	for acpi_mode in "${sof_acpi_modes[@]}"; do
+		sof_acpi_args=(--acpi-table-upgrade "${acpi_mode}")
+		if [[ ${acpi_mode} == dsdt ]]; then
+			sof_acpi_args+=(--firmware 1.2)
+		fi
+		for preference in module builtin; do
+			build_dir=${build_root}/hifi5-sof-kconfig-o6-acpi-${acpi_mode}-${preference}
+			rm -rf -- "${build_dir}"
+			mkdir -p -- "${build_dir}"
+			make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 defconfig
+			python3 "${kconfig_update}" \
+				--mode update \
+				--kernel-tree "${source_dir}" \
+				--board-profile o6-acpi \
+				--cix-patches yes \
+				--driver-preference "${preference}" \
+				--rewrite-existing-driver-states \
+				--require-npu-abi "${npu_abi}" \
+				"${sof_acpi_args[@]}" \
+				--enable-hifi5-dsp sof \
+				--apply \
+				"${build_dir}/.config" >"${build_dir}/kconfig-update.diff"
+			make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 olddefconfig
+			expected=$([[ ${preference} == module ]] && printf m || printf y)
+			require_config "${build_dir}/.config" 'CONFIG_CIX_HIFI5_FIRMWARE_SOF=y'
+			require_config "${build_dir}/.config" "CONFIG_SOUND=${expected}"
+			require_config "${build_dir}/.config" "CONFIG_SND=${expected}"
+			require_config "${build_dir}/.config" "CONFIG_SND_SOC=${expected}"
+			require_config "${build_dir}/.config" "CONFIG_SND_SOC_SOF_CIX_SKY1=${expected}"
+			require_config "${build_dir}/.config" 'CONFIG_CIX_HIFI5_COMMON=y'
+			require_config "${build_dir}/.config" "CONFIG_SND_SOC_SOF=${expected}"
+			require_config "${build_dir}/.config" "CONFIG_SND_SOC_SOF_ACPI_DEV=${expected}"
+			require_config "${build_dir}/.config" \
+				"CONFIG_SND_SOC_SOF_CIX_SKY1_NOCODEC=${expected}"
+			reject_enabled_config "${build_dir}/.config" SND_SOC_SOF_NOCODEC
+			require_config "${build_dir}/.config" "CONFIG_SND_SOC_SOF_XTENSA=${expected}"
+			require_config "${build_dir}/.config" 'CONFIG_SND_SOC_SOF_COMPRESS=y'
+			require_config "${build_dir}/.config" 'CONFIG_SND_SOC_COMPRESS=y'
+			require_config "${build_dir}/.config" "CONFIG_SND_COMPRESS_OFFLOAD=${expected}"
+			reject_enabled_config "${build_dir}/.config" CIX_HIFI5_FIRMWARE_XAF
+			reject_enabled_config "${build_dir}/.config" CIX_DSP_RPROC
+			for symbol in \
+				SND_SOC_SOF_FORCE_PROBE_WORKQUEUE \
+				SND_SOC_SOF_NOCODEC_SUPPORT \
+				SND_SOC_SOF_NOCODEC_DEBUG_SUPPORT \
+				SND_SOC_SOF_STRICT_ABI_CHECKS \
+				SND_SOC_SOF_ALLOW_FALLBACK_TO_NEWER_IPC_VERSION; do
+				reject_enabled_config "${build_dir}/.config" "${symbol}"
+			done
+			if [[ ${acpi_mode} == dsdt ]]; then
+				require_config "${build_dir}/.config" "CONFIG_INITRAMFS_SOURCE=\"${fw12_full_list}\""
+			else
+				reject_enabled_config "${build_dir}/.config" ACPI_TABLE_UPGRADE
+				sof_native_config[$preference]=${build_dir}/.config
+			fi
 		done
-		require_config "${build_dir}/.config" \
-			'CONFIG_INITRAMFS_SOURCE="/usr/src/linux/cix-acpi-table-upgrade/o6/1.2/initramfs-dsdt.list"'
 	done
+elif [[ ${kernel_line} == 6.18 ]]; then
+	mpam_error=${build_root}/mpam-unsupported.log
+	if python3 "${kconfig_update}" \
+		--mode update \
+		--kernel-tree "${source_dir}" \
+		--board-profile o6-acpi \
+		--cix-patches yes \
+		--require-npu-abi "${npu_abi}" \
+		--mpam on \
+		"${build_root}/o6-acpi-module/.config" >"${mpam_error}" 2>&1; then
+		printf 'error: the helper enabled MPAM for Linux 6.18\n' >&2
+		exit 1
+	fi
+	grep -Fq -- "target source lacks the arm64 MPAM/resctrl Kconfig capabilities" "${mpam_error}"
 fi
 
 # Keep the diagnostic profile opt-in and prove that a maintainer can prepare a
@@ -930,6 +967,11 @@ python3 "${kconfig_update}" \
 	--board-profile o6-acpi \
 	--cix-patches yes \
 	--require-npu-abi "${npu_abi}" \
+	--hardware-profile full \
+	--enable-hifi5-dsp off \
+	--disable-runtime-qualification \
+	--disable-kernel-memory-debug \
+	--disable-fault-injection \
 	--apply \
 	"${build_dir}/.config" >"${build_dir}/kconfig-production-update.diff"
 make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 olddefconfig
@@ -1035,6 +1077,8 @@ python3 "${kconfig_update}" \
 	--cix-patches yes \
 	--require-npu-abi "${npu_abi}" \
 	--enable-kernel-memory-debug \
+	--disable-runtime-qualification \
+	--disable-fault-injection \
 	--apply \
 	"${build_dir}/.config" >"${build_dir}/kconfig-memory-debug-update.diff"
 make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 olddefconfig
@@ -1090,6 +1134,8 @@ python3 "${kconfig_update}" \
 	--cix-patches yes \
 	--require-npu-abi "${npu_abi}" \
 	--enable-fault-injection \
+	--disable-runtime-qualification \
+	--disable-kernel-memory-debug \
 	--apply \
 	"${build_dir}/.config" >"${build_dir}/kconfig-fault-injection-update.diff"
 make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 olddefconfig
@@ -1166,6 +1212,9 @@ python3 "${kconfig_update}" \
 	--board-profile o6-acpi \
 	--cix-patches yes \
 	--require-npu-abi "${npu_abi}" \
+	--disable-runtime-qualification \
+	--disable-kernel-memory-debug \
+	--disable-fault-injection \
 	--apply \
 	"${build_dir}/.config" >"${build_dir}/kconfig-production-reset.diff"
 make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 olddefconfig
@@ -1378,7 +1427,7 @@ done
 # toolchains so the normally dormant compressed-offload object is not hidden
 # by a successful CIX-only directory build.  Full package builds provide the
 # final vmlinux and module-link gates.
-if [[ ${kernel_line} == 7.2 ]]; then
+if [[ ${kernel_line} == 7.4 ]]; then
 	for compiler in clang gcc; do
 		if [[ ${compiler} == clang ]]; then
 			toolchain=(LLVM=1)
@@ -1386,7 +1435,7 @@ if [[ ${kernel_line} == 7.2 ]]; then
 			toolchain=()
 		fi
 		for preference in module builtin; do
-			config_source=${build_root}/hifi5-sof-kconfig-o6-acpi-${preference}/.config
+			config_source=${sof_native_config[$preference]:?missing validated SOF configuration}
 			build_dir=${build_root}/hifi5-sof-strict-${compiler}-${preference}
 			rm -rf -- "${build_dir}"
 			mkdir -p -- "${build_dir}"
@@ -1405,7 +1454,7 @@ if [[ ${kernel_line} == 7.2 ]]; then
 			for object in \
 				sound/core/compress_offload.o \
 				sound/soc/soc-compress.o \
-				sound/soc/sof/compress.o \
+				sound/soc/sof/ipc3-compress.o \
 				sound/soc/sof/cix/cix-sky1.o \
 				sound/soc/sof/cix/cix-sky1-ipc3.o \
 				sound/soc/sof/cix/snd-sof-cix-sky1-nocodec.o; do
@@ -1518,7 +1567,7 @@ for preference in module builtin; do
 	done
 	if [[ ${preference} == module ]]; then
 		usb_sky1_module=()
-		if [[ ${kernel_line} == 7.2 ]]; then
+		if [[ ${kernel_line} == 7.4 ]]; then
 			usb_sky1_module=(drivers/usb/cdns3/cdns3-sky1.ko)
 		fi
 		# A directory target stops after the composite module object. Link the
@@ -1567,7 +1616,7 @@ for preference in module builtin; do
 		modinfo -F softdep \
 			"${build_dir}/sound/soc/cix/snd-soc-cdns-i2s-mc.ko" |
 			grep -Fx 'pre: arm_dma350 clk_sky1_audss reset_sky1_audss'
-		if [[ ${kernel_line} == 7.2 ]]; then
+		if [[ ${kernel_line} == 7.4 ]]; then
 			modinfo -F softdep \
 				"${build_dir}/sound/soc/cix/snd-soc-sky1-card.ko" |
 				grep -Fx 'pre: snd_soc_cdns_i2s_mc'
@@ -1651,8 +1700,9 @@ make -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 W=1 \
 # buildable beyond the drivers selected by maintained board profiles.
 build_dir=${build_root}/allmod
 usb_sky1_object=drivers/usb/cdns3/cdnsp-sky1.o
-[[ ${kernel_line} != 7.2 ]] || \
+if [[ ${kernel_line} == 7.4 ]]; then
 	usb_sky1_object=drivers/usb/cdns3/cdns3-sky1.o
+fi
 make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 \
 	-j"${jobs}" prepare modules_prepare
 make -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 W=1 \
@@ -1672,7 +1722,7 @@ make -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 W=1 \
 	sound/soc/cix/
 
 # Context analysis is absent from Linux 6.18 and requires Clang 23 on Linux
-# 7.2. Keep the tree-wide switch
+# 7.4. Keep the tree-wide switch
 # disabled and opt only the objects in this explicit CIX-focused build into the
 # analysis. Generic DRM, media, ASoC, and OPP helpers currently emit known
 # cross-function false positives, so fail only when the primary diagnostic is
@@ -1683,7 +1733,7 @@ if [[ ${kernel_line} == 6.18 ]]; then
 			"${kernel_line}" >&2
 		exit 1
 	fi
-elif [[ ${kernel_line} == 7.2 ]]; then
+elif [[ ${kernel_line} == 7.4 ]]; then
 	[[ -x ${context_analysis_llvm}/clang ]] || {
 		printf 'error: Linux %s requires CIX_CONTEXT_ANALYSIS_LLVM\n' \
 			"${kernel_line}" >&2
@@ -1751,7 +1801,9 @@ elif [[ ${kernel_line} == 7.2 ]]; then
 	make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
 		LLVM="${context_analysis_llvm}" -j1 prepare modules_prepare
 	context_analysis_log=${build_dir}/context-analysis.log
-	make -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
+	# Keep an include stack from one compiler from splitting a diagnostic
+	# from another. The check below attributes each warning by source path.
+	make --output-sync=target -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
 		LLVM="${context_analysis_llvm}" \
 		-j"${jobs}" "${context_analysis_args[@]}" \
 		drivers/clk/clk-scmi.o \

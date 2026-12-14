@@ -1,0 +1,152 @@
+Subject: ACPI: thermal: ignore unavailable Sky1 SCMI sensor samples
+
+PMMX.SENG errors become Ones in _TMP. On arm64 that becomes -273300
+millidegrees, above THERMAL_TEMP_INVALID, so the thermal core would
+treat an unavailable sensor as cold. Reject it before conversion.
+
+Use the thermal core's invalid-sample protocol to skip trips while
+retaining ordinary polling. Start sampling on zone enable, without
+repeated SCMI waits at probe or a placeholder temperature. Preserve
+the separate board-sensor policy where present.
+
+diff --git a/drivers/acpi/thermal.c b/drivers/acpi/thermal.c
+--- a/drivers/acpi/thermal.c
++++ b/drivers/acpi/thermal.c
+@@ -136,6 +136,7 @@ struct acpi_thermal {
+ 	unsigned long polling_frequency;
+ 	volatile u8 zombie;
+ 	bool has_last_good_temp;
++	bool sky1_sensor;
+ 	bool invalid_temp_reported;
+ 	enum acpi_thermal_orion_o6_tmp_type orion_o6_tmp_type;
+ 	char *label;
+@@ -365,6 +366,36 @@ acpi_thermal_orion_o6_get_tmp_type(struct acpi_thermal *tz)
+ 	return ACPI_THERMAL_ORION_O6_TMP_VALID;
+ }
+ 
++/*
++ * The Orion DSDTs and sensor SSDT use the same failure convention.
++ * Match the namespace, not the optional SMBIOS strings. Board sensor
++ * channels are identified separately by their local RTMP method.
++ */
++static bool acpi_thermal_is_sky1_sensor(struct acpi_device *adev)
++{
++	static const char * const zones[] = {
++		"TZB0", "TZB1", "TZM0", "TZM1", "TZGT",
++		"TZVP", "TZGB", "TZGP", "TZBR", "TZD0", "TZD1",
++		"TZCI", "TZNP", "TZTR",
++	};
++	char path[sizeof("\\_SB_.TZVP")];
++	struct acpi_buffer buf = { sizeof(path), path };
++	const char *name;
++
++	if (ACPI_FAILURE(acpi_get_name(adev->handle, ACPI_FULL_PATHNAME, &buf)) ||
++	    !str_has_prefix(path, "\\_SB_.") ||
++	    !acpi_has_method(adev->handle, "_TMP") ||
++	    !acpi_has_method(NULL, "\\_SB.PMMX.SENG") ||
++	    !acpi_has_method(NULL, "\\_SB.C2DK"))
++		return false;
++
++	name = path + strlen("\\_SB_.");
++	if (!strcmp(name, "TZN0") || !strcmp(name, "TZN1"))
++		return acpi_has_method(adev->handle, "RTMP");
++
++	return match_string(zones, ARRAY_SIZE(zones), name) >= 0;
++}
++
+ static int acpi_thermal_read_tmp(struct acpi_thermal *tz,
+ 				 unsigned long long *tmp)
+ {
+@@ -424,7 +455,7 @@ static int acpi_thermal_retry_orion_o6_tmp(struct acpi_thermal *tz,
+ 		return 0;
+ 	}
+ 
+-	if (!tz->thermal_zone) {
++	if (!tz->sky1_sensor && !tz->thermal_zone) {
+ 		*tmp = ACPI_THERMAL_ORION_O6_PROBE_BOOTSTRAP_DK;
+ 		*skip_last_good_save = true;
+ 		acpi_handle_debug(tz->device->handle,
+@@ -457,8 +488,6 @@ static int acpi_thermal_get_temperature(struct acpi_thermal *tz)
+ 	if (!tz)
+ 		return -EINVAL;
+ 
+-	tz->last_temp_dk = tz->temp_dk;
+-
+ 	ret = acpi_thermal_read_tmp(tz, &tmp);
+ 	if (ret)
+ 		return ret;
+@@ -470,6 +499,12 @@ static int acpi_thermal_get_temperature(struct acpi_thermal *tz)
+ 			return ret;
+ 	}
+ 
++	/* Reject the error token before it is narrowed to a signed long. */
++	if (tz->sky1_sensor && (tmp == U64_MAX || tmp == U32_MAX))
++		return -ENODATA;
++
++	/* The first usable sample has no previous temperature for trend. */
++	tz->last_temp_dk = tz->sky1_sensor && !tz->temp_dk ? tmp : tz->temp_dk;
+ 	tz->temp_dk = tmp;
+ 
+ 	acpi_handle_debug(tz->device->handle, "Temperature is %lu dK\n",
+@@ -826,6 +861,11 @@ static int thermal_get_temp(struct thermal_zone_device *thermal, int *temp)
+ 		return -EINVAL;
+ 
+ 	result = acpi_thermal_get_temperature(tz);
++	if (result && tz->sky1_sensor) {
++		/* Skip trips, keep normal polling, report -ENODATA to readers. */
++		*temp = THERMAL_TEMP_INVALID;
++		return 0;
++	}
+ 	if (result)
+ 		return result;
+ 
+@@ -1104,7 +1144,8 @@ static void acpi_thermal_aml_dependency_fix(struct acpi_thermal *tz)
+ 		if (status == AE_NOT_FOUND)
+ 			break;
+ 	}
+-	acpi_evaluate_integer(handle, "_TMP", NULL, &value);
++	if (!tz->sky1_sensor)
++		acpi_evaluate_integer(handle, "_TMP", NULL, &value);
+ }
+ 
+ /*
+@@ -1194,6 +1235,7 @@ static int acpi_thermal_probe(struct platform_device *pdev)
+ 	tz->device = device;
+ 	strscpy(tz->name, device->pnp.bus_id);
+ 	tz->orion_o6_tmp_type = acpi_thermal_orion_o6_get_tmp_type(tz);
++	tz->sky1_sensor = acpi_thermal_is_sky1_sensor(device);
+ 	tz->label = acpi_thermal_get_label(device);
+ 
+ 	acpi_thermal_aml_dependency_fix(tz);
+@@ -1210,10 +1252,12 @@ static int acpi_thermal_probe(struct platform_device *pdev)
+ 	crit_temp = acpi_thermal_get_critical_trip(tz);
+ 	hot_temp = acpi_thermal_get_hot_trip(tz);
+ 
+-	/* Get temperature [_TMP] (required). */
+-	result = acpi_thermal_get_temperature(tz);
+-	if (result)
+-		return result;
++	/* Sky1 _TMP was checked above. Sample once when the zone is enabled. */
++	if (!tz->sky1_sensor) {
++		result = acpi_thermal_get_temperature(tz);
++		if (result)
++			return result;
++	}
+ 
+ 	/* Determine the default polling frequency [_TZP]. */
+ 	if (tzp)
+@@ -1285,8 +1329,12 @@ static int acpi_thermal_probe(struct platform_device *pdev)
+ 	mutex_init(&tz->thermal_check_lock);
+ 	INIT_WORK(&tz->thermal_check_work, acpi_thermal_check_fn);
+ 
+-	pr_info("Thermal Zone [%s] (%ld C)\n", acpi_device_bid(device),
+-		deci_kelvin_to_celsius(tz->temp_dk));
++	if (tz->sky1_sensor && !tz->temp_dk)
++		pr_info("Thermal Zone [%s] awaiting a valid sample\n",
++			acpi_device_bid(device));
++	else
++		pr_info("Thermal Zone [%s] (%ld C)\n", acpi_device_bid(device),
++			deci_kelvin_to_celsius(tz->temp_dk));
+ 
+ 	return devm_acpi_install_notify_handler(dev, ACPI_DEVICE_NOTIFY,
+ 						acpi_thermal_notify, tz);

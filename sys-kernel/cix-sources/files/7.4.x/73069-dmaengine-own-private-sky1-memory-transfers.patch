@@ -1,0 +1,1003 @@
+dmaengine: restore private DMA-350 copy and fill with owned buffers
+
+Keep slave routing and PCM ownership separate. Register an internal opt-in
+allocator only after probe. Use the physical channel mask and channel Wrap
+capability. Loan a coherent pair through completion and verification, with
+the same direct DMA requirement on either Sky1 controller. No arbitrary
+client address may be submitted. A failed final stop holds the pair until
+a positive quiescence result. Exclude PM and detach across each operation.
+
+Teach dmatest to opt in only on a named channel with one worker and a
+bounded wait. Unwind parked workers on module parameter failure. Preserve
+the ordinary DMA_PRIVATE policy and the streaming path of other devices.
+
+diff --git a/drivers/dma/arm-dma350.c b/drivers/dma/arm-dma350.c
+--- a/drivers/dma/arm-dma350.c
++++ b/drivers/dma/arm-dma350.c
+@@ -22,6 +22,8 @@
+ #include <linux/overflow.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
++#include <linux/rwsem.h>
++#include <linux/swiotlb.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/property.h>
+@@ -267,6 +269,9 @@ struct d350_chan {
+ 	bool resources_allocated;
+ 	bool quiesce_failed;
+ 	bool late_quiesced;
++	bool mem_active;
++	size_t mem_size;
++	struct dmaengine_mem_buf mem[2];
+ 	/* Slave DMA configuration */
+ 	struct dma_slave_config slave_cfg;
+ 	u32 req_line;		/* DMA request/trigger line */
+@@ -278,6 +283,8 @@ struct d350 {
+ 	struct dma_device dma;
+ 	struct kref lifetime;
+ 	struct mutex teardown;
++	struct rw_semaphore mem_access;
++	bool sleeping;
+ 	bool detached;
+ 	DECLARE_BITMAP(requests, 256);
+ 	struct list_head quarantine;
+@@ -625,6 +632,16 @@ static bool d350_can_prepare(struct d350_chan *dch)
+ 	return !dch->quiesce_failed;
+ }
+ 
++/* DMA handles already include the controller's RAM translation. */
++static bool d350_mem_range(struct d350_chan *dch, int slot, dma_addr_t addr,
++			   size_t len)
++{
++	dma_addr_t base = dch->mem[slot].addr;
++
++	return dch->mem_active && len <= dch->mem_size && addr >= base &&
++	       addr - base <= dch->mem_size - len;
++}
++
+ static struct dma_async_tx_descriptor *d350_prep_memcpy(struct dma_chan *chan,
+ 		dma_addr_t dest, dma_addr_t src, size_t len, unsigned long flags)
+ {
+@@ -638,6 +655,9 @@ static struct dma_async_tx_descriptor *d350_prep_memcpy(struct dma_chan *chan,
+ 	    d350_validate_dma_range(dmac, dest, len) ||
+ 	    d350_validate_dma_range(dmac, src, len))
+ 		return NULL;
++	if (dmac->dma.managed_stop_required &&
++	    (!d350_mem_range(dch, 0, src, len) || !d350_mem_range(dch, 1, dest, len)))
++		return NULL;
+ 	dest_dma = dest;
+ 	src_dma = src;
+ 
+@@ -685,6 +705,9 @@ static struct dma_async_tx_descriptor *d350_prep_memset(struct dma_chan *chan,
+ 	if (!d350_can_prepare(dch) || !len || len > U32_MAX ||
+ 	    d350_validate_dma_range(dmac, dest, len))
+ 		return NULL;
++	if (dmac->dma.managed_stop_required &&
++	    (!dch->has_wrap || !d350_mem_range(dch, 1, dest, len)))
++		return NULL;
+ 	dest_dma = dest;
+ 
+ 	desc = kzalloc_obj(*desc, GFP_NOWAIT);
+@@ -1067,7 +1090,7 @@ static irqreturn_t d350_irq(int irq, void *data)
+ 	struct d350_chan *dch = data;
+ 	struct virt_dma_desc *vd;
+ 	u32 ch_status, intr_flags, ack, errinfo = 0;
+-	bool error_quiesced = false;
++	bool error_quiesced = false, invalid_done = false;
+ 	int ret;
+ 
+ 	/* Pair the interrupt snapshot and acknowledgement with its descriptor. */
+@@ -1097,6 +1120,14 @@ static irqreturn_t d350_irq(int irq, void *data)
+ 	if (dch->quiesce_failed && (error_quiesced || d350_finite_done(dch, ch_status)))
+ 		dch->late_quiesced = true;
+ 
++	/* A raw interrupt without the terminal, idle command is not a
++	 * transfer receipt. Sample it before W1C. Linked PCM has a different
++	 * completion contract and is never submitted on a memory channel.
++	 */
++	if (dch->desc && dch->vc.chan.device->mem_ops && dch->req_line == U32_MAX &&
++	    (intr_flags & CH_STAT_INTR_DONE) && !(intr_flags & CH_STAT_INTR_ERR))
++		invalid_done = !d350_finite_done(dch, ch_status);
++
+ 	/* Clear status flags to acknowledge interrupts (STAT = INTR << 16) */
+ 	ack = intr_flags << 16;
+ 	/* Do not leave an older, IRQ-masked DONE behind after an error. */
+@@ -1111,7 +1142,7 @@ static irqreturn_t d350_irq(int irq, void *data)
+ 
+ 	vd = &dch->desc->vd;
+ 
+-	if (intr_flags & CH_STAT_INTR_ERR) {
++	if (invalid_done || (intr_flags & CH_STAT_INTR_ERR)) {
+ 		dev_err(dch->vc.chan.device->dev,
+ 			"DMA error on channel, errinfo=0x%08x\n", errinfo);
+ 
+@@ -1175,6 +1206,113 @@ static irqreturn_t d350_irq(int irq, void *data)
+ 	return IRQ_HANDLED;
+ }
+ 
++/* Only native coherent allocations survive unbind without a separately
++ * managed IOVA, translation pool or imported backing being reclaimed.
++ */
++static bool d350_direct_mem(struct d350 *dmac)
++{
++	struct device *dev = dmac->dma.dev;
++
++#ifdef CONFIG_DMA_DECLARE_COHERENT
++	if (dev->dma_mem)
++		return false;
++#endif
++	return !device_iommu_mapped(dev) && !get_dma_ops(dev) &&
++	       !dmac->reserved_mem && !is_swiotlb_for_alloc(dev);
++}
++
++static void d350_free_mem(struct d350_chan *dch)
++{
++	struct device *dev = dch->vc.chan.device->dev;
++
++	for (int i = 0; i < ARRAY_SIZE(dch->mem); i++) {
++		struct dmaengine_mem_buf *buf = &dch->mem[i];
++
++		if (buf->cpu)
++			dma_free_coherent(dev, dch->mem_size, buf->cpu, buf->addr);
++		*buf = (struct dmaengine_mem_buf){};
++	}
++	dch->mem_size = 0;
++}
++
++/* Hold a read lease through verification. Removal waits for bounded clients
++ * before touching the IRQ or buffers. Independent channels run concurrently.
++ */
++static int d350_mem_begin(struct dma_chan *chan, size_t size,
++			  struct dmaengine_mem_buf **pair)
++	__cond_acquires_shared(0, &to_d350(chan->device)->mem_access)
++{
++	struct d350_chan *dch = to_d350_chan(chan);
++	struct d350 *dmac = to_d350(chan->device);
++	struct device *dev = chan->device->dev;
++	int ret = -EBUSY;
++
++	if (!size || size > U32_MAX)
++		return -EINVAL;
++	down_read(&dmac->mem_access);
++	if (dmac->detached || dmac->sleeping || !dch->resources_allocated ||
++	    dch->req_line != U32_MAX || cmpxchg(&dch->mem_active, false, true))
++		goto unlock;
++
++	/* Check health after taking ownership: a previous owner could have
++	 * failed termination and closed its session while we were racing.
++	 */
++	if (!d350_can_prepare(dch)) {
++		ret = -EIO;
++		goto cancel;
++	}
++
++	if (size > dma_max_mapping_size(dev) || (dch->mem_size && dch->mem_size != size)) {
++		ret = -EINVAL;
++		goto cancel;
++	}
++	if (!dch->mem_size) {
++		dch->mem_size = size;
++		for (int i = 0; i < ARRAY_SIZE(dch->mem); i++) {
++			struct dmaengine_mem_buf *buf = &dch->mem[i];
++
++			buf->cpu = dma_alloc_coherent(dev, size, &buf->addr, GFP_KERNEL);
++			ret = buf->cpu ? d350_validate_dma_range(dmac, buf->addr, size)
++				       : -ENOMEM;
++			if (ret) {
++				d350_free_mem(dch);
++				goto cancel;
++			}
++		}
++	}
++	*pair = dch->mem;
++	return 0;
++
++cancel:
++	/* Publish allocation rollback before a competing begin can succeed. */
++	smp_store_release(&dch->mem_active, false);
++unlock:
++	up_read(&dmac->mem_access);
++	return ret;
++}
++
++static void d350_mem_end(struct dma_chan *chan)
++	__releases_shared(&to_d350(chan->device)->mem_access)
++{
++	struct d350_chan *dch = to_d350_chan(chan);
++	struct d350 *dmac = to_d350(chan->device);
++
++	/* Publish verification and any stop failure to the next owner. */
++	smp_store_release(&dch->mem_active, false);
++	up_read(&dmac->mem_access);
++}
++
++static bool d350_mem_supports(struct dma_chan *chan, enum dma_transaction_type type)
++{
++	return type == DMA_MEMCPY || (type == DMA_MEMSET && to_d350_chan(chan)->has_wrap);
++}
++
++static const struct dmaengine_mem_ops d350_mem_ops = {
++	.supports = d350_mem_supports,
++	.begin = d350_mem_begin,
++	.end = d350_mem_end,
++};
++
+ static int d350_alloc_chan_resources(struct dma_chan *chan)
+ {
+ 	struct d350_chan *dch = to_d350_chan(chan);
+@@ -1220,6 +1358,9 @@ static int d350_alloc_chan_resources(struct dma_chan *chan)
+ 		dev_dbg(chan->device->dev, "Enabled IRQ routing for channel %d\n",
+ 			dch->id);
+ 	}
++	/* Only firmware xlate commits a trigger after exclusive allocation. */
++	if (dmac->dma.managed_stop_required)
++		dch->req_line = U32_MAX;
+ 	dch->resources_allocated = true;
+ 
+ 	return 0;
+@@ -1269,7 +1410,9 @@ static void d350_free_chan_resources(struct dma_chan *chan)
+ 	free_irq(dch->irq, dch);
+ 	vchan_free_chan_resources(&dch->vc);
+ 	dch->resources_allocated = false;
+-	if (dmac->dma.managed_stop_required)
++	if (dch->mem_size)
++		d350_free_mem(dch);
++	if (dmac->dma.managed_stop_required && dch->req_line != U32_MAX)
+ 		clear_bit_unlock(dch->req_line, dmac->requests);
+ }
+ 
+@@ -1332,7 +1475,8 @@ static int d350_device_config(struct dma_chan *chan,
+ 	if (chan->device->managed_stop_required) {
+ 		struct device *dev = chan->device->dev;
+ 
+-		if (!config->client_managed_stop || device_iommu_mapped(dev) ||
++		if (dch->req_line == U32_MAX || !config->client_managed_stop ||
++		    device_iommu_mapped(dev) ||
+ 		    get_dma_ops(dev) || to_d350(chan->device)->reserved_mem)
+ 			return -EOPNOTSUPP;
+ #ifdef CONFIG_DMA_DECLARE_COHERENT
+@@ -1719,6 +1863,7 @@ static int d350_probe(struct platform_device *pdev)
+ 	void __iomem *base;
+ 	u64 addr_mask;
+ 	u32 reg;
++	u32 available[2] = { U32_MAX, U32_MAX };
+ 	int ret, nchan, dw, aw, r, p, first_irq = 0, irq_count;
+ 	bool coherent, has_memset, remote_acpi;
+ 	bool channel_initialized = false;
+@@ -1841,6 +1986,7 @@ static int d350_probe(struct platform_device *pdev)
+ 	dmac->dma.dev = get_device(dev);
+ 	dmac->start = res->start;
+ 	mutex_init(&dmac->teardown);
++	init_rwsem(&dmac->mem_access);
+ 	kref_init(&dmac->lifetime);
+ 	ret = devm_add_action_or_reset(dev, d350_put, dmac);
+ 	if (ret)
+@@ -1932,11 +2078,15 @@ static int d350_probe(struct platform_device *pdev)
+ 		acpi_match_device(dev->driver->acpi_match_table, dev) ||
+ 		of_machine_is_compatible("cix,sky1");
+ 	dmac->dma.device_release = d350_device_release;
+-	if (!dmac->dma.managed_stop_required) {
++	if (!dmac->dma.managed_stop_required)
++		dmac->dma.device_prep_slave_sg = d350_prep_slave_sg;
++	else if (d350_direct_mem(dmac))
++		dmac->dma.mem_ops = &d350_mem_ops;
++
++	if (!dmac->dma.managed_stop_required || dmac->dma.mem_ops) {
+ 		dmac->dma.directions |= BIT(DMA_MEM_TO_MEM);
+ 		dma_cap_set(DMA_MEMCPY, dmac->dma.cap_mask);
+ 		dmac->dma.device_prep_dma_memcpy = d350_prep_memcpy;
+-		dmac->dma.device_prep_slave_sg = d350_prep_slave_sg;
+ 	}
+ 	dma_cap_set(DMA_SLAVE, dmac->dma.cap_mask);
+ 	dma_cap_set(DMA_CYCLIC, dmac->dma.cap_mask);
+@@ -1970,11 +2120,30 @@ static int d350_probe(struct platform_device *pdev)
+ 		}
+ 	}
+ 
++	/* DMA_CFG_NUM_CHANNELS encodes at most 64 channels. Preserve
++	 * physical indices and never clear a firmware-reserved channel.
++	 */
++	if (device_property_present(dev, "dma-channel-mask")) {
++		int words = device_property_count_u32(dev, "dma-channel-mask");
++
++		if (words < 1 || words > ARRAY_SIZE(available)) {
++			ret = -EINVAL;
++			goto err_unregister;
++		}
++		available[1] = 0;
++		ret = device_property_read_u32_array(dev, "dma-channel-mask",
++						     available, words);
++		if (ret)
++			goto err_unregister;
++	}
++
+ 	/* Would be nice to have per-channel caps for this... */
+-	has_memset = true;
++	has_memset = !dmac->dma.managed_stop_required;
+ 	for (int i = 0; i < nchan; i++) {
+ 		struct d350_chan *dch = &dmac->channels[i];
+ 
++		if (!(available[i / 32] & BIT(i % 32)))
++			continue;
+ 		dch->base = base + DMACH(i);
+ 		dch->id = i;
+ 		writel_relaxed(CH_CMD_CLEAR, dch->base + CH_CMD);
+@@ -1998,7 +2167,10 @@ static int d350_probe(struct platform_device *pdev)
+ 		dch->coherent = coherent;
+ 
+ 		/* Fill is a special case of Wrap */
+-		has_memset &= dch->has_wrap;
++		if (dmac->dma.managed_stop_required)
++			has_memset |= dch->has_wrap;
++		else
++			has_memset &= dch->has_wrap;
+ 
+ 		reg = readl_relaxed(dch->base + CH_BUILDCFG0);
+ 		dch->tsz = FIELD_GET(CH_CFG_DATA_WIDTH, reg);
+@@ -2018,7 +2190,7 @@ static int d350_probe(struct platform_device *pdev)
+ 		goto err_unregister;
+ 	}
+ 
+-	if (has_memset && !dmac->dma.managed_stop_required) {
++	if (has_memset && dma_has_cap(DMA_MEMCPY, dmac->dma.cap_mask)) {
+ 		dma_cap_set(DMA_MEMSET, dmac->dma.cap_mask);
+ 		dmac->dma.device_prep_dma_memset = d350_prep_memset;
+ 	}
+@@ -2070,6 +2242,8 @@ static int d350_probe(struct platform_device *pdev)
+ 	}
+ #endif
+ 
++	if (dmac->dma.mem_ops)
++		dmaengine_mem_online(&dmac->dma, true);
+ 	dev_dbg(dev, "DMA-350 r%dp%d initialized with %d channels\n",
+ 		r, p, dmac->nchan);
+ 	return 0;
+@@ -2101,14 +2275,17 @@ static void d350_detach(struct d350 *dmac)
+ 	bool failed = false;
+ 
+ 	guard(mutex)(&dmac->teardown);
++	guard(rwsem_write)(&dmac->mem_access);
+ 	dmac->detached = true;
+ 	for (int i = 0; i < dmac->nchan; i++) {
+ 		struct d350_chan *dch = &dmac->channels[i];
++		int ret;
+ 
+ 		if (!dch->resources_allocated)
+ 			continue;
+ 
+-		if (d350_terminate_all(&dch->vc.chan)) {
++		ret = d350_terminate_all(&dch->vc.chan);
++		if (ret) {
+ 			failed = true;
+ 		} else if (dch->irq_routed &&
+ 			   regmap_update_bits(dmac->remote_ctrl, AUDSS_CRU_AP_IRQ,
+@@ -2117,6 +2294,8 @@ static void d350_detach(struct d350 *dmac)
+ 				 dch->id);
+ 		}
+ 		d350_synchronize(&dch->vc.chan);
++		if (!ret && dch->mem_size)
++			d350_free_mem(dch);
+ 		writel(0, dch->base + CH_INTREN);
+ 		free_irq(dch->irq, dch);
+ 	}
+@@ -2141,6 +2320,8 @@ static void d350_remove(struct platform_device *pdev)
+ {
+ 	struct d350 *dmac = platform_get_drvdata(pdev);
+ 
++	if (dmac->dma.mem_ops)
++		dmaengine_mem_online(&dmac->dma, false);
+ 	if (dmac->acpi_registered)
+ 		acpi_dma_controller_free(&pdev->dev);
+ 	if (dmac->of_registered)
+@@ -2215,20 +2396,37 @@ static int __maybe_unused d350_suspend(struct device *dev)
+ 
+ 	if (!dmac || !dmac->dma.managed_stop_required)
+ 		return 0;
++	if (!down_write_trylock(&dmac->mem_access))
++		return -EBUSY;
+ 	for (int i = 0; i < dmac->nchan; i++) {
+ 		struct d350_chan *dch = &dmac->channels[i];
+ 
+ 		if (!dch->initialized)
+ 			continue;
+ 		guard(spinlock_irqsave)(&dch->vc.lock);
+-		if (dch->desc || dch->quiesce_failed)
++		if (dch->desc || dch->quiesce_failed) {
++			up_write(&dmac->mem_access);
+ 			return -EBUSY;
++		}
++	}
++	dmac->sleeping = true;
++	up_write(&dmac->mem_access);
++	return 0;
++}
++
++static int __maybe_unused d350_system_resume(struct device *dev)
++{
++	struct d350 *dmac = dev_get_drvdata(dev);
++
++	if (dmac && dmac->dma.managed_stop_required) {
++		guard(rwsem_write)(&dmac->mem_access);
++		dmac->sleeping = false;
+ 	}
+ 	return 0;
+ }
+ 
+ static const struct dev_pm_ops d350_pm_ops = {
+-	SET_SYSTEM_SLEEP_PM_OPS(d350_suspend, NULL)
++	SET_SYSTEM_SLEEP_PM_OPS(d350_suspend, d350_system_resume)
+ 	SET_RUNTIME_PM_OPS(d350_runtime_suspend, d350_runtime_resume, NULL)
+ };
+ 
+diff --git a/drivers/dma/dmaengine.c b/drivers/dma/dmaengine.c
+--- a/drivers/dma/dmaengine.c
++++ b/drivers/dma/dmaengine.c
+@@ -715,6 +715,48 @@ static struct dma_chan *find_candidate(struct dma_device *device,
+ 	return chan ? chan : ERR_PTR(-EPROBE_DEFER);
+ }
+ 
++/* Publish only after probe succeeds. Close before channel device teardown.
++ * Outstanding clients retain both the channel device and provider module.
++ */
++void dmaengine_mem_online(struct dma_device *dev, bool online)
++{
++	guard(mutex)(&dma_list_mutex);
++	dev->mem_online = online;
++}
++EXPORT_SYMBOL_GPL(dmaengine_mem_online);
++
++/* Keep the ordinary allocator and firmware request translation separate. */
++struct dma_chan *dma_request_managed_mem_channel(enum dma_transaction_type type,
++						dma_filter_fn fn, void *param)
++{
++	struct dma_device *dev;
++	struct dma_chan *chan;
++
++	if (!fn || (type != DMA_MEMCPY && type != DMA_MEMSET))
++		return NULL;
++
++	guard(mutex)(&dma_list_mutex);
++	list_for_each_entry(dev, &dma_device_list, global_node) {
++		if (!dev->mem_online || !dev->mem_ops || !dev->managed_stop_required ||
++		    !dma_has_cap(DMA_PRIVATE, dev->cap_mask) ||
++		    !dma_has_cap(type, dev->cap_mask))
++			continue;
++
++		list_for_each_entry(chan, &dev->channels, device_node) {
++			if (chan->client_count || !dev->mem_ops->supports(chan, type) ||
++			    !fn(chan, param))
++				continue;
++			if (dma_chan_get(chan))
++				continue;
++
++			dev->privatecnt++;
++			return chan;
++		}
++	}
++	return NULL;
++}
++EXPORT_SYMBOL_GPL(dma_request_managed_mem_channel);
++
+ /**
+  * dma_get_slave_channel - try to get specific channel exclusively
+  * @chan:	target channel
+diff --git a/drivers/dma/dmaengine.h b/drivers/dma/dmaengine.h
+--- a/drivers/dma/dmaengine.h
++++ b/drivers/dma/dmaengine.h
+@@ -9,6 +9,39 @@
+ #include <linux/bug.h>
+ #include <linux/dmaengine.h>
+ 
++/*
++ * Private memory channels expose a provider-owned pair, never a promise to
++ * stop an arbitrary client's DMA. A single sleepable owner uses [0] for
++ * input and [1] for output. Issue, wait, drain callbacks and verify within
++ * one bounded begin/end interval. Do not retain pointers across end or
++ * freeze with an interval open. Release the channel after the last end.
++ */
++struct dmaengine_mem_buf {
++	void *cpu;
++	dma_addr_t addr;
++};
++
++struct dmaengine_mem_ops {
++	bool (*supports)(struct dma_chan *chan, enum dma_transaction_type type);
++	int (*begin)(struct dma_chan *chan, size_t size, struct dmaengine_mem_buf **pair);
++	void (*end)(struct dma_chan *chan);
++};
++
++struct dma_chan *dma_request_managed_mem_channel(enum dma_transaction_type type,
++						dma_filter_fn fn, void *param);
++void dmaengine_mem_online(struct dma_device *dev, bool online);
++
++static inline int dmaengine_mem_begin(struct dma_chan *chan, size_t size,
++				      struct dmaengine_mem_buf **pair)
++{
++	return chan->device->mem_ops->begin(chan, size, pair);
++}
++
++static inline void dmaengine_mem_end(struct dma_chan *chan)
++{
++	chan->device->mem_ops->end(chan);
++}
++
+ /**
+  * dma_cookie_init - initialize the cookies for a DMA channel
+  * @chan: dma channel to initialize
+diff --git a/drivers/dma/dmatest.c b/drivers/dma/dmatest.c
+--- a/drivers/dma/dmatest.c
++++ b/drivers/dma/dmatest.c
+@@ -21,6 +21,8 @@
+ #include <linux/slab.h>
+ #include <linux/wait.h>
+ 
++#include "dmaengine.h"
++
+ static bool nobounce;
+ module_param(nobounce, bool, 0644);
+ MODULE_PARM_DESC(nobounce, "Prevent using swiotlb buffer (default: use swiotlb buffer)");
+@@ -166,9 +168,11 @@ MODULE_PARM_DESC(run, "Run the test (default: false)");
+ 
+ static int dmatest_chan_set(const char *val, const struct kernel_param *kp);
+ static int dmatest_chan_get(char *val, const struct kernel_param *kp);
++static void dmatest_chan_free(void *arg);
+ static const struct kernel_param_ops multi_chan_ops = {
+ 	.set = dmatest_chan_set,
+ 	.get = dmatest_chan_get,
++	.free = dmatest_chan_free,
+ };
+ 
+ static char test_channel[20];
+@@ -230,6 +234,7 @@ struct dmatest_data {
+ 
+ struct dmatest_thread {
+ 	struct list_head	node;
++	struct dmatest_params	managed_params;
+ 	struct dmatest_info	*info;
+ 	struct task_struct	*task;
+ 	struct dma_chan		*chan;
+@@ -259,7 +264,7 @@ static bool is_threaded_test_run(struct dmatest_info *info)
+ 		struct dmatest_thread *thread;
+ 
+ 		list_for_each_entry(thread, &dtc->threads, node) {
+-			if (!thread->done && !thread->pending)
++			if (!READ_ONCE(thread->done) && !thread->pending)
+ 				return true;
+ 		}
+ 	}
+@@ -283,12 +288,33 @@ static bool is_threaded_test_pending(struct dmatest_info *info)
+ 	return false;
+ }
+ 
++/* A later channel= can change params while a continuous test still runs.
++ * A wait under the parameter lock must not exclude its run=0 writer.
++ */
++static bool dmatest_can_wait(struct dmatest_info *info)
++{
++	struct dmatest_chan *dtc;
++
++	if (!info->params.iterations)
++		return false;
++
++	list_for_each_entry(dtc, &info->channels, node) {
++		struct dmatest_thread *thread;
++
++		if (!dtc->chan->device->managed_stop_required)
++			continue;
++		list_for_each_entry(thread, &dtc->threads, node)
++			if (!READ_ONCE(thread->done) && !thread->managed_params.iterations)
++				return false;
++	}
++	return true;
++}
++
+ static int dmatest_wait_get(char *val, const struct kernel_param *kp)
+ {
+ 	struct dmatest_info *info = &test_info;
+-	struct dmatest_params *params = &info->params;
+ 
+-	if (params->iterations)
++	if (dmatest_can_wait(info))
+ 		wait_event(thread_wait, !is_threaded_test_run(info));
+ 	wait = true;
+ 	return param_get_bool(val, kp);
+@@ -438,8 +464,8 @@ static void dmatest_callback(void *arg)
+ 	struct dmatest_done *done = arg;
+ 	struct dmatest_thread *thread =
+ 		container_of(done, struct dmatest_thread, test_done);
+-	if (!thread->done) {
+-		done->done = true;
++	if (!READ_ONCE(thread->done)) {
++		WRITE_ONCE(done->done, true);
+ 		wake_up_all(done->wait);
+ 	} else {
+ 		/*
+@@ -453,6 +479,77 @@ static void dmatest_callback(void *arg)
+ 	}
+ }
+ 
++/*
++ * The provider owns both coherent buffers. Keep its removal interlock
++ * through callback drain and verification. Freeze only between tests.
++ */
++static int dmatest_managed_transfer(struct dmatest_thread *thread,
++				    struct dmaengine_mem_buf *pair,
++				    unsigned int len)
++{
++	struct dma_chan *chan = thread->chan;
++	struct dmatest_done *done = &thread->test_done;
++	unsigned long flags = DMA_CTRL_ACK | DMA_PREP_INTERRUPT;
++	unsigned long timeout = msecs_to_jiffies(thread->managed_params.timeout);
++	dma_addr_t dst = pair[1].addr + thread->dst.off;
++	struct dma_async_tx_descriptor *tx;
++	dma_cookie_t cookie;
++	int ret, stop;
++
++	if (thread->type == DMA_MEMCPY) {
++		dma_addr_t src = pair[0].addr + thread->src.off;
++
++		tx = dmaengine_prep_dma_memcpy(chan, dst, src, len, flags);
++	} else {
++		u8 *src = pair[0].cpu;
++
++		tx = dmaengine_prep_dma_memset(chan, dst, src[thread->src.off],
++					       len, flags);
++	}
++	if (!tx)
++		return -EIO;
++
++	WRITE_ONCE(done->done, false);
++	tx->callback = dmatest_callback;
++	tx->callback_param = done;
++	cookie = dmaengine_submit(tx);
++	ret = dma_submit_error(cookie);
++	if (ret)
++		goto terminate;
++
++	dma_wmb();
++	dma_async_issue_pending(chan);
++	if (!wait_event_timeout(thread->done_wait,
++				READ_ONCE(done->done) || kthread_should_stop(),
++				timeout)) {
++		ret = -ETIMEDOUT;
++		goto terminate;
++	}
++	if (!READ_ONCE(done->done)) {
++		ret = -ECANCELED;
++		goto terminate;
++	}
++	if (dma_async_is_tx_complete(chan, cookie, NULL, NULL) != DMA_COMPLETE) {
++		ret = -EIO;
++		goto terminate;
++	}
++
++	dmaengine_synchronize(chan);
++	dma_rmb();
++	return 0;
++
++terminate:
++	stop = dmaengine_terminate_sync(chan);
++	if (stop) {
++		/* terminate_sync skips callback drainage on failure. */
++		dmaengine_synchronize(chan);
++		pr_err("%s: DMA stop failed (%d), buffers retained by provider\n",
++		       current->comm, stop);
++		return stop;
++	}
++	return ret;
++}
++
+ static unsigned int min_odd(unsigned int x, unsigned int y)
+ {
+ 	unsigned int val = min(x, y);
+@@ -604,17 +701,19 @@ static int dmatest_func(void *data)
+ 	bool			is_memset = false;
+ 	dma_addr_t		*srcs;
+ 	dma_addr_t		*dma_pq;
++	bool			managed;
++	u8			*managed_src[2] = {}, *managed_dst[2] = {};
+ 
+ 	set_freezable();
+ 
+ 	ret = -ENOMEM;
+ 
+ 	smp_rmb();
+-	thread->pending = false;
+ 	info = thread->info;
+-	params = &info->params;
+ 	chan = thread->chan;
+ 	dev = chan->device;
++	managed = dev->managed_stop_required;
++	params = managed ? &thread->managed_params : &info->params;
+ 	dma_dev = dmaengine_get_dma_device(chan);
+ 
+ 	src = &thread->src;
+@@ -664,6 +763,14 @@ static int dmatest_func(void *data)
+ 		goto err_free_coefs;
+ 	}
+ 
++	set_user_nice(current, 10);
++	if (managed) {
++		src->aligned = managed_src;
++		dst->aligned = managed_dst;
++		ret = 0;
++		goto run_test;
++	}
++
+ 	src->gfp_flags = GFP_KERNEL;
+ 	dst->gfp_flags = GFP_KERNEL;
+ 	if (params->nobounce) {
+@@ -677,8 +784,6 @@ static int dmatest_func(void *data)
+ 	if (dmatest_alloc_test_data(dst, buf_size, align) < 0)
+ 		goto err_src;
+ 
+-	set_user_nice(current, 10);
+-
+ 	srcs = kzalloc_objs(dma_addr_t, src->cnt);
+ 	if (!srcs)
+ 		goto err_dst;
+@@ -695,6 +800,7 @@ static int dmatest_func(void *data)
+ 	else
+ 		flags = DMA_CTRL_ACK | DMA_PREP_INTERRUPT;
+ 
++run_test:
+ 	ktime = ktime_get();
+ 	while (!(kthread_should_stop() ||
+ 	       (params->iterations && total_tests >= params->iterations))) {
+@@ -702,7 +808,10 @@ static int dmatest_func(void *data)
+ 		struct dmaengine_unmap_data *um;
+ 		dma_addr_t *dsts;
+ 		unsigned int len;
++		struct dmaengine_mem_buf *pair;
+ 
++		if (managed && kthread_freezable_should_stop(NULL))
++			break;
+ 		total_tests++;
+ 
+ 		if (params->transfer_size) {
+@@ -737,7 +846,19 @@ static int dmatest_func(void *data)
+ 			dst->off = (dst->off >> align) << align;
+ 		}
+ 
+-		if (!params->noverify) {
++		if (managed) {
++			ret = dmaengine_mem_begin(chan, buf_size, &pair);
++			if (ret) {
++				result("buffer acquisition error", total_tests,
++				       src->off, dst->off, len, ret);
++				failed_tests++;
++				break;
++			}
++			managed_src[0] = pair[0].cpu;
++			managed_dst[0] = pair[1].cpu;
++		}
++
++		if (managed || !params->noverify) {
+ 			start = ktime_get();
+ 			dmatest_init_srcs(src->aligned, src->off, len,
+ 					  buf_size, is_memset);
+@@ -748,6 +869,18 @@ static int dmatest_func(void *data)
+ 			filltime = ktime_add(filltime, diff);
+ 		}
+ 
++		if (managed) {
++			ret = dmatest_managed_transfer(thread, pair, len);
++			if (ret) {
++				dmaengine_mem_end(chan);
++				failed_tests++;
++				result("managed transfer error", total_tests,
++				       src->off, dst->off, len, ret);
++				break;
++			}
++			goto verify;
++		}
++
+ 		um = dmaengine_get_unmap_data(dma_dev, src->cnt + dst->cnt,
+ 					      GFP_KERNEL);
+ 		if (!um) {
+@@ -868,10 +1001,11 @@ static int dmatest_func(void *data)
+ 
+ 		dmaengine_unmap_put(um);
+ 
++verify:
+ 		if (params->noverify) {
+ 			verbose_result("test passed", total_tests, src->off,
+ 				       dst->off, len, 0);
+-			continue;
++			goto next_test;
+ 		}
+ 
+ 		start = ktime_get();
+@@ -909,6 +1043,9 @@ static int dmatest_func(void *data)
+ 				       dst->off, len, 0);
+ 		}
+ 
++next_test:
++		if (managed)
++			dmaengine_mem_end(chan);
+ 		continue;
+ 
+ error_unmap_continue:
+@@ -920,6 +1057,12 @@ error_unmap_continue:
+ 	ktime = ktime_sub(ktime, filltime);
+ 	runtime = ktime_to_us(ktime);
+ 
++	if (managed) {
++		src->aligned = NULL;
++		dst->aligned = NULL;
++		goto err_thread_type;
++	}
++
+ 	ret = 0;
+ 	kfree(dma_pq);
+ err_srcs_array:
+@@ -937,11 +1080,11 @@ err_thread_type:
+ 		FIXPT_TO_INT(iops), FIXPT_GET_FRAC(iops),
+ 		dmatest_KBs(runtime, total_len), ret);
+ 
+-	/* terminate all transfers on specified channels */
+-	if (ret || failed_tests)
++	/* Managed transfers have drained callbacks before releasing their buffers. */
++	if (!managed && (ret || failed_tests))
+ 		dmaengine_terminate_sync(chan);
+ 
+-	thread->done = true;
++	WRITE_ONCE(thread->done, true);
+ 	wake_up(&thread_wait);
+ 
+ 	return ret;
+@@ -962,8 +1105,9 @@ static void dmatest_cleanup_channel(struct dmatest_chan *dtc)
+ 		kfree(thread);
+ 	}
+ 
+-	/* terminate all transfers on specified channels */
+-	dmaengine_terminate_sync(dtc->chan);
++	/* Only the provider may access a detached managed channel here. */
++	if (!dtc->chan->device->managed_stop_required)
++		dmaengine_terminate_sync(dtc->chan);
+ 
+ 	kfree(dtc);
+ }
+@@ -995,6 +1139,9 @@ static int dmatest_add_threads(struct dmatest_info *info,
+ 				dma_chan_name(chan), op, i);
+ 			break;
+ 		}
++		/* A later channel request may overwrite info->params. */
++		if (chan->device->managed_stop_required)
++			thread->managed_params = *params;
+ 		thread->info = info;
+ 		thread->chan = dtc->chan;
+ 		thread->type = type;
+@@ -1020,7 +1167,7 @@ static int dmatest_add_threads(struct dmatest_info *info,
+ }
+ 
+ static int dmatest_add_channel(struct dmatest_info *info,
+-		struct dma_chan *chan)
++		struct dma_chan *chan, enum dma_transaction_type type)
+ {
+ 	struct dmatest_chan	*dtc;
+ 	struct dma_device	*dma_dev = chan->device;
+@@ -1036,6 +1183,15 @@ static int dmatest_add_channel(struct dmatest_info *info,
+ 	dtc->chan = chan;
+ 	INIT_LIST_HEAD(&dtc->threads);
+ 
++	if (dma_dev->managed_stop_required) {
++		if (dmatest_add_threads(info, dtc, type) != 1) {
++			kfree(dtc);
++			return -ENOMEM;
++		}
++		thread_count = 1;
++		goto added;
++	}
++
+ 	if (dma_has_cap(DMA_COMPLETION_NO_ORDER, dma_dev->cap_mask) &&
+ 	    info->params.polled) {
+ 		info->params.polled = false;
+@@ -1065,6 +1221,7 @@ static int dmatest_add_channel(struct dmatest_info *info,
+ 		thread_count += cnt > 0 ? cnt : 0;
+ 	}
+ 
++added:
+ 	pr_info("Added %u threads using %s\n",
+ 		thread_count, dma_chan_name(chan));
+ 
+@@ -1079,6 +1236,18 @@ static bool filter(struct dma_chan *chan, void *param)
+ 	return dmatest_match_channel(param, chan) && dmatest_match_device(param, chan->device);
+ }
+ 
++/* Do not take private channels during ordinary wildcard enumeration. */
++static bool dmatest_managed_request(struct dmatest_params *params,
++				    enum dma_transaction_type type)
++{
++	return params->channel[0] && params->threads_per_chan == 1 &&
++	       !params->polled && params->timeout > 0 && params->timeout <= 10000 &&
++	       params->alignment < 31 && params->buf_size &&
++	       params->transfer_size < params->buf_size &&
++	       ((!dmatest && type == DMA_MEMCPY) ||
++		(dmatest == 1 && type == DMA_MEMSET));
++}
++
+ static void request_channels(struct dmatest_info *info,
+ 			     enum dma_transaction_type type)
+ {
+@@ -1091,8 +1260,10 @@ static void request_channels(struct dmatest_info *info,
+ 		struct dma_chan *chan;
+ 
+ 		chan = dma_request_channel(mask, filter, params);
++		if (!chan && dmatest_managed_request(params, type))
++			chan = dma_request_managed_mem_channel(type, filter, params);
+ 		if (chan) {
+-			if (dmatest_add_channel(info, chan)) {
++			if (dmatest_add_channel(info, chan, type)) {
+ 				dma_release_channel(chan);
+ 				break; /* add_channel failed, punt */
+ 			}
+@@ -1141,6 +1312,9 @@ static void run_pending_tests(struct dmatest_info *info)
+ 
+ 		thread_count = 0;
+ 		list_for_each_entry(thread, &dtc->threads, node) {
++			if (!thread->pending)
++				continue;
++			thread->pending = false;
+ 			wake_up_process(thread->task);
+ 			thread_count++;
+ 		}
+@@ -1165,6 +1339,19 @@ static void stop_threaded_test(struct dmatest_info *info)
+ 	info->nr_channels = 0;
+ }
+ 
++/* channel= may acquire channels and create parked tasks before a later
++ * module parameter fails. In that case module_exit() is never called.
++ */
++static void dmatest_chan_free(void *arg)
++{
++	struct dmatest_info *info = &test_info;
++
++	mutex_lock(&info->lock);
++	if (!info->did_init)
++		stop_threaded_test(info);
++	mutex_unlock(&info->lock);
++}
++
+ static void start_threaded_tests(struct dmatest_info *info)
+ {
+ 	/* we might be called early to set run=, defer running until all
+@@ -1341,7 +1528,6 @@ static int dmatest_test_list_get(char *val, const struct kernel_param *kp)
+ static int __init dmatest_init(void)
+ {
+ 	struct dmatest_info *info = &test_info;
+-	struct dmatest_params *params = &info->params;
+ 
+ 	if (dmatest_run) {
+ 		mutex_lock(&info->lock);
+@@ -1350,7 +1536,7 @@ static int __init dmatest_init(void)
+ 		mutex_unlock(&info->lock);
+ 	}
+ 
+-	if (params->iterations && wait)
++	if (wait && dmatest_can_wait(info))
+ 		wait_event(thread_wait, !is_threaded_test_run(info));
+ 
+ 	/* module parameters are stable, inittime tests are started,
+diff --git a/include/linux/dmaengine.h b/include/linux/dmaengine.h
+--- a/include/linux/dmaengine.h
++++ b/include/linux/dmaengine.h
+@@ -827,6 +827,8 @@ struct dma_filter {
+  * @ref: reference is taken and put every time a channel is allocated or freed
+  * @chancnt: how many DMA channels are supported
+  * @privatecnt: how many DMA channels are requested by dma_request_channel
++ * @mem_ops: internal private-channel buffer ownership protocol
++ * @mem_online: private allocator admission under dma_list_mutex
+  * @managed_stop_required: private provider needs firmware-translated channels
+  *   and clients implementing the failed-stop lifetime contract. The provider
+  *   suppresses new callbacks on stop failure and drains the rest at sync.
+@@ -913,6 +915,8 @@ struct dma_device {
+ 	unsigned int chancnt;
+ 	unsigned int privatecnt;
+ 	bool managed_stop_required;
++	const struct dmaengine_mem_ops *mem_ops;
++	bool mem_online;
+ 	struct list_head channels;
+ 	struct list_head global_node;
+ 	struct dma_filter filter;

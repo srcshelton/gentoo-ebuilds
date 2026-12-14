@@ -1,0 +1,133 @@
+usb: cdns3: keep hardware OTG role changes out of runtime resume
+
+Host and gadget role starts may synchronously resume the controller.
+Keep hardware-selected OTG active during runtime PM, and use the
+already sampled role during system resume. Check PM acquisition before
+servicing hardware events, including powered probe before PM enable.
+
+diff --git a/drivers/usb/cdns3/cdns3-plat.c b/drivers/usb/cdns3/cdns3-plat.c
+--- a/drivers/usb/cdns3/cdns3-plat.c
++++ b/drivers/usb/cdns3/cdns3-plat.c
+@@ -374,6 +374,9 @@
+ 	if (READ_ONCE(cdns->in_lpm))
+ 		return 0;
+ 
++	if (PMSG_IS_AUTO(msg) && cdns_hw_otg(cdns))
++		return -EBUSY;
++
+ 	if (PMSG_IS_AUTO(msg))
+ 		wakeup = true;
+ 	else
+@@ -406,6 +409,9 @@
+ 	if (!READ_ONCE(cdns->in_lpm))
+ 		return 0;
+ 
++	if (PMSG_IS_AUTO(msg) && cdns_hw_otg(cdns))
++		return -EBUSY;
++
+ 	/* Leave platform suspend before accessing the power-loss marker. */
+ 	ret = cdns3_set_platform_suspend(cdns, false, false);
+ 	if (ret)
+diff --git a/drivers/usb/cdns3/core.c b/drivers/usb/cdns3/core.c
+--- a/drivers/usb/cdns3/core.c
++++ b/drivers/usb/cdns3/core.c
+@@ -284,27 +284,14 @@
+ 	return 0;
+ }
+ 
+-/**
+- * cdns_hw_role_switch - switch roles based on HW state
+- * @cdns: controller
+- */
+-int cdns_hw_role_switch(struct cdns *cdns)
++/* The caller has powered the controller and sampled the requested role. */
++static int cdns_switch_role(struct cdns *cdns, enum usb_role real_role)
+ {
+-	enum usb_role real_role, current_role;
+-	int ret = 0, fallback_ret;
++	enum usb_role current_role = cdns->role;
++	int ret, fallback_ret;
+ 
+-	/* An external role switch owns OTG decisions, even before publication. */
+-	if (cdns->use_role_switch)
+-		return 0;
+-
+-	pm_runtime_get_sync(cdns->dev);
+-
+-	current_role = cdns->role;
+-	real_role = cdns_hw_role_state_machine(cdns);
+-
+-	/* Do nothing if nothing changed */
+ 	if (current_role == real_role)
+-		goto exit;
++		return cdns_role_start(cdns, real_role);
+ 
+ 	cdns_role_stop(cdns);
+ 
+@@ -319,7 +306,31 @@
+ 			dev_err(cdns->dev, "failed to restore role %d: %d\n",
+ 				current_role, fallback_ret);
+ 	}
+-exit:
++	return ret;
++}
++
++/**
++ * cdns_hw_role_switch - switch roles based on HW state
++ * @cdns: controller
++ */
++int cdns_hw_role_switch(struct cdns *cdns)
++{
++	int ret;
++
++	/* An external role switch owns OTG decisions, even before publication. */
++	if (cdns->use_role_switch)
++		return 0;
++
++	/* Probe powers the controller before enabling runtime PM. */
++	ret = pm_runtime_get_active(cdns->dev, RPM_TRANSPARENT);
++	if (ret)
++		return ret;
++
++	if (READ_ONCE(cdns->in_lpm))
++		ret = -EHOSTDOWN;
++	else
++		ret = cdns_switch_role(cdns, cdns_hw_role_state_machine(cdns));
++
+ 	pm_runtime_put_sync(cdns->dev);
+ 	return ret;
+ }
+@@ -540,10 +551,14 @@
+ 	int ret = 0;
+ 
+ 	if (power_lost) {
+-		if (!cdns->use_role_switch) {
++		if (cdns_hw_otg(cdns)) {
+ 			real_role = cdns_hw_role_state_machine(cdns);
+-			if (real_role != cdns->role) {
+-				ret = cdns_hw_role_switch(cdns);
++			if (real_role != cdns->role ||
++			    cdns->roles[real_role]->state == CDNS_ROLE_STATE_INACTIVE) {
++				/* Starting a role may resume this device through a child. */
++				if (!pm_runtime_active(cdns->dev))
++					return -EBUSY;
++				ret = cdns_switch_role(cdns, real_role);
+ 				if (ret)
+ 					return ret;
+ 				role_changed = true;
+diff --git a/drivers/usb/cdns3/core.h b/drivers/usb/cdns3/core.h
+--- a/drivers/usb/cdns3/core.h
++++ b/drivers/usb/cdns3/core.h
+@@ -147,6 +147,12 @@
+ 	bool				no_drd;
+ };
+ 
++/* Hardware OTG role changes may synchronously resume the parent. */
++static inline bool cdns_hw_otg(struct cdns *cdns)
++{
++	return cdns->dr_mode == USB_DR_MODE_OTG && !cdns->use_role_switch;
++}
++
+ int cdns_hw_role_switch(struct cdns *cdns);
+ int cdns_init(struct cdns *cdns);
+ int cdns_register_role_switch(struct cdns *cdns);

@@ -127,7 +127,7 @@ apply_local_patch_file() {
 	local replaces=${2:-}
 
 	printf 'Applying %s\n' "$1"
-	patch --batch --forward --fuzz=0 --no-backup-if-mismatch -p1 -i "$1" || return
+	apply_maintained_patch_file "$1" || return
 	record_patch_file "$1" overlay "$replaces"
 }
 
@@ -138,7 +138,14 @@ apply_patch_archive() {
 	mkdir -p -- "${T}/patches"
 	tar -xf "$archive" -C "${T}/patches"
 	while IFS= read -r patch_file; do
-		apply_patch_file "$patch_file" "$origin" || return
+		case $origin in
+			gentoo-genpatches:*)
+				printf 'Applying %s\n' "$patch_file"
+				apply_gentoo_patch_file "$patch_file" || return
+				record_patch_file "$patch_file" "$origin"
+				;;
+			*) apply_patch_file "$patch_file" "$origin" || return ;;
+		esac
 	done < <(find "${T}/patches" -type f \( -name '*.patch' -o -name '*.diff' \) | LC_ALL=C sort)
 	rm -rf -- "${T}/patches"
 }
@@ -376,6 +383,8 @@ if [[ $firmware_profile != 1.2 && $compile_acpi_tables != yes ]]; then
 fi
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source=.github/scripts/cix-sources/patch-policy.sh
+source "${script_dir}/patch-policy.sh"
 repo_root=$(cd -- "${script_dir}/../../.." && pwd -P)
 manifest="${repo_root}/sys-kernel/cix-sources/Manifest"
 FILESDIR="${repo_root}/sys-kernel/cix-sources/files"
@@ -475,9 +484,6 @@ if [[ $compile_acpi_tables == yes ]]; then
 	if [[ $acpi_table_profile == dsdt && " ${disabled_use} " == *" acpi-table-upgrade-dsdt "* ]]; then
 		fail "--compile-acpi-tables --acpi-table-profile dsdt conflicts with --disable-use acpi-table-upgrade-dsdt"
 	fi
-	if [[ $acpi_table_profile == dsdt && $board_profile == o6n-acpi && $firmware_profile == 1.3 ]]; then
-		fail "firmware 1.3 has no O6N DSDT profile; use --acpi-table-profile ssdt"
-	fi
 	if ! command -v iasl >/dev/null 2>&1; then
 		fail "--compile-acpi-tables requires ACPICA iasl >= ${iasl_min_version}; install the current ACPICA release when possible"
 	fi
@@ -576,6 +582,18 @@ if [[ $compile_acpi_tables == yes && -z $stop_before_patch ]]; then
 		fail "ACPI table compilation failed"
 	fi
 	[[ -d ${T}/cix-acpi-table-upgrade ]] || fail "ACPI table compilation produced no cix-acpi-table-upgrade directory"
+
+	# Check the generated header against the actual archives on both lines.
+	cpu_table_args=()
+	if [[ $acpi_table_profile == ssdt ]]; then
+		cpu_table_args+=(--supplemental-only)
+	fi
+	if grep -q '^config ARM64_MPAM$' "${S}/arch/arm64/Kconfig"; then
+		cpu_table_args+=(--mpam)
+	fi
+	python3 "${script_dir}/check-orion-xhci-archive.py" "${cpu_table_args[@]}" \
+		"${S}/drivers/acpi/tables.c" "${T}/cix-acpi-table-upgrade" ||
+		fail "Orion ACPI profile checks failed"
 
 	mkdir -p -- "${S}/cix-acpi-table-upgrade"
 	cp -a -- "${T}/cix-acpi-table-upgrade"/. "${S}/cix-acpi-table-upgrade/"

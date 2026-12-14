@@ -1,0 +1,97 @@
+dmaengine: arm-dma350: propagate reset assertion errors during suspend
+
+Runtime suspend needs a successful reset assertion before releasing the
+clock. Preserve the live clock reference on failure and pass the provider
+error back to runtime PM.
+
+Probe holds a runtime PM reference for the lifetime of the controller.
+At final teardown, release the manually enabled clock before dropping
+that reference. Another usage reference can prevent that put from
+invoking runtime suspend. Detaching drvdata first prevents a second
+reset or clock release when the callback does run.
+
+diff --git a/drivers/dma/arm-dma350.c b/drivers/dma/arm-dma350.c
+--- a/drivers/dma/arm-dma350.c
++++ b/drivers/dma/arm-dma350.c
+@@ -1424,15 +1424,22 @@ static void d350_disable_combined_irq(struct d350 *dmac)
+ 	dmac->nsec_intren_enabled = false;
+ }
+ 
+-static void d350_power_off(struct device *dev, struct d350 *dmac)
++static void d350_power_off(struct device *dev, struct clk *clk,
++			   struct reset_control *rst)
+ {
+-	if (IS_ENABLED(CONFIG_PM)) {
+-		pm_runtime_put_sync(dev);
+-	} else {
+-		if (dmac->rst && reset_control_assert(dmac->rst))
+-			dev_warn(dev, "Failed to assert reset during removal\n");
+-		clk_disable_unprepare(dmac->clk);
+-	}
++	int ret;
++
++	/*
++	 * Probe holds the runtime PM reference and enables the clock manually.
++	 * Release that clock even if another PM reference prevents the terminal
++	 * put from suspending the device. The callback skips detached drvdata.
++	 */
++	dev_set_drvdata(dev, NULL);
++	ret = reset_control_assert(rst);
++	if (ret)
++		dev_warn(dev, "Failed to assert reset during teardown: %d\n", ret);
++	clk_disable_unprepare(clk);
++	pm_runtime_put_sync(dev);
+ 	pm_runtime_disable(dev);
+ }
+ 
+@@ -1448,7 +1455,7 @@ static int d350_probe(struct platform_device *pdev)
+ 	int ret, nchan, dw, aw, r, p, first_irq = 0, irq_count;
+ 	bool coherent, has_memset, remote_acpi;
+ 	bool channel_initialized = false;
+-	bool clock_enabled = false, reset_deasserted = false;
++	bool reset_deasserted = false;
+ 
+ 	base = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(base))
+@@ -1503,8 +1510,6 @@ static int d350_probe(struct platform_device *pdev)
+ 		return dev_err_probe(dev, ret, "Failed to enable clock\n");
+ 	}
+ 
+-	clock_enabled = true;
+-
+ 	rst = devm_reset_control_get_optional_exclusive(dev, "dma_reset");
+ 	if (IS_ERR(rst)) {
+ 		ret = dev_err_probe(dev, PTR_ERR(rst), "Failed to get reset\n");
+@@ -1782,20 +1787,11 @@ err_unregister:
+ 		dma_async_device_unregister(&dmac->dma);
+ 	if (dmac && dmac->reserved_mem)
+ 		of_reserved_mem_device_release(dev);
+-	if (dmac) {
++	if (dmac)
+ 		d350_disable_combined_irq(dmac);
+-		d350_power_off(dev, dmac);
+-		platform_set_drvdata(pdev, NULL);
+-		return ret;
+-	}
+ 
+ err_power:
+-	if (reset_deasserted)
+-		reset_control_assert(rst);
+-	if (clock_enabled)
+-		clk_disable_unprepare(clk);
+-	pm_runtime_put_sync(dev);
+-	pm_runtime_disable(dev);
++	d350_power_off(dev, clk, reset_deasserted ? rst : NULL);
+ 	return ret;
+ }
+ 
+@@ -1812,8 +1808,7 @@ static void d350_remove(struct platform_device *pdev)
+ 	if (dmac->reserved_mem)
+ 		of_reserved_mem_device_release(&pdev->dev);
+ 	d350_disable_combined_irq(dmac);
+-	d350_power_off(&pdev->dev, dmac);
+-	platform_set_drvdata(pdev, NULL);
++	d350_power_off(&pdev->dev, dmac->clk, dmac->rst);
+ }
+ 
+ static int __maybe_unused d350_runtime_suspend(struct device *dev)

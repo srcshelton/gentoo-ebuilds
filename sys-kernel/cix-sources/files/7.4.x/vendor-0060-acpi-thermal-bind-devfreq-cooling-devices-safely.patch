@@ -1,0 +1,23 @@
+Adapt the ACPI devfreq cooling association proposed by Devin Li in CIX
+patch 0060. Validate the cooling device and its ACPI companion before
+binding.
+https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780
+
+Linux 7.4 binds ACPI cooling devices by parent. Supply the devfreq parent
+directly for non-DT users and leave the upstream trip matcher unchanged.
+
+diff --git a/drivers/thermal/devfreq_cooling.c b/drivers/thermal/devfreq_cooling.c
+--- a/drivers/thermal/devfreq_cooling.c
++++ b/drivers/thermal/devfreq_cooling.c
+@@ -453,7 +453,10 @@ of_devfreq_cooling_register_power(struct device_node *np, struct devfreq *df,
+ 	if (!name)
+ 		goto remove_qos_req;
+ 
+-	cdev = thermal_of_cooling_device_register(np, 0, name, dfc, ops);
++	if (np)
++		cdev = thermal_of_cooling_device_register(np, 0, name, dfc, ops);
++	else
++		cdev = thermal_cooling_device_create(dev, name, dfc, ops);
+ 	kfree(name);
+ 
+ 	if (IS_ERR(cdev)) {

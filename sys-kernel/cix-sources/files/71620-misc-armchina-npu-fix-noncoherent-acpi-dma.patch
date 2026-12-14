@@ -1,3 +1,6 @@
+Handle non-coherent ACPI DMA and page-backed mappings in the alternative
+Sky1 NPU backend.
+
 diff --git a/drivers/misc/armchina-npu/aipu_mm.c b/drivers/misc/armchina-npu/aipu_mm.c
 --- a/drivers/misc/armchina-npu/aipu_mm.c
 +++ b/drivers/misc/armchina-npu/aipu_mm.c

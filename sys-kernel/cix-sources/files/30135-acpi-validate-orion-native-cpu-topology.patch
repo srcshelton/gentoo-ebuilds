@@ -1,0 +1,250 @@
+Verify the native CPU inventory and admit the projected O6N 1.3 full pair.
+Supplemental AML can still run when CPU topology alone is incompatible.
+
+diff --git a/drivers/acpi/cix-orion-acpi-guard.c b/drivers/acpi/cix-orion-acpi-guard.c
+--- a/drivers/acpi/cix-orion-acpi-guard.c
++++ b/drivers/acpi/cix-orion-acpi-guard.c
+@@ -1,5 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+-/* Admit a supported Orion built-in full ACPI upgrade as a complete set. */
++/* Check native Orion tables before selecting built-in upgrades. */
+ 
+ #include <crypto/sha2.h>
+ #include <linux/acpi.h>
+@@ -152,39 +152,6 @@ static const struct orion_acpi_sample stock_cpu_ssdt[] __initconst = {
+ 	} },
+ };
+ 
+-static const struct orion_acpi_profile orion_profiles[] __initconst = {
+-	{
+-		.name = "O6 firmware 1.2",
+-		.refs = {
+-			[ORION_DSDT] = REF(o6_fw12_dsdt),
+-			[ORION_BOARD] = REF(o6_fw12_board),
+-			[ORION_IORT] = REF(fw12_iort),
+-			[ORION_PPTT] = REF(stock_pptt),
+-			[ORION_CPU] = REF(stock_cpu_ssdt),
+-		},
+-	},
+-	{
+-		.name = "O6 firmware 1.3",
+-		.refs = {
+-			[ORION_DSDT] = REF(o6_fw13_dsdt),
+-			[ORION_BOARD] = REF(o6_fw13_board),
+-			[ORION_IORT] = REF(fw13_iort),
+-			[ORION_PPTT] = REF(stock_pptt),
+-			[ORION_CPU] = REF(stock_cpu_ssdt),
+-		},
+-	},
+-	{
+-		.name = "O6N firmware 1.2",
+-		.refs = {
+-			[ORION_DSDT] = REF(o6n_fw12_dsdt),
+-			[ORION_BOARD] = REF(o6n_fw12_board),
+-			[ORION_IORT] = REF(fw12_iort),
+-			[ORION_PPTT] = REF(stock_pptt),
+-			[ORION_CPU] = REF(stock_cpu_ssdt),
+-		},
+-	},
+-};
+-
+ /* Exact DSDT/board SSDT pairs from the stock firmware with its runtime
+  * fixups applied. Each also requires the CPU SSDT observed on stock O6.
+  * Grouping by pair keeps different firmware compositions from cross-matching.
+@@ -286,6 +253,50 @@ static const struct orion_acpi_profile o6n_fw13_supp[] __initconst = {
+ 	SUPPLEMENTAL(o6n_133_dsdt, o6n_133_board),
+ };
+ 
++static const struct orion_acpi_profile orion_profiles[] __initconst = {
++	{
++		.name = "O6 firmware 1.2",
++		.refs = {
++			[ORION_DSDT] = REF(o6_fw12_dsdt),
++			[ORION_BOARD] = REF(o6_fw12_board),
++			[ORION_IORT] = REF(fw12_iort),
++			[ORION_PPTT] = REF(stock_pptt),
++			[ORION_CPU] = REF(stock_cpu_ssdt),
++		},
++	},
++	{
++		.name = "O6 firmware 1.3",
++		.refs = {
++			[ORION_DSDT] = REF(o6_fw13_dsdt),
++			[ORION_BOARD] = REF(o6_fw13_board),
++			[ORION_IORT] = REF(fw13_iort),
++			[ORION_PPTT] = REF(stock_pptt),
++			[ORION_CPU] = REF(stock_cpu_ssdt),
++		},
++	},
++	{
++		.name = "O6N firmware 1.2",
++		.refs = {
++			[ORION_DSDT] = REF(o6n_fw12_dsdt),
++			[ORION_BOARD] = REF(o6n_fw12_board),
++			[ORION_IORT] = REF(fw12_iort),
++			[ORION_PPTT] = REF(stock_pptt),
++			[ORION_CPU] = REF(stock_cpu_ssdt),
++		},
++	},
++	{
++		/* Projected 1.3.1-3, including SCMS=1 and GNVA/GNVL. */
++		.name = "O6N firmware 1.3",
++		.refs = {
++			[ORION_DSDT] = REF(o6n_133_dsdt),
++			[ORION_BOARD] = REF(o6n_133_board),
++			[ORION_IORT] = REF(fw13_iort),
++			[ORION_PPTT] = REF(stock_pptt),
++			[ORION_CPU] = REF(stock_cpu_ssdt),
++		},
++	},
++};
++
+ static const struct orion_acpi_profile *__init orion_full_profile(void)
+ {
+ 	if (IS_ENABLED(CONFIG_ACPI_CIX_O6_FW12_UPGRADE_GUARD))
+@@ -294,6 +305,8 @@ static const struct orion_acpi_profile *__init orion_full_profile(void)
+ 		return &orion_profiles[1];
+ 	if (IS_ENABLED(CONFIG_ACPI_CIX_O6N_FW12_UPGRADE_GUARD))
+ 		return &orion_profiles[2];
++	if (IS_ENABLED(CONFIG_ACPI_CIX_O6N_FW13_UPGRADE_GUARD))
++		return &orion_profiles[3];
+ 	return NULL;
+ }
+ 
+@@ -406,11 +419,66 @@ static u64 __init orion_dsdt_address(u64 addr, size_t len)
+ 	return dsdt;
+ }
+ 
++static bool orion_cpu_tables_ok __initdata;
++
++bool __init acpi_cix_orion_topology_ok(void)
++{
++	return orion_cpu_tables_ok;
++}
++
++/* The observed all-core UID order is part of the packaged topology ABI.
++ * Validate the live GICCs independently of the CPU SSDT. Do not assume
++ * the firmware selected the same boot CPU as our reference system.
++ */
++static bool __init orion_madt_matches(u64 addr, u32 size)
++{
++	static const u16 affinity[] __initconst = {
++		0xa00, 0xb00, 0, 0x100, 0x200, 0x300,
++		0x400, 0x500, 0x600, 0x700, 0x800, 0x900,
++	};
++	unsigned int cpu = 0;
++	size_t pos = sizeof(struct acpi_table_madt);
++	bool ok = false;
++	const u8 *madt;
++
++	if (size < pos || size > SZ_32K)
++		return false;
++	madt = orion_map_native(addr, size);
++	if (!madt)
++		return false;
++	if (!orion_checksum_ok(madt, size))
++		goto out;
++
++	while (pos < size) {
++		const struct acpi_subtable_header *sub = (const void *)(madt + pos);
++		const struct acpi_madt_generic_interrupt *gicc = (const void *)sub;
++
++		if (size - pos < sizeof(*sub) || sub->length < sizeof(*sub) ||
++		    sub->length > size - pos)
++			goto out;
++		pos += sub->length;
++		if (sub->type != ACPI_MADT_TYPE_GENERIC_INTERRUPT)
++			continue;
++		if (sub->length < offsetofend(struct acpi_madt_generic_interrupt, arm_mpidr) ||
++		    cpu >= ARRAY_SIZE(affinity) ||
++		    !(get_unaligned_le32(&gicc->flags) & ACPI_MADT_ENABLED) ||
++		    get_unaligned_le32(&gicc->uid) != cpu ||
++		    get_unaligned_le64(&gicc->arm_mpidr) != affinity[cpu])
++			goto out;
++		cpu++;
++	}
++	ok = cpu == ARRAY_SIZE(affinity);
++out:
++	early_memunmap((void *)madt, size);
++	return ok;
++}
++
+ static const char *__init orion_check_xsdt(const struct acpi_table_header *xsdt, size_t len,
+ 			      const struct orion_acpi_profile *profile, bool full)
+ {
+ 	const u8 *entry = (const u8 *)(xsdt + 1);
+ 	bool seen[ORION_TABLE_COUNT] = {};
++	bool madt = false, pptt = false, conflict = false;
+ 	struct acpi_table_header *header;
+ 	const char *rejection;
+ 	u64 dsdt = 0;
+@@ -446,8 +514,22 @@ static const char *__init orion_check_xsdt(const struct acpi_table_header *xsdt,
+ 			rejection = "unexpected native executable or MPAM table";
+ 		} else if (full && !memcmp(header->signature, ACPI_SIG_IORT, ACPI_NAMESEG_SIZE)) {
+ 			index = ORION_IORT;
+-		} else if (full && !memcmp(header->signature, ACPI_SIG_PPTT, ACPI_NAMESEG_SIZE)) {
+-			index = ORION_PPTT;
++		} else if (!memcmp(header->signature, ACPI_SIG_PPTT, ACPI_NAMESEG_SIZE)) {
++			const struct orion_acpi_refs stock = REF(stock_pptt);
++
++			/* Full profiles retain their original whole-profile check. */
++			if (full)
++				index = ORION_PPTT;
++			else if (pptt || !orion_matches(addr, get_unaligned_le32(&header->length),
++							&stock))
++				conflict = true;
++			pptt = true;
++		} else if (!memcmp(header->signature, ACPI_SIG_MADT, ACPI_NAMESEG_SIZE)) {
++			if (madt || !orion_madt_matches(addr, get_unaligned_le32(&header->length)))
++				conflict = true;
++			madt = true;
++		} else if (!memcmp(header->signature, "MPAM", ACPI_NAMESEG_SIZE)) {
++			conflict = true;
+ 		}
+ 
+ 		if (index < ORION_TABLE_COUNT) {
+@@ -474,6 +556,11 @@ static const char *__init orion_check_xsdt(const struct acpi_table_header *xsdt,
+ 			   &profile->refs[ORION_DSDT]))
+ 		rejection = "unexpected native DSDT";
+ 	early_memunmap(header, sizeof(*header));
++	/* Board and CPU SSDTs already matched this profile exactly. */
++	if (full && !rejection && (!madt || conflict))
++		return "missing or incompatible native MADT";
++	if (!rejection)
++		orion_cpu_tables_ok = madt && pptt && !conflict;
+ 	return rejection;
+ }
+ 
+@@ -487,6 +574,9 @@ static const char *__init orion_check_native(const struct orion_acpi_profile *pr
+ 	const char *reason = "no matching native AML composition";
+ 	unsigned int i;
+ 
++	orion_cpu_tables_ok = false;
++	if (IS_ENABLED(CONFIG_ACPI_CUSTOM_DSDT) || acpi_gbl_do_not_use_xsdt)
++		return "alternate DSDT or root table selected";
+ 	if (!efi_enabled(EFI_CONFIG_TABLES) || !efi_enabled(EFI_MEMMAP) ||
+ 	    !efi.memmap.map || efi.memmap.desc_version != 1 ||
+ 	    efi.memmap.desc_size < sizeof(efi_memory_desc_t) ||
+@@ -550,10 +640,6 @@ const char *__init acpi_cix_orion_full_upgrade_reject(const char **profile_name)
+ const char *__init acpi_cix_orion_supplemental_upgrade_reject(const char **profile_name)
+ {
+ 	*profile_name = "Orion";
+-	/* Only the namespace actually selected by ACPICA may be admitted. */
+-	if (IS_ENABLED(CONFIG_ACPI_CUSTOM_DSDT) || acpi_gbl_do_not_use_xsdt)
+-		return "alternate DSDT or root table selected";
+-
+ 	if (IS_ENABLED(CONFIG_ACPI_CIX_O6_FW12_SUPPLEMENTAL_GUARD)) {
+ 		*profile_name = "O6 firmware 1.2";
+ 		return orion_check_native(o6_fw12_supp, ARRAY_SIZE(o6_fw12_supp), false);
+diff --git a/drivers/acpi/cix-orion-acpi-guard.h b/drivers/acpi/cix-orion-acpi-guard.h
+--- a/drivers/acpi/cix-orion-acpi-guard.h
++++ b/drivers/acpi/cix-orion-acpi-guard.h
+@@ -4,6 +4,8 @@
+ 
+ #include <linux/init.h>
+ 
++bool __init acpi_cix_orion_topology_ok(void);
++
+ const char *__init acpi_cix_orion_full_upgrade_reject(const char **profile_name);
+ const char *__init acpi_cix_orion_supplemental_upgrade_reject(const char **profile_name);
+ 

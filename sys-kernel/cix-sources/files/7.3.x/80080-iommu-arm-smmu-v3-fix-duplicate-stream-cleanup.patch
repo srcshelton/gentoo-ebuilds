@@ -1,0 +1,21 @@
+iommu/arm-smmu-v3: preserve SID ownership when cleaning up duplicates
+
+Backport of upstream 2888520bdcbe0599cfc77b2fad8dc6c95505a3cb by
+Nicolin Chen. Initialize empty nodes before insertion (after sorting when
+present), and skip uninserted duplicates during rollback and removal.
+SID ownership rejection and translation/isolation policy are unchanged.
+
+diff --git a/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c b/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c
+--- a/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c
++++ b/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c
+@@ -4183,6 +4183,10 @@ static int arm_smmu_insert_master(struct arm_smmu_device *smmu,
+ 	for (i = 0; i < fwspec->num_ids; i++)
+ 		RB_CLEAR_NODE(&master->streams[i].node);
+ 
++	/* Clear after sorting, which relocates self-referential empty nodes. */
++	for (i = 0; i < fwspec->num_ids; i++)
++		RB_CLEAR_NODE(&master->streams[i].node);
++
+ 	mutex_lock(&smmu->streams_mutex);
+ 	for (i = 0; i < fwspec->num_ids; i++) {
+ 		struct arm_smmu_stream *new_stream = &master->streams[i];

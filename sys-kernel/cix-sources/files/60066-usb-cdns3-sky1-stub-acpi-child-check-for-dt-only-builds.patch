@@ -1,0 +1,18 @@
+Use a false ACPI child predicate in DT-only builds so the same wrapper
+shutdown logic can be used without ACPI.
+
+diff --git a/drivers/usb/cdns3/cdns3-sky1.c b/drivers/usb/cdns3/cdns3-sky1.c
+--- a/drivers/usb/cdns3/cdns3-sky1.c
++++ b/drivers/usb/cdns3/cdns3-sky1.c
+@@ -414,6 +414,11 @@ out_put_ref:
+ 
+ #ifdef CONFIG_ACPI
+ static bool cdnsp_sky1_is_acpi_child(struct fwnode_handle *fwnode);
++#else
++static inline bool cdnsp_sky1_is_acpi_child(struct fwnode_handle *fwnode)
++{
++	return false;
++}
+ #endif
+ 
+ static int cdnsp_sky1_get_phys(struct cdnsp_sky1 *data)

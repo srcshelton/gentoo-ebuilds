@@ -3,6 +3,9 @@
 
   Copyright 2026 Cix Technology Group Co., Ltd. All Rights Reserved.
 
+  SCMI domain and device references follow the Sky1-Linux descriptions.
+  https://github.com/Sky1-Linux/linux-sky1/commit/57e018a398248d7e5e4d798610df79a557c0629f
+
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
 

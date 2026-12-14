@@ -1,0 +1,62 @@
+firmware: arm_scmi: scope the Sky1 mailbox response budget to its transport
+
+Keep the upstream 30 ms mailbox default on other platforms. Apply the
+300 ms budget to the per-instance descriptor on CIXHA006 or when the
+standard DT transport uses a Sky1 mailbox. Preserve the firmware override.
+
+--- a/drivers/firmware/arm_scmi/driver.c
++++ b/drivers/firmware/arm_scmi/driver.c
+@@ -16,6 +16,7 @@
+ 
+ #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+ 
++#include <linux/acpi.h>
+ #include <linux/bitmap.h>
+ #include <linux/cleanup.h>
+ #include <linux/debugfs.h>
+@@ -3204,6 +3205,24 @@
+ 	return ret;
+ }
+ 
++/* Sky1 SCP mailbox firmware needs up to 300 ms to respond. */
++static bool scmi_uses_sky1_mailbox(struct device *supplier)
++{
++	struct acpi_device *adev = ACPI_COMPANION(supplier);
++	struct device_node *mbox;
++	bool sky1;
++
++	if (adev)
++		return acpi_dev_hid_uid_match(adev, "CIXHA006", NULL);
++	if (!supplier->of_node || !of_device_is_compatible(supplier->of_node, "arm,scmi"))
++		return false;
++
++	mbox = of_parse_phandle(supplier->of_node, "mboxes", 0);
++	sky1 = mbox && of_device_is_compatible(mbox, "cix,sky1-mbox");
++	of_node_put(mbox);
++	return sky1;
++}
++
+ static const struct scmi_desc *scmi_transport_setup(struct device *dev)
+ {
+ 	struct scmi_transport *trans;
+@@ -3224,6 +3243,9 @@
+ 
+ 	dev_info(dev, "Using %s\n", dev_driver_string(trans->supplier));
+ 
++	if (scmi_uses_sky1_mailbox(trans->supplier))
++		trans->desc.max_rx_timeout_ms = 300;
++
+ 	ret = fwnode_property_read_u32(dev->fwnode, "arm,max-rx-timeout-ms",
+ 				       &trans->desc.max_rx_timeout_ms);
+ 	if (ret && ret != -EINVAL)
+--- a/drivers/firmware/arm_scmi/transports/mailbox.c
++++ b/drivers/firmware/arm_scmi/transports/mailbox.c
+@@ -433,7 +433,7 @@
+ 
+ static struct scmi_desc scmi_mailbox_desc = {
+ 	.ops = &scmi_mailbox_ops,
+-	.max_rx_timeout_ms = 300, /* CIX firmware response budget */
++	.max_rx_timeout_ms = 30,
+ 	.max_msg = 20, /* Limited by MBOX_TX_QUEUE_LEN */
+ 	.max_msg_size = SCMI_SHMEM_MAX_PAYLOAD_SIZE,
+ };

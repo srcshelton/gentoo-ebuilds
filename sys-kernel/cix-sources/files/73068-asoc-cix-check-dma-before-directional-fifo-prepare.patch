@@ -1,0 +1,665 @@
+Subject: ASoC: CIX: require checked PCM ownership before per-direction FIFO reset
+
+Carry the multichannel prepare and locking change from
+f6bc2a925fe8cccb0ab258d8afcb33e5f799a295 to the maintained Cadence
+drivers. Check FIFO readiness before issuing DMA
+and guard reconfiguration, card rebind, and power transitions while a
+channel is unresolved. This relies on the checked PCM operations in 73067.
+
+Related CIX change in patch 00220 moves FIFO reset to prepare. This
+implementation additionally checks that DMA stopped and serializes the
+shared control register.
+https://github.com/cixtech/cix-linux-main/commit/7b2e2ec06264972dee3e0091a2f9abfc4add7fef
+
+diff --git a/sound/soc/cix/cdns_i2s_mc.c b/sound/soc/cix/cdns_i2s_mc.c
+--- a/sound/soc/cix/cdns_i2s_mc.c
++++ b/sound/soc/cix/cdns_i2s_mc.c
+@@ -6,12 +6,15 @@
+ #include <linux/clk.h>
+ #include <linux/delay.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of_device.h>
++#include <linux/pm_domain.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/pinctrl/consumer.h>
+ #include <linux/mfd/syscon.h>
+ #include <linux/regmap.h>
+ #include <linux/reset.h>
++#include <linux/spinlock.h>
+ #include <sound/dmaengine_pcm.h>
+ #include <sound/pcm_params.h>
+ 
+@@ -153,9 +156,17 @@ struct cdns_i2s_mc_stats {
+ };
+ 
+ struct cdns_i2s_mc_priv {
++	unsigned long active_dma;
++	unsigned long failed_dma;
++	struct mutex params_lock;
++	unsigned int configured;
++	struct snd_dmaengine_pcm_config pcm_config;
+ 	struct device *dev;
+ 	struct regmap *regmap;
+ 	struct reset_control *i2s_rst;
++	/* Serializes FIFO reset pulses with other stream control writes. */
++	spinlock_t ctrl_lock;
++	unsigned int fifo_prepared;
+ 
+ 	int irq;
+ 
+@@ -329,7 +340,10 @@ static int cdns_i2s_mc_set_fmt(struct snd_soc_dai *cpu_dai, unsigned int fmt)
+ {
+ 	struct cdns_i2s_mc_priv *i2s_mc_priv = snd_soc_dai_get_drvdata(cpu_dai);
+ 	struct device *dev = i2s_mc_priv->dev;
+-	u32 ctrl = 0, dev_conf = 0;
++	u32 ctrl = 0, ctrl_mask, dev_conf = 0;
++
++	if (READ_ONCE(i2s_mc_priv->failed_dma))
++		return -EBUSY;
+ 
+ 	dev_dbg(dev, "fmt = 0x%x\n", fmt);
+ 
+@@ -410,8 +424,7 @@ static int cdns_i2s_mc_set_fmt(struct snd_soc_dai *cpu_dai, unsigned int fmt)
+ 				   I2S_DEV_CONF_TRAN_SCK_POLAR | I2S_DEV_CONF_TRAN_WS_POLAR |
+ 				   I2S_DEV_CONF_TRAN_APB_ALIGN_LR | I2S_DEV_CONF_TRAN_I2S_ALIGN_LR |
+ 				   I2S_DEV_CONF_TRAN_DATA_WS_DEL | I2S_DEV_CONF_TRAN_WS_DSP_MODE, dev_conf);
+-		regmap_update_bits(i2s_mc_priv->regmap, I2S_CTRL,
+-				   I2S_CTRL_T_MS | I2S_CTRL_TR_CFG, ctrl);
++		ctrl_mask = I2S_CTRL_T_MS | I2S_CTRL_TR_CFG;
+ 	} else if (cpu_dai->id == I2S_MC_AIF2) {
+ 		/* DAI hardware signal polarity */
+ 		switch (fmt & SND_SOC_DAIFMT_INV_MASK) {
+@@ -489,93 +502,90 @@ static int cdns_i2s_mc_set_fmt(struct snd_soc_dai *cpu_dai, unsigned int fmt)
+ 				   I2S_DEV_CONF_REC_SCK_POLAR | I2S_DEV_CONF_REC_WS_POLAR |
+ 				   I2S_DEV_CONF_REC_APB_ALIGN_LR | I2S_DEV_CONF_REC_I2S_ALIGN_LR |
+ 				   I2S_DEV_CONF_REC_DATA_WS_DEL | I2S_DEV_CONF_REC_WS_DSP_MODE, dev_conf);
+-		regmap_update_bits(i2s_mc_priv->regmap, I2S_CTRL,
+-				   I2S_CTRL_R_MS | I2S_CTRL_TR_CFG, ctrl);
++		ctrl_mask = I2S_CTRL_R_MS | I2S_CTRL_TR_CFG;
+ 	} else {
+ 		dev_err(i2s_mc_priv->dev, "Invalid dai id\n");
+ 		return -EINVAL;
+ 	}
+ 
+-	return 0;
++	guard(spinlock_irqsave)(&i2s_mc_priv->ctrl_lock);
++	return regmap_update_bits(i2s_mc_priv->regmap, I2S_CTRL, ctrl_mask, ctrl);
+ }
+ 
+ static int cdns_i2s_mc_startup(struct snd_pcm_substream *substream,
+ 			       struct snd_soc_dai *cpu_dai)
+ {
+ 	struct cdns_i2s_mc_priv *i2s_mc_priv = snd_soc_dai_get_drvdata(cpu_dai);
+-	u32 ctrl = 0, fifo = 0;
+ 
+-	/*
+-	 * FIFO reset should meet two requirements
+-	 * 1) after strobe_ts and strobe_rs clock on
+-	 * 2) before dma ready to receive trigger
+-	 */
+-	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+-		/* Transmitter clock enable */
+-		regmap_update_bits(i2s_mc_priv->regmap, I2S_CID_CTRL,
+-				   I2S_CID_CTRL_STROBE_TS, 0);
++	/* Global interrupt gate shared by TX and RX. */
++	return regmap_set_bits(i2s_mc_priv->regmap, I2S_CID_CTRL,
++			       I2S_CID_CTRL_INTREQ_MASK);
++}
+ 
+-		/*
+-		 * Transmitter FIFO reset
+-		 * When '0', transmit FIFO pointers are reset to zero. Threshold level for
+-		 * this FIFO is unchanged. This bit is automatically set to '1' after one
+-		 * clock cycle if TX FIFO reset has been acknowledged.
+-		 * Dessert then assert this bit here, since I2S_CTRL register is not
+-		 * volatible, would not read from hardware any longer. If not, it would
+-		 * clear tx fifo every time when write this register.
+-		 */
+-		ctrl &= ~I2S_CTRL_TFIFO_RST;
+-		regmap_update_bits(i2s_mc_priv->regmap, I2S_CTRL,
+-				   I2S_CTRL_TFIFO_RST, ctrl);
+-		ctrl |= I2S_CTRL_TFIFO_RST;
+-		regmap_update_bits(i2s_mc_priv->regmap, I2S_CTRL,
+-				   I2S_CTRL_TFIFO_RST, ctrl);
+-
+-		/* Transmitter FIFO threshold set */
+-		fifo |= FIELD_PREP(I2S_TFIFO_CTRL_TAEMPTY_THRESHOLD,
+-				   i2s_mc_priv->devtype_data->tfifo_aempty_threshold) |
+-			FIELD_PREP(I2S_TFIFO_CTRL_TAFULL_THRESHOLD,
+-				   i2s_mc_priv->devtype_data->tfifo_afull_threshold);
+-		regmap_update_bits(i2s_mc_priv->regmap, I2S_TFIFO_CTRL,
+-				   I2S_TFIFO_CTRL_TAEMPTY_THRESHOLD | I2S_TFIFO_CTRL_TAFULL_THRESHOLD, fifo);
+-	} else {
+-		/* Receiver clock enable */
+-		regmap_update_bits(i2s_mc_priv->regmap, I2S_CID_CTRL,
+-				   I2S_CID_CTRL_STROBE_RS, 0);
++static int cdns_i2s_mc_prepare(struct snd_pcm_substream *substream,
++			       struct snd_soc_dai *cpu_dai)
++{
++	struct cdns_i2s_mc_priv *i2s_mc_priv = snd_soc_dai_get_drvdata(cpu_dai);
++	const struct cdns_i2s_mc_devtype_data *data = i2s_mc_priv->devtype_data;
++	unsigned int direction = BIT(substream->stream);
++	struct regmap *map = i2s_mc_priv->regmap;
++	u32 strobe, reset, fifo_reg, fifo, cid_ctrl;
++	int ret, release_ret;
+ 
+-		/*
+-		 * Receiver FIFO reset
+-		 * When '0', receive FIFO pointers are reset to zero. Threshold level for
+-		 * this FIFO is unchanged. This bit is automatically set to '1' after one
+-		 * clock cycle if RX FIFO reset has been acknowledged.
+-		 * Dessert then assert this bit here, since I2S_CTRL register is not
+-		 * volatible, would not read from hardware any longer. If not, it would
+-		 * clear rx fifo every time when write this register.
+-		 */
+-		ctrl &= ~I2S_CTRL_RFIFO_RST;
+-		regmap_update_bits(i2s_mc_priv->regmap, I2S_CTRL,
+-				   I2S_CTRL_RFIFO_RST, ctrl);
+-		ctrl |= I2S_CTRL_RFIFO_RST;
+-		regmap_update_bits(i2s_mc_priv->regmap, I2S_CTRL,
+-				   I2S_CTRL_RFIFO_RST, ctrl);
+-
+-		/* Receiver FIFO threshold set */
+-		fifo |= FIELD_PREP(I2S_RFIFO_CTRL_RAEMPTY_THRESHOLD,
+-				   i2s_mc_priv->devtype_data->rfifo_aempty_threshold) |
+-			FIELD_PREP(I2S_RFIFO_CTRL_RAFULL_THRESHOLD,
+-				   i2s_mc_priv->devtype_data->rfifo_afull_threshold);
+-		regmap_update_bits(i2s_mc_priv->regmap, I2S_RFIFO_CTRL,
+-				   I2S_RFIFO_CTRL_RAEMPTY_THRESHOLD | I2S_RFIFO_CTRL_RAFULL_THRESHOLD, fifo);
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
++		strobe = I2S_CID_CTRL_STROBE_TS;
++		reset = I2S_CTRL_TFIFO_RST;
++		fifo_reg = I2S_TFIFO_CTRL;
++		fifo = FIELD_PREP(I2S_TFIFO_CTRL_TAEMPTY_THRESHOLD,
++				  data->tfifo_aempty_threshold) |
++		       FIELD_PREP(I2S_TFIFO_CTRL_TAFULL_THRESHOLD,
++				  data->tfifo_afull_threshold);
++	} else {
++		strobe = I2S_CID_CTRL_STROBE_RS;
++		reset = I2S_CTRL_RFIFO_RST;
++		fifo_reg = I2S_RFIFO_CTRL;
++		fifo = FIELD_PREP(I2S_RFIFO_CTRL_RAEMPTY_THRESHOLD,
++				  data->rfifo_aempty_threshold) |
++		       FIELD_PREP(I2S_RFIFO_CTRL_RAFULL_THRESHOLD,
++				  data->rfifo_afull_threshold);
+ 	}
+ 
++	guard(spinlock_irqsave)(&i2s_mc_priv->ctrl_lock);
++
++	/* A failed re-prepare may leave ALSA in PREPARED from the previous call. */
++	i2s_mc_priv->fifo_prepared &= ~direction;
++	ret = regmap_read(map, I2S_CID_CTRL, &cid_ctrl);
++	if (ret)
++		return ret;
++
++	/* The FIFO reset needs its direction's strobe clock. */
++	ret = regmap_clear_bits(map, I2S_CID_CTRL, strobe);
++	if (ret)
++		goto restore_strobe;
++
+ 	/*
+-	 * Enable global interrupt mask, for both transmitter and recevider, use
+-	 * individual interrupt masks
++	 * PCM synchronizes DMA STOP before prepare. DMA starts at trigger.
++	 * The active-low bit self-clears in hardware. Write it back high
++	 * even if assertion fails so later cached I2S_CTRL writes cannot
++	 * replay the reset. The peer's FIFO reset bit stays high throughout.
+ 	 */
+-	regmap_update_bits(i2s_mc_priv->regmap, I2S_CID_CTRL,
+-			   I2S_CID_CTRL_INTREQ_MASK, I2S_CID_CTRL_INTREQ_MASK);
++	ret = regmap_write_bits(map, I2S_CTRL, reset, 0);
++	release_ret = regmap_write_bits(map, I2S_CTRL, reset, reset);
++	if (!ret)
++		ret = release_ret;
++	if (ret)
++		goto restore_strobe;
++
++	ret = regmap_write(map, fifo_reg, fifo);
++	if (ret)
++		goto restore_strobe;
+ 
++	i2s_mc_priv->fifo_prepared |= direction;
+ 	return 0;
++
++restore_strobe:
++	regmap_write_bits(map, I2S_CID_CTRL, strobe, cid_ctrl);
++	return ret;
+ }
+ 
+ static int cdns_i2s_mc_hw_params(struct snd_pcm_substream *substream,
+@@ -588,8 +598,20 @@ static int cdns_i2s_mc_hw_params(struct snd_pcm_substream *substream,
+ 	u32 slots, slot_width, resolution;
+ 	u8 pin_tx_num, pin_rx_num;
+ 	struct clk *clk_parent;
++	bool peer;
+ 	int ret;
+ 
++	/* Hold the shared clock setup for the entire configured lifetime,
++	 * including START racing an opposite-direction hw_params or STOP.
++	 */
++	guard(mutex)(&i2s_mc_priv->params_lock);
++	peer = i2s_mc_priv->configured & BIT(!substream->stream);
++
++	if (READ_ONCE(i2s_mc_priv->failed_dma) ||
++	    test_bit(substream->stream, &i2s_mc_priv->active_dma) ||
++	    (!peer && READ_ONCE(i2s_mc_priv->active_dma)))
++		return -EBUSY;
++
+ 	rate = params_rate(params);
+ 	slot_width = i2s_mc_priv->devtype_data->data_width;
+ 	dev_dbg(dev, "rate = %d, slot_width = %d\n", rate, slot_width);
+@@ -609,7 +631,13 @@ static int cdns_i2s_mc_hw_params(struct snd_pcm_substream *substream,
+ 		return dev_err_probe(dev, -ENOENT,
+ 				     "Missing parent clock for %u Hz\n", rate);
+ 
+-	ret = clk_set_parent(i2s_mc_priv->clk_i2s, clk_parent);
++	if (peer) {
++		if (!clk_is_match(clk_get_parent(i2s_mc_priv->clk_i2s), clk_parent))
++			return -EBUSY;
++		ret = 0;
++	} else {
++		ret = clk_set_parent(i2s_mc_priv->clk_i2s, clk_parent);
++	}
+ 	if (ret) {
+ 		dev_err(i2s_mc_priv->dev, "Failed to set i2s clock parent\n");
+ 		return ret;
+@@ -682,14 +710,40 @@ static int cdns_i2s_mc_hw_params(struct snd_pcm_substream *substream,
+ 				   FIELD_PREP(I2S_SRR_RRESOLUTION, (resolution - 1)));
+ 	}
+ 
++	i2s_mc_priv->configured |= BIT(substream->stream);
+ 	return 0;
+ }
+ 
++static int cdns_i2s_mc_hw_free(struct snd_pcm_substream *substream,
++			       struct snd_soc_dai *cpu_dai)
++{
++	struct cdns_i2s_mc_priv *priv = snd_soc_dai_get_drvdata(cpu_dai);
++
++	guard(mutex)(&priv->params_lock);
++	priv->configured &= ~BIT(substream->stream);
++	return 0;
++}
++
++/* The PCM component starts before the DAI in the usual trigger order. */
++static int cdns_i2s_mc_check_start(struct snd_pcm_substream *substream)
++{
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct cdns_i2s_mc_priv *priv = snd_soc_dai_get_drvdata(snd_soc_rtd_to_cpu(rtd, 0));
++
++	guard(spinlock_irqsave)(&priv->ctrl_lock);
++	return priv->fifo_prepared & BIT(substream->stream) ? 0 : -EIO;
++}
++
+ static int cdns_i2s_mc_trigger(struct snd_pcm_substream *substream,
+ 			       int cmd, struct snd_soc_dai *cpu_dai)
+ {
+ 	struct cdns_i2s_mc_priv *i2s_mc_priv = snd_soc_dai_get_drvdata(cpu_dai);
+ 
++	guard(spinlock_irqsave)(&i2s_mc_priv->ctrl_lock);
++	if (cmd == SNDRV_PCM_TRIGGER_START &&
++	    !(i2s_mc_priv->fifo_prepared & BIT(substream->stream)))
++		return -EIO;
++
+ 	switch (cmd) {
+ 	case SNDRV_PCM_TRIGGER_START:
+ 	case SNDRV_PCM_TRIGGER_RESUME:
+@@ -719,6 +773,10 @@ static int cdns_i2s_mc_dai_probe(struct snd_soc_dai *cpu_dai)
+ 	struct cdns_i2s_mc_priv *i2s_mc_priv = snd_soc_dai_get_drvdata(cpu_dai);
+ 	u32 ctrl = 0, cid_ctrl = 0;
+ 
++	/* Card-only rebind must not reinitialize a retained DMA endpoint. */
++	if (READ_ONCE(i2s_mc_priv->active_dma))
++		return -EBUSY;
++
+ 	/*
+ 	 * Transceiver disable
+ 	 * Transceiver clock disable
+@@ -731,10 +789,12 @@ static int cdns_i2s_mc_dai_probe(struct snd_soc_dai *cpu_dai)
+ 	cid_ctrl |= I2S_CID_CTRL_STROBE_TS | I2S_CID_CTRL_STROBE_RS;
+ 	cid_ctrl &= ~I2S_CID_CTRL_INTREQ_MASK;
+ 
+-	regmap_update_bits(i2s_mc_priv->regmap, I2S_CTRL, I2S_CTRL_I2S_EN, ctrl);
+-	regmap_update_bits(i2s_mc_priv->regmap, I2S_CID_CTRL,
+-			   I2S_CID_CTRL_STROBE_TS | I2S_CID_CTRL_STROBE_RS |
+-			   I2S_CID_CTRL_INTREQ_MASK, cid_ctrl);
++	scoped_guard(spinlock_irqsave, &i2s_mc_priv->ctrl_lock) {
++		regmap_update_bits(i2s_mc_priv->regmap, I2S_CTRL, I2S_CTRL_I2S_EN, ctrl);
++		regmap_update_bits(i2s_mc_priv->regmap, I2S_CID_CTRL,
++				   I2S_CID_CTRL_STROBE_TS | I2S_CID_CTRL_STROBE_RS |
++				   I2S_CID_CTRL_INTREQ_MASK, cid_ctrl);
++	}
+ 
+ 	snd_soc_dai_init_dma_data(cpu_dai, &i2s_mc_priv->playback_dma_data,
+ 				  &i2s_mc_priv->capture_dma_data);
+@@ -750,6 +810,8 @@ static const struct snd_soc_dai_ops cdns_i2s_mc_dai_ops = {
+ 
+ 	.startup = cdns_i2s_mc_startup,
+ 	.hw_params = cdns_i2s_mc_hw_params,
++	.hw_free = cdns_i2s_mc_hw_free,
++	.prepare = cdns_i2s_mc_prepare,
+ 	.trigger = cdns_i2s_mc_trigger,
+ };
+ 
+@@ -928,10 +990,15 @@ static int cdns_i2s_mc_probe(struct platform_device *pdev)
+ 	int i, irq, ret;
+ 	char *irq_name;
+ 
++	if (snd_dmaengine_pcm_quarantined(&pdev->dev))
++		return -EIO;
++
+ 	i2s_mc_priv = devm_kzalloc(&pdev->dev, sizeof(*i2s_mc_priv), GFP_KERNEL);
+ 	if (!i2s_mc_priv)
+ 		return -ENOMEM;
+ 
++	mutex_init(&i2s_mc_priv->params_lock);
++	spin_lock_init(&i2s_mc_priv->ctrl_lock);
+ 	platform_set_drvdata(pdev, i2s_mc_priv);
+ 
+ 	base = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
+@@ -1017,13 +1084,17 @@ static int cdns_i2s_mc_probe(struct platform_device *pdev)
+ 	 * explicit channel names so dmaengine_pcm_new() can request them
+ 	 * at PCM creation time via acpi_dma_request_slave_chan_by_name().
+ 	 */
+-	static const struct snd_dmaengine_pcm_config pcm_config = {
++	i2s_mc_priv->pcm_config = (struct snd_dmaengine_pcm_config) {
++		.active_dma = &i2s_mc_priv->active_dma,
++		.failed_dma = &i2s_mc_priv->failed_dma,
++		.check_start = cdns_i2s_mc_check_start,
+ 		.prepare_slave_config = snd_dmaengine_pcm_prepare_slave_config,
+ 		.chan_names = { [SNDRV_PCM_STREAM_PLAYBACK] = "tx",
+ 			        [SNDRV_PCM_STREAM_CAPTURE]  = "rx" },
+ 	};
+ 
+-	ret = devm_snd_dmaengine_pcm_register(&pdev->dev, &pcm_config, 0);
++	ret = devm_snd_dmaengine_pcm_register(&pdev->dev, &i2s_mc_priv->pcm_config,
++					      SND_DMAENGINE_PCM_FLAG_CHECKED_STOP);
+ 	if (ret) {
+ 		if (ret != -EPROBE_DEFER)
+ 			dev_err(&pdev->dev, "Failed to register dmaengine component:%d\n", ret);
+@@ -1062,6 +1133,15 @@ static int cdns_i2s_mc_probe(struct platform_device *pdev)
+ 
+ static void cdns_i2s_mc_remove(struct platform_device *pdev)
+ {
++	/* Disconnect and drain channels before clocks or reset can change. */
++	snd_dmaengine_pcm_unregister(&pdev->dev);
++	if (snd_dmaengine_pcm_quarantined(&pdev->dev)) {
++		/* The platform core would otherwise request ACPI low power. */
++		pm_runtime_disable(&pdev->dev);
++		if (has_acpi_companion(&pdev->dev))
++			dev_pm_domain_detach(&pdev->dev, false);
++		return;
++	}
+ 	if (!pm_runtime_status_suspended(&pdev->dev))
+ 		pm_runtime_force_suspend(&pdev->dev);
+ 	pm_runtime_disable(&pdev->dev);
+@@ -1071,6 +1151,9 @@ static int __maybe_unused cdns_i2s_mc_runtime_suspend(struct device *dev)
+ {
+ 	struct cdns_i2s_mc_priv *i2s_mc_priv = dev_get_drvdata(dev);
+ 
++	/* A paused stream can reach system sleep without a STOP trigger. */
++	if (READ_ONCE(i2s_mc_priv->active_dma))
++		return -EBUSY;
+ 	regcache_cache_only(i2s_mc_priv->regmap, true);
+ 	disable_irq(i2s_mc_priv->irq);
+ 	cdns_i2s_mc_clks_disable(i2s_mc_priv);
+@@ -1083,6 +1166,10 @@ static int __maybe_unused cdns_i2s_mc_runtime_resume(struct device *dev)
+ 	struct cdns_i2s_mc_priv *i2s_mc_priv = dev_get_drvdata(dev);
+ 	int ret;
+ 
++	/* Card-only rebind must not reinitialize a retained DMA endpoint. */
++	if (READ_ONCE(i2s_mc_priv->active_dma))
++		return -EBUSY;
++
+ 	ret = cdns_i2s_mc_clks_enable(i2s_mc_priv);
+ 	if (ret) {
+ 		dev_err(dev, "Failed to enable clocks:%d\n", ret);
+diff --git a/sound/soc/cix/cdns_i2s_sc.c b/sound/soc/cix/cdns_i2s_sc.c
+--- a/sound/soc/cix/cdns_i2s_sc.c
++++ b/sound/soc/cix/cdns_i2s_sc.c
+@@ -5,7 +5,10 @@
+ #include <linux/clk.h>
+ #include <linux/delay.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of_device.h>
++#include <linux/acpi.h>
++#include <linux/pm_domain.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/pinctrl/consumer.h>
+ #include <linux/mfd/syscon.h>
+@@ -158,6 +161,14 @@ struct cdns_i2s_sc_stats {
+ };
+ 
+ struct cdns_i2s_sc_priv {
++	unsigned long active_dma;
++	unsigned long failed_dma;
++	struct mutex params_lock;
++	unsigned int configured;
++	unsigned int rate;
++	unsigned int frame_slots;
++	unsigned int frame_width;
++	struct snd_dmaengine_pcm_config pcm_config;
+ 	struct device *dev;
+ 	struct regmap *regmap;
+ 	struct regmap *cru_regmap;
+@@ -476,6 +487,9 @@ static int cdns_i2s_sc_set_tdm_slot(struct snd_soc_dai *cpu_dai, unsigned int tx
+ 	struct cdns_i2s_sc_priv *i2s_sc_priv = snd_soc_dai_get_drvdata(cpu_dai);
+ 	struct device *dev = i2s_sc_priv->dev;
+ 
++	if (READ_ONCE(i2s_sc_priv->failed_dma))
++		return -EBUSY;
++
+ 	dev_dbg(dev, "tx_mask = 0x%x, rx_maske = 0x%x, slots = 0x%x, slot_width = 0x%x\n",
+ 		     tx_mask, rx_mask, slots, slot_width);
+ 	if (!slots) {
+@@ -509,6 +523,9 @@ static int cdns_i2s_sc_set_fmt(struct snd_soc_dai *cpu_dai, unsigned int fmt)
+ 	struct device *dev = i2s_sc_priv->dev;
+ 	u32 ctrl = 0, ctrl_mask = 0;
+ 
++	if (READ_ONCE(i2s_sc_priv->failed_dma))
++		return -EBUSY;
++
+ 	dev_dbg(dev, "format = 0x%x\n", fmt);
+ 
+ 	/* DAI hardware audio formats */
+@@ -658,8 +675,20 @@ static int cdns_i2s_sc_hw_params(struct snd_pcm_substream *substream,
+ 	u32 slots, slot_width, resolution, val;
+ 	u32 i2s_clk_rate, rate, sample_rate;
+ 	struct clk *clk_parent;
++	bool peer;
+ 	int ret;
+ 
++	/* Hold the shared clock setup for the entire configured lifetime,
++	 * including START racing an opposite-direction hw_params or STOP.
++	 */
++	guard(mutex)(&i2s_sc_priv->params_lock);
++	peer = i2s_sc_priv->configured & BIT(!substream->stream);
++
++	if (READ_ONCE(i2s_sc_priv->failed_dma) ||
++	    test_bit(substream->stream, &i2s_sc_priv->active_dma) ||
++	    (!peer && READ_ONCE(i2s_sc_priv->active_dma)))
++		return -EBUSY;
++
+ 	/* Set sample slots, slot width and resolution */
+ 	slots = params_channels(params);
+ 	resolution = params_width(params);
+@@ -714,16 +743,6 @@ static int cdns_i2s_sc_hw_params(struct snd_pcm_substream *substream,
+ 		return -EINVAL;
+ 	}
+ 
+-	regmap_update_bits(i2s_sc_priv->regmap, I2S_CTRL, I2S_CTRL_CHN_WIDTH,
+-			   FIELD_PREP(I2S_CTRL_CHN_WIDTH, val));
+-
+-	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+-		regmap_write(i2s_sc_priv->regmap, I2S_SRES,
+-			     FIELD_PREP(I2S_SRES_RESOLUTION, (resolution - 1)));
+-	else
+-		regmap_write(i2s_sc_priv->regmap, I2S_SRES_FDR,
+-			     FIELD_PREP(I2S_SRES_FDR_RRESOLUTION, (resolution - 1)));
+-
+ 	rate = params_rate(params);
+ 	dev_dbg(dev, "rate = %d\n", rate);
+ 
+@@ -731,17 +750,24 @@ static int cdns_i2s_sc_hw_params(struct snd_pcm_substream *substream,
+ 	if (rate % 8000 == 0) {
+ 		/* Sampling rate is a multiple of 8KHz, select "audio_clk0" */
+ 		clk_parent = i2s_sc_priv->clks[AUDIO_CLK0];
+-
+-		ret = clk_set_parent(i2s_sc_priv->clk_i2s, clk_parent);
+ 	} else if (rate % 11025 == 0){
+ 		/* Sampling rate is a multiple of 11.025KHz, select "audio_clk2" */
+ 		clk_parent = i2s_sc_priv->clks[AUDIO_CLK2];
+-
+-		ret = clk_set_parent(i2s_sc_priv->clk_i2s, clk_parent);
+ 	} else {
+ 		dev_err(i2s_sc_priv->dev, "Invalid sample rate\n");
+ 		return -EINVAL;
+ 	}
++	if (!clk_parent)
++		return -ENOENT;
++	if (peer) {
++		if (i2s_sc_priv->rate != rate || i2s_sc_priv->frame_width != slot_width ||
++		    i2s_sc_priv->frame_slots != slots ||
++		    !clk_is_match(clk_get_parent(i2s_sc_priv->clk_i2s), clk_parent))
++			return -EBUSY;
++		goto resolution_only;
++	}
++
++	ret = clk_set_parent(i2s_sc_priv->clk_i2s, clk_parent);
+ 	if (ret) {
+ 		dev_err(i2s_sc_priv->dev, "Failed to set i2s clock parent\n");
+ 		return ret;
+@@ -757,13 +783,45 @@ static int cdns_i2s_sc_hw_params(struct snd_pcm_substream *substream,
+ 		return -EINVAL;
+ 	}
+ 
++	ret = regmap_update_bits(i2s_sc_priv->regmap, I2S_CTRL, I2S_CTRL_CHN_WIDTH,
++				 FIELD_PREP(I2S_CTRL_CHN_WIDTH, val));
++	if (ret)
++		return ret;
++
+ 	/* Set sample rate */
+ 	if (i2s_sc_priv->is_master_mode) {
+ 		sample_rate = DIV_ROUND_CLOSEST(i2s_clk_rate, (rate * slots * slot_width));
+-		regmap_write(i2s_sc_priv->regmap, I2S_SRATE,
+-			     FIELD_PREP(I2S_SRATE_SAMPLE_RATE, sample_rate));
++		ret = regmap_write(i2s_sc_priv->regmap, I2S_SRATE,
++				   FIELD_PREP(I2S_SRATE_SAMPLE_RATE, sample_rate));
++		if (ret)
++			return ret;
+ 	}
+ 
++	i2s_sc_priv->rate = rate;
++	i2s_sc_priv->frame_slots = slots;
++	i2s_sc_priv->frame_width = slot_width;
++
++resolution_only:
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
++		ret = regmap_write(i2s_sc_priv->regmap, I2S_SRES,
++				   FIELD_PREP(I2S_SRES_RESOLUTION, (resolution - 1)));
++	else
++		ret = regmap_write(i2s_sc_priv->regmap, I2S_SRES_FDR,
++				   FIELD_PREP(I2S_SRES_FDR_RRESOLUTION, (resolution - 1)));
++	if (ret)
++		return ret;
++
++	i2s_sc_priv->configured |= BIT(substream->stream);
++	return 0;
++}
++
++static int cdns_i2s_sc_hw_free(struct snd_pcm_substream *substream,
++			       struct snd_soc_dai *cpu_dai)
++{
++	struct cdns_i2s_sc_priv *priv = snd_soc_dai_get_drvdata(cpu_dai);
++
++	guard(mutex)(&priv->params_lock);
++	priv->configured &= ~BIT(substream->stream);
+ 	return 0;
+ }
+ 
+@@ -812,6 +870,10 @@ static int cdns_i2s_sc_dai_probe(struct snd_soc_dai *cpu_dai)
+ 	u32 ctrl = 0;
+ 	int ret = 0;
+ 
++	/* Card-only rebind must not reinitialize a retained DMA endpoint. */
++	if (READ_ONCE(i2s_sc_priv->active_dma))
++		return -EBUSY;
++
+ 	/* i2s_sc2 for loopback */
+ 	if (I2S_SC2 == i2s_sc_priv->idx) {
+ 		ret = snd_soc_add_dai_controls(cpu_dai, i2s_sc_lb_controls,
+@@ -859,6 +921,7 @@ static const struct snd_soc_dai_ops cdns_i2s_sc_dai_ops = {
+ 	.set_fmt = cdns_i2s_sc_set_fmt,
+ 
+ 	.hw_params = cdns_i2s_sc_hw_params,
++	.hw_free = cdns_i2s_sc_hw_free,
+ 	.prepare = cdns_i2s_sc_prepare,
+ 	.trigger = cdns_i2s_sc_trigger,
+ };
+@@ -1003,10 +1066,14 @@ static int cdns_i2s_sc_probe(struct platform_device *pdev)
+ 	int i, irq, ret;
+ 	char *irq_name;
+ 
++	if (snd_dmaengine_pcm_quarantined(&pdev->dev))
++		return -EIO;
++
+ 	i2s_sc_priv = devm_kzalloc(&pdev->dev, sizeof(*i2s_sc_priv), GFP_KERNEL);
+ 	if (!i2s_sc_priv)
+ 		return -ENOMEM;
+ 
++	mutex_init(&i2s_sc_priv->params_lock);
+ 	spin_lock_init(&i2s_sc_priv->stream_lock);
+ 	platform_set_drvdata(pdev, i2s_sc_priv);
+ 
+@@ -1083,7 +1150,11 @@ static int cdns_i2s_sc_probe(struct platform_device *pdev)
+ 	i2s_sc_priv->capture_dma_data.addr_width = DMA_SLAVE_BUSWIDTH_UNDEFINED;
+ 	i2s_sc_priv->capture_dma_data.maxburst = 4;
+ 
+-	ret = devm_snd_dmaengine_pcm_register(&pdev->dev, NULL, 0);
++	i2s_sc_priv->pcm_config.prepare_slave_config = snd_dmaengine_pcm_prepare_slave_config;
++	i2s_sc_priv->pcm_config.failed_dma = &i2s_sc_priv->failed_dma;
++	i2s_sc_priv->pcm_config.active_dma = &i2s_sc_priv->active_dma;
++	ret = devm_snd_dmaengine_pcm_register(&pdev->dev, &i2s_sc_priv->pcm_config,
++					      SND_DMAENGINE_PCM_FLAG_CHECKED_STOP);
+ 	if (ret) {
+ 		if (ret != -EPROBE_DEFER)
+ 			dev_err(&pdev->dev, "Failed to register dmaengine component:%d\n", ret);
+@@ -1132,6 +1203,15 @@ static int cdns_i2s_sc_probe(struct platform_device *pdev)
+ 
+ static void cdns_i2s_sc_remove(struct platform_device *pdev)
+ {
++	/* Disconnect and drain channels before clocks or reset can change. */
++	snd_dmaengine_pcm_unregister(&pdev->dev);
++	if (snd_dmaengine_pcm_quarantined(&pdev->dev)) {
++		/* The platform core would otherwise request ACPI low power. */
++		pm_runtime_disable(&pdev->dev);
++		if (has_acpi_companion(&pdev->dev))
++			dev_pm_domain_detach(&pdev->dev, false);
++		return;
++	}
+ 	if (!pm_runtime_status_suspended(&pdev->dev))
+ 		pm_runtime_force_suspend(&pdev->dev);
+ 	pm_runtime_disable(&pdev->dev);
+@@ -1141,6 +1221,9 @@ static int __maybe_unused cdns_i2s_sc_runtime_suspend(struct device *dev)
+ {
+ 	struct cdns_i2s_sc_priv *i2s_sc_priv = dev_get_drvdata(dev);
+ 
++	/* A paused stream can reach system sleep without a STOP trigger. */
++	if (READ_ONCE(i2s_sc_priv->active_dma))
++		return -EBUSY;
+ 	regcache_cache_only(i2s_sc_priv->regmap, true);
+ 	disable_irq(i2s_sc_priv->irq);
+ 	cdns_i2s_sc_clks_disable(i2s_sc_priv);
+@@ -1153,6 +1236,10 @@ static int __maybe_unused cdns_i2s_sc_runtime_resume(struct device *dev)
+ 	struct cdns_i2s_sc_priv *i2s_sc_priv = dev_get_drvdata(dev);
+ 	int ret;
+ 
++	/* Card-only rebind must not reinitialize a retained DMA endpoint. */
++	if (READ_ONCE(i2s_sc_priv->active_dma))
++		return -EBUSY;
++
+ 	ret = cdns_i2s_sc_clks_enable(i2s_sc_priv);
+ 	if (ret) {
+ 		dev_err(dev, "Failed to enable clocks:%d\n", ret);

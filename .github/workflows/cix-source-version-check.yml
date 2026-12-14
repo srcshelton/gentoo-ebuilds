@@ -13,24 +13,40 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  dispatch:
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start kernel maintenance on cix-sources-dev
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run cix-source-version-check.yml --repo "$GITHUB_REPOSITORY" --ref cix-sources-dev
+
   compare:
     name: Compare with Gentoo sources
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check out overlay
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Restore retained Gentoo source metadata
+      - name: Compare maintained versions with live Gentoo sources
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          .github/scripts/restore-cix-external-inputs.sh \
-            .github/fallbacks/cix-external-inputs \
-            "${RUNNER_TEMP}/cix-external-inputs"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/check-cix-source-versions.py
 
-      - name: Compare maintained versions
-        run: |
-          .github/scripts/check-cix-source-versions.py \
-            --upstream-json \
-              "${RUNNER_TEMP}/cix-external-inputs/gentoo-sources/contents.json"
+  vendor-freshness:
+    name: Check CIX vendor patch freshness
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out overlay
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check maintained vendor freshness and record the frozen recovery delta
+        run: python3 .github/scripts/check-cix-vendor-freshness.py

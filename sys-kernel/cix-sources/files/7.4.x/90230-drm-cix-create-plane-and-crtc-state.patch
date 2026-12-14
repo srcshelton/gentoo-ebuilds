@@ -1,0 +1,162 @@
+drm/cix: use the Linux 7.4 atomic state constructors
+
+Follow DRM's Komeda conversion in drivers/gpu/drm/arm/display/komeda.
+DRM owns the current state and its replacement. Return fresh initialized
+Linlon state with protection off, and let the core handle allocation failure.
+Drop unused includes of the former fb helper header.
+
+Keep the eDP panel reference until managed DRM teardown, including on
+probe failure. This matches the upstream counted firmware-node lookup.
+
+diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx.c b/drivers/gpu/drm/cix/dptx/trilin_dptx.c
+--- a/drivers/gpu/drm/cix/dptx/trilin_dptx.c
++++ b/drivers/gpu/drm/cix/dptx/trilin_dptx.c
+@@ -3424,6 +3424,11 @@ static void trilin_dp_gop_set(void)
+ 			dp_gop_bit << DP_GOP_SHIFT, 0, 0, 0, 0, 0, &res);
+ }
+ 
++static void trilin_panel_put(struct drm_device *drm, void *data)
++{
++	drm_panel_put(data);
++}
++
+ int trilin_dp_probe(struct trilin_dpsub *dpsub, struct drm_device *drm)
+ {
+ 	struct platform_device *pdev = to_platform_device(dpsub->dev);
+@@ -3449,9 +3454,13 @@ int trilin_dp_probe(struct trilin_dpsub *dpsub, struct drm_device *drm)
+ 				return dev_err_probe(dev, ret,
+ 						     "failed to find edp-panel\n");
+ 			dev_dbg(dev, "edp-panel reference is not available\n");
+-		} else
++		} else {
++			ret = drmm_add_action_or_reset(drm, trilin_panel_put, edp_panel);
++			if (ret)
++				return ret;
+ 			dev_dbg(dev, "%s, edp-panel %s is found\n", __func__,
+ 				dev_name(edp_panel->dev));
++		}
+ 	}
+ 
+ 	/* Embedded DRM objects survive component_unbind_all until KMS cleanup. */
+diff --git a/drivers/gpu/drm/cix/dptx/trilin_drm_mst.c b/drivers/gpu/drm/cix/dptx/trilin_drm_mst.c
+--- a/drivers/gpu/drm/cix/dptx/trilin_drm_mst.c
++++ b/drivers/gpu/drm/cix/dptx/trilin_drm_mst.c
+@@ -11,7 +11,6 @@
+ #include <drm/drm_probe_helper.h>
+ #include <drm/drm_simple_kms_helper.h>
+ #include <drm/drm_debugfs.h>
+-#include <drm/drm_fb_helper.h>
+ #include <drm/drm_file.h>
+ #include <drm/drm_print.h>
+ 
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_cluster.c b/drivers/gpu/drm/cix/linlon-dp/linlondp_cluster.c
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_cluster.c
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_cluster.c
+@@ -46,7 +46,6 @@
+ 
+ #include <drm/drm_atomic.h>
+ #include <drm/drm_connector.h>
+-#include <drm/drm_fb_helper.h>
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
+ #include <drm/drm_fbdev_generic.h>
+ #elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 13, 0)
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_crtc.c b/drivers/gpu/drm/cix/linlon-dp/linlondp_crtc.c
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_crtc.c
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_crtc.c
+@@ -818,21 +818,16 @@ static const struct drm_crtc_helper_funcs linlondp_crtc_helper_funcs = {
+ 	.mode_fixup = linlondp_crtc_mode_fixup,
+ };
+ 
+-static void linlondp_crtc_reset(struct drm_crtc *crtc)
++static struct drm_crtc_state *linlondp_crtc_create_state(struct drm_crtc *crtc)
+ {
+ 	struct linlondp_crtc_state *state;
+ 
+-	if (crtc->state)
+-		__drm_atomic_helper_crtc_destroy_state(crtc->state);
+-
+-	kfree(to_kcrtc_st(crtc->state));
+-	crtc->state = NULL;
++	state = kzalloc_obj(*state);
++	if (!state)
++		return NULL;
+ 
+-	state = kzalloc(sizeof(*state), GFP_KERNEL);
+-	if (state) {
+-		state->en_protected_mode = false;
+-		__drm_atomic_helper_crtc_reset(crtc, &state->base);
+-	}
++	__drm_atomic_helper_crtc_state_init(&state->base, crtc);
++	return &state->base;
+ }
+ 
+ static struct drm_crtc_state *
+@@ -970,7 +965,7 @@ static const struct drm_crtc_funcs linlondp_crtc_funcs = {
+ 	.destroy = linlondp_crtc_destroy,
+ 	.set_config = drm_atomic_helper_set_config,
+ 	.page_flip = drm_atomic_helper_page_flip,
+-	.reset = linlondp_crtc_reset,
++	.atomic_create_state = linlondp_crtc_create_state,
+ 	.atomic_duplicate_state = linlondp_crtc_atomic_duplicate_state,
+ 	.atomic_destroy_state = linlondp_crtc_atomic_destroy_state,
+ 	.enable_vblank = linlondp_crtc_vblank_enable,
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_drv.c b/drivers/gpu/drm/cix/linlon-dp/linlondp_drv.c
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_drv.c
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_drv.c
+@@ -12,7 +12,6 @@
+ #include <linux/component.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/aperture.h>
+-#include <drm/drm_fb_helper.h>
+ #include <drm/drm_module.h>
+ #include <drm/drm_of.h>
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c b/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c
+@@ -12,7 +12,6 @@
+ #include <drm/drm_atomic.h>
+ #include <drm/drm_atomic_helper.h>
+ #include <drm/drm_drv.h>
+-#include <drm/drm_fb_helper.h>
+ #include <drm/drm_fbdev_dma.h>
+ #include <drm/drm_gem_dma_helper.h>
+ #include <drm/drm_gem_framebuffer_helper.h>
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_plane.c b/drivers/gpu/drm/cix/linlon-dp/linlondp_plane.c
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_plane.c
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_plane.c
+@@ -169,19 +169,16 @@ static void linlondp_plane_destroy(struct drm_plane *plane)
+ 	kfree(to_kplane(plane));
+ }
+ 
+-static void linlondp_plane_reset(struct drm_plane *plane)
++static struct drm_plane_state *linlondp_plane_create_state(struct drm_plane *plane)
+ {
+ 	struct linlondp_plane_state *state;
+ 
+-	if (plane->state)
+-		__drm_atomic_helper_plane_destroy_state(plane->state);
+-
+-	kfree(plane->state);
+-	plane->state = NULL;
++	state = kzalloc_obj(*state);
++	if (!state)
++		return NULL;
+ 
+-	state = kzalloc(sizeof(*state), GFP_KERNEL);
+-	if (state)
+-		__drm_atomic_helper_plane_reset(plane, &state->base);
++	__drm_atomic_helper_plane_state_init(&state->base, plane);
++	return &state->base;
+ }
+ 
+ static inline struct drm_property_blob *
+@@ -355,7 +352,7 @@ static const struct drm_plane_funcs linlondp_plane_funcs = {
+ 	.update_plane = drm_atomic_helper_update_plane,
+ 	.disable_plane = drm_atomic_helper_disable_plane,
+ 	.destroy = linlondp_plane_destroy,
+-	.reset = linlondp_plane_reset,
++	.atomic_create_state = linlondp_plane_create_state,
+ 	.atomic_duplicate_state = linlondp_plane_atomic_duplicate_state,
+ 	.atomic_destroy_state = linlondp_plane_atomic_destroy_state,
+ 	.atomic_get_property = linlondp_plane_atomic_get_property,

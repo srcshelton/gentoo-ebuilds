@@ -1,0 +1,38 @@
+usb: cdns3: preserve hardware role-switch errors
+
+Retry the previous role after a failed hardware role transition. Return
+the requested role error even if the fallback succeeds, so a failed
+resume cannot re-arm the Cadence power-loss marker.
+
+diff --git a/drivers/usb/cdns3/core.c b/drivers/usb/cdns3/core.c
+--- a/drivers/usb/cdns3/core.c
++++ b/drivers/usb/cdns3/core.c
+@@ -291,7 +291,7 @@ static int cdns_idle_init(struct cdns *cdns)
+ int cdns_hw_role_switch(struct cdns *cdns)
+ {
+ 	enum usb_role real_role, current_role;
+-	int ret = 0;
++	int ret = 0, fallback_ret;
+ 
+ 	/* An external role switch owns OTG decisions, even before publication. */
+ 	if (cdns->use_role_switch)
+@@ -312,13 +312,12 @@ int cdns_hw_role_switch(struct cdns *cdns)
+ 
+ 	ret = cdns_role_start(cdns, real_role);
+ 	if (ret) {
+-		/* Back to current role */
+-		dev_err(cdns->dev, "set %d has failed, back to %d\n",
+-			real_role, current_role);
+-		ret = cdns_role_start(cdns, current_role);
+-		if (ret)
+-			dev_err(cdns->dev, "back to %d failed too\n",
+-				current_role);
++		dev_err(cdns->dev, "failed to start role %d: %d; restoring %d\n",
++			real_role, ret, current_role);
++		fallback_ret = cdns_role_start(cdns, current_role);
++		if (fallback_ret)
++			dev_err(cdns->dev, "failed to restore role %d: %d\n",
++				current_role, fallback_ret);
+ 	}
+ exit:
+ 	pm_runtime_put_sync(cdns->dev);

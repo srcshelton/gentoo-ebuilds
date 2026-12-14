@@ -1,0 +1,526 @@
+usb: cdns3: publish the role switch after controller setup
+
+The Type-C consumer can request a role immediately after switch
+registration. Publish the switch only after the Cadence role handlers
+and runtime PM are ready. Retain external-role ownership during setup,
+propagate PM errors, and drain role callbacks and the DRD IRQ before
+stopping the controller.
+
+Publish the xHCI child only after its registration succeeds and clear
+both host pointers before unregistering it. Unwind host mode on failed
+start and tolerate a resume before an HCD has been bound.
+
+Link: https://github.com/Sky1-Linux/linux-sky1/pull/43
+
+diff --git a/drivers/usb/cdns3/cdns3-plat.c b/drivers/usb/cdns3/cdns3-plat.c
+--- a/drivers/usb/cdns3/cdns3-plat.c
++++ b/drivers/usb/cdns3/cdns3-plat.c
+@@ -44,6 +44,8 @@ static void set_phy_power_off(struct cdns *cdns)
+ 	phy_power_off(cdns->usb2_phy);
+ }
+ 
++static void cdns3_plat_remove(struct platform_device *pdev);
++
+ /**
+  * cdns3_plat_probe - probe for cdns3 core device
+  * @pdev: Pointer to cdns3 core platform device
+@@ -164,7 +166,10 @@ static int cdns3_plat_probe(struct platform_device *pdev)
+ 	pm_runtime_mark_last_busy(dev);
+ 	pm_runtime_use_autosuspend(dev);
+ 
+-	return 0;
++	ret = cdns_register_role_switch(cdns);
++	if (ret)
++		cdns3_plat_remove(pdev);
++	return ret;
+ 
+ err_cdns_init:
+ 	set_phy_power_off(cdns);
+@@ -186,12 +191,13 @@ static void cdns3_plat_remove(struct platform_device *pdev)
+ 	struct device *dev = cdns->dev;
+ 
+ 	pm_runtime_get_sync(dev);
++	cdns_remove(cdns);
++
+ 	if (!(cdns->pdata && (cdns->pdata->quirks & CDNS3_DEFAULT_PM_RUNTIME_ALLOW)))
+ 		pm_runtime_allow(dev);
+ 
+ 	pm_runtime_disable(dev);
+ 	pm_runtime_put_noidle(dev);
+-	cdns_remove(cdns);
+ 	set_phy_power_off(cdns);
+ 	phy_exit(cdns->usb2_phy);
+ 	phy_exit(cdns->usb3_phy);
+diff --git a/drivers/usb/cdns3/cdnsp-pci.c b/drivers/usb/cdns3/cdnsp-pci.c
+--- a/drivers/usb/cdns3/cdnsp-pci.c
++++ b/drivers/usb/cdns3/cdnsp-pci.c
+@@ -156,6 +156,12 @@ static int cdnsp_pci_probe(struct pci_dev *pdev,
+ 		ret = cdns_init(cdnsp);
+ 		if (ret)
+ 			goto free_cdnsp;
++
++		ret = cdns_register_role_switch(cdnsp);
++		if (ret) {
++			cdns_remove(cdnsp);
++			goto free_cdnsp;
++		}
+ 	}
+ 
+ 	device_wakeup_enable(&pdev->dev);
+diff --git a/drivers/usb/cdns3/cdnsp-plat.c b/drivers/usb/cdns3/cdnsp-plat.c
+--- a/drivers/usb/cdns3/cdnsp-plat.c
++++ b/drivers/usb/cdns3/cdnsp-plat.c
+@@ -240,6 +240,8 @@ static int cdnsp_restore_platform(struct cdns *cdns)
+ 	return 0;
+ }
+ 
++static void cdnsp_plat_remove(struct platform_device *pdev);
++
+ /**
+  * cdnsp_plat_probe() - probe a CDNSP platform controller
+  * @pdev: platform device containing the controller resources
+@@ -348,7 +350,10 @@ static int cdnsp_plat_probe(struct platform_device *pdev)
+ 	pm_runtime_mark_last_busy(dev);
+ 	pm_runtime_use_autosuspend(dev);
+ 
+-	return 0;
++	ret = cdns_register_role_switch(cdns);
++	if (ret)
++		cdnsp_plat_remove(pdev);
++	return ret;
+ 
+ err_power_off_phys:
+ 	cdnsp_phys_power_off(cdns);
+@@ -370,13 +375,14 @@ static void cdnsp_plat_remove(struct platform_device *pdev)
+ 	ret = pm_runtime_get_sync(dev);
+ 	if (ret < 0)
+ 		dev_warn(dev, "failed to resume controller for removal: %d\n", ret);
++	cdns_remove(cdns);
++
+ 	if (!(cdns->pdata &&
+ 	      cdns->pdata->quirks & CDNS3_DEFAULT_PM_RUNTIME_ALLOW))
+ 		pm_runtime_allow(dev);
+ 	pm_runtime_disable(dev);
+ 	pm_runtime_put_noidle(dev);
+ 
+-	cdns_remove(cdns);
+ 
+ 	ret = cdnsp_phys_power_off(cdns);
+ 	if (ret)
+diff --git a/drivers/usb/cdns3/core.c b/drivers/usb/cdns3/core.c
+--- a/drivers/usb/cdns3/core.c
++++ b/drivers/usb/cdns3/core.c
+@@ -33,13 +33,13 @@ static int cdns_role_start(struct cdns *cdns, enum usb_role role)
+ 	if (WARN_ON(role > USB_ROLE_DEVICE))
+ 		return 0;
+ 
++	if (!cdns->roles[role])
++		return -ENXIO;
++
+ 	mutex_lock(&cdns->mutex);
+ 	cdns->role = role;
+ 	mutex_unlock(&cdns->mutex);
+ 
+-	if (!cdns->roles[role])
+-		return -ENXIO;
+-
+ 	if (cdns->roles[role]->state == CDNS_ROLE_STATE_ACTIVE)
+ 		return 0;
+ 
+@@ -59,7 +59,8 @@ static void cdns_role_stop(struct cdns *cdns)
+ 	if (WARN_ON(role > USB_ROLE_DEVICE))
+ 		return;
+ 
+-	if (cdns->roles[role]->state == CDNS_ROLE_STATE_INACTIVE)
++	if (!cdns->roles[role] ||
++	    cdns->roles[role]->state == CDNS_ROLE_STATE_INACTIVE)
+ 		return;
+ 
+ 	mutex_lock(&cdns->mutex);
+@@ -70,8 +71,10 @@ static void cdns_role_stop(struct cdns *cdns)
+ 
+ static void cdns_exit_roles(struct cdns *cdns)
+ {
+-	cdns_role_stop(cdns);
++	WRITE_ONCE(cdns->removing, true);
+ 	cdns_drd_exit(cdns);
++	synchronize_irq(cdns->otg_irq);
++	cdns_role_stop(cdns);
+ }
+ 
+ /**
+@@ -199,7 +202,6 @@ static int cdns_core_init_role(struct cdns *cdns)
+ 
+ 	return 0;
+ err:
+-	cdns_exit_roles(cdns);
+ 	return ret;
+ }
+ 
+@@ -300,8 +302,8 @@ int cdns_hw_role_switch(struct cdns *cdns)
+ 	enum usb_role real_role, current_role;
+ 	int ret = 0;
+ 
+-	/* Depends on role switch class */
+-	if (cdns->role_sw)
++	/* An external role switch owns OTG decisions, even before publication. */
++	if (cdns->use_role_switch)
+ 		return 0;
+ 
+ 	pm_runtime_get_sync(cdns->dev);
+@@ -343,7 +345,7 @@ static enum usb_role cdns_role_get(struct usb_role_switch *sw)
+ {
+ 	struct cdns *cdns = usb_role_switch_get_drvdata(sw);
+ 
+-	return cdns->role;
++	return cdns ? READ_ONCE(cdns->role) : USB_ROLE_NONE;
+ }
+ 
+ /**
+@@ -358,9 +360,16 @@ static enum usb_role cdns_role_get(struct usb_role_switch *sw)
+ static int cdns_role_set(struct usb_role_switch *sw, enum usb_role role)
+ {
+ 	struct cdns *cdns = usb_role_switch_get_drvdata(sw);
+-	int ret = 0;
++	int ret;
+ 
+-	pm_runtime_get_sync(cdns->dev);
++	if (!cdns)
++		return -ENODEV;
++	if (role > USB_ROLE_DEVICE)
++		return -EINVAL;
++
++	ret = pm_runtime_resume_and_get(cdns->dev);
++	if (ret < 0)
++		return ret;
+ 
+ 	if (cdns->role == role &&
+ 	    (!cdns->roles[role] ||
+@@ -407,18 +416,51 @@ pm_put:
+ static irqreturn_t cdns_wakeup_irq(int irq, void *data)
+ {
+ 	struct cdns *cdns = data;
++	unsigned long flags;
++	irqreturn_t ret = IRQ_NONE;
+ 
++	spin_lock_irqsave(&cdns->lock, flags);
+ 	if (cdns->in_lpm) {
+ 		disable_irq_nosync(irq);
+ 		cdns->wakeup_pending = true;
+-		if ((cdns->role == USB_ROLE_HOST) && cdns->host_dev)
++		if (cdns->role == USB_ROLE_HOST && cdns->host_dev)
+ 			pm_request_resume(&cdns->host_dev->dev);
+-
+-		return IRQ_HANDLED;
++		ret = IRQ_HANDLED;
+ 	}
++	spin_unlock_irqrestore(&cdns->lock, flags);
++
++	return ret;
++}
++
++/*
++ * Publish the firmware role switch only after the glue has installed the role
++ * handlers and configured runtime PM. Hardware role decisions already use
++ * use_role_switch, so they cannot take ownership while publication is delayed.
++ */
++int cdns_register_role_switch(struct cdns *cdns)
++{
++	struct device *dev = cdns->dev;
++	struct usb_role_switch_desc desc = {
++		.set = cdns_role_set,
++		.get = cdns_role_get,
++		.allow_userspace_control = true,
++		.driver_data = cdns,
++		.fwnode = dev_fwnode(dev),
++	};
++	struct usb_role_switch *role_sw;
++
++	if (!cdns->use_role_switch)
++		return 0;
++
++	role_sw = usb_role_switch_register(dev, &desc);
++	if (IS_ERR(role_sw))
++		return dev_err_probe(dev, PTR_ERR(role_sw),
++				     "failed to register role switch\n");
+ 
+-	return IRQ_NONE;
++	cdns->role_sw = role_sw;
++	return 0;
+ }
++EXPORT_SYMBOL_GPL(cdns_register_role_switch);
+ 
+ /**
+  * cdns_init - probe for cdns3/cdnsp core device
+@@ -438,22 +480,8 @@ int cdns_init(struct cdns *cdns)
+ 	}
+ 
+ 	mutex_init(&cdns->mutex);
+-
+-	if (device_property_read_bool(dev, "usb-role-switch")) {
+-		struct usb_role_switch_desc sw_desc = { };
+-
+-		sw_desc.set = cdns_role_set;
+-		sw_desc.get = cdns_role_get;
+-		sw_desc.allow_userspace_control = true;
+-		sw_desc.driver_data = cdns;
+-		sw_desc.fwnode = dev->fwnode;
+-
+-		cdns->role_sw = usb_role_switch_register(dev, &sw_desc);
+-		if (IS_ERR(cdns->role_sw)) {
+-			dev_warn(dev, "Unable to register Role Switch\n");
+-			return PTR_ERR(cdns->role_sw);
+-		}
+-	}
++	spin_lock_init(&cdns->lock);
++	cdns->use_role_switch = device_property_read_bool(dev, "usb-role-switch");
+ 
+ 	if (cdns->wakeup_irq) {
+ 		ret = devm_request_irq(cdns->dev, cdns->wakeup_irq,
+@@ -463,29 +491,20 @@ int cdns_init(struct cdns *cdns)
+ 
+ 		if (ret) {
+ 			dev_err(cdns->dev, "couldn't register wakeup irq handler\n");
+-			goto role_switch_unregister;
++			return ret;
+ 		}
+ 	}
+ 
+ 	ret = cdns_drd_init(cdns);
+-	if (ret)
+-		goto init_failed;
++	if (ret) {
++		if (cdns->otg_irq_regs)
++			cdns_drd_exit(cdns);
++		return ret;
++	}
+ 
+ 	ret = cdns_core_init_role(cdns);
+ 	if (ret)
+-		goto init_failed;
+-
+-	spin_lock_init(&cdns->lock);
+-
+-	dev_dbg(dev, "Cadence USB3 core: probe succeed\n");
+-
+-	return 0;
+-init_failed:
+-	cdns_drd_exit(cdns);
+-role_switch_unregister:
+-	if (cdns->role_sw)
+-		usb_role_switch_unregister(cdns->role_sw);
+-
++		cdns_exit_roles(cdns);
+ 	return ret;
+ }
+ EXPORT_SYMBOL_GPL(cdns_init);
+@@ -498,8 +517,10 @@ EXPORT_SYMBOL_GPL(cdns_init);
+  */
+ int cdns_remove(struct cdns *cdns)
+ {
+-	cdns_exit_roles(cdns);
++	usb_role_switch_clear_drvdata(cdns->role_sw);
+ 	usb_role_switch_unregister(cdns->role_sw);
++	cdns->role_sw = NULL;
++	cdns_exit_roles(cdns);
+ 
+ 	return 0;
+ }
+@@ -533,7 +554,7 @@ int cdns_resume(struct cdns *cdns)
+ 	int ret = 0;
+ 
+ 	if (power_lost) {
+-		if (!cdns->role_sw) {
++		if (!cdns->use_role_switch) {
+ 			real_role = cdns_hw_role_state_machine(cdns);
+ 			if (real_role != cdns->role) {
+ 				ret = cdns_hw_role_switch(cdns);
+diff --git a/drivers/usb/cdns3/core.h b/drivers/usb/cdns3/core.h
+--- a/drivers/usb/cdns3/core.h
++++ b/drivers/usb/cdns3/core.h
+@@ -80,6 +80,8 @@ struct cdns3_platform_data {
+  *           This field based on firmware setting, kernel configuration
+  *           and hardware configuration.
+  * @role_sw: pointer to role switch object.
++ * @use_role_switch: firmware assigns role changes to an external switch
++ * @removing: stop dispatching DRD interrupts during teardown
+  * @in_lpm: indicate the controller is in low power mode
+  * @wakeup_pending: wakeup interrupt pending
+  * @pdata: platform data from glue layer
+@@ -125,6 +127,8 @@ struct cdns {
+ 	struct mutex			mutex;
+ 	enum usb_dr_mode		dr_mode;
+ 	struct usb_role_switch		*role_sw;
++	bool				use_role_switch;
++	bool				removing;
+ 	bool				in_lpm;
+ 	bool				wakeup_pending;
+ 	struct cdns3_platform_data	*pdata;
+@@ -137,6 +141,7 @@ struct cdns {
+ 
+ int cdns_hw_role_switch(struct cdns *cdns);
+ int cdns_init(struct cdns *cdns);
++int cdns_register_role_switch(struct cdns *cdns);
+ int cdns_remove(struct cdns *cdns);
+ 
+ #ifdef CONFIG_PM_SLEEP
+diff --git a/drivers/usb/cdns3/drd.c b/drivers/usb/cdns3/drd.c
+--- a/drivers/usb/cdns3/drd.c
++++ b/drivers/usb/cdns3/drd.c
+@@ -374,7 +374,8 @@ static irqreturn_t cdns_drd_thread_irq(int irq, void *data)
+ {
+ 	struct cdns *cdns = data;
+ 
+-	cdns_hw_role_switch(cdns);
++	if (!READ_ONCE(cdns->removing))
++		cdns_hw_role_switch(cdns);
+ 
+ 	return IRQ_HANDLED;
+ }
+@@ -393,7 +394,7 @@ static irqreturn_t cdns_drd_irq(int irq, void *data)
+ 	struct cdns *cdns = data;
+ 	u32 reg;
+ 
+-	if (cdns->dr_mode != USB_DR_MODE_OTG)
++	if (READ_ONCE(cdns->removing) || cdns->dr_mode != USB_DR_MODE_OTG)
+ 		return IRQ_NONE;
+ 
+ 	if (cdns->in_lpm)
+diff --git a/drivers/usb/cdns3/host.c b/drivers/usb/cdns3/host.c
+--- a/drivers/usb/cdns3/host.c
++++ b/drivers/usb/cdns3/host.c
+@@ -69,8 +69,9 @@ static const struct xhci_plat_priv xhci_plat_cdnsp_xhci = {
+ static int __cdns_host_init(struct cdns *cdns)
+ {
+ 	struct platform_device *xhci;
+-	int ret;
+ 	struct usb_hcd *hcd;
++	unsigned long flags;
++	int ret;
+ 
+ 	ret = cdns_drd_host_on(cdns);
+ 	if (ret)
+@@ -79,11 +80,11 @@ static int __cdns_host_init(struct cdns *cdns)
+ 	xhci = platform_device_alloc("xhci-hcd", PLATFORM_DEVID_AUTO);
+ 	if (!xhci) {
+ 		dev_err(cdns->dev, "couldn't allocate xHCI device\n");
+-		return -ENOMEM;
++		ret = -ENOMEM;
++		goto host_off;
+ 	}
+ 
+ 	xhci->dev.parent = cdns->dev;
+-	cdns->host_dev = xhci;
+ 
+ 	ret = platform_device_add_resources(xhci, cdns->xhci_res,
+ 					    CDNS_XHCI_RESOURCES_NUM);
+@@ -118,34 +119,52 @@ static int __cdns_host_init(struct cdns *cdns)
+ 		goto free_memory;
+ 	}
+ 
+-	/* Glue needs to access xHCI region register for Power management */
+ 	hcd = platform_get_drvdata(xhci);
+-	if (hcd)
+-		cdns->xhci_regs = hcd->regs;
++	spin_lock_irqsave(&cdns->lock, flags);
++	cdns->xhci_regs = hcd ? hcd->regs : NULL;
++	cdns->host_dev = xhci;
++	spin_unlock_irqrestore(&cdns->lock, flags);
+ 
+ 	return 0;
+ 
+ free_memory:
+ 	kfree(cdns->xhci_plat_data);
++	cdns->xhci_plat_data = NULL;
+ err1:
+ 	platform_device_put(xhci);
++host_off:
++	cdns_drd_host_off(cdns);
+ 	return ret;
+ }
+ 
+ static void cdns_host_exit(struct cdns *cdns)
+ {
+-	kfree(cdns->xhci_plat_data);
+-	platform_device_unregister(cdns->host_dev);
++	struct platform_device *xhci;
++	unsigned long flags;
++
++	spin_lock_irqsave(&cdns->lock, flags);
++	xhci = cdns->host_dev;
+ 	cdns->host_dev = NULL;
++	cdns->xhci_regs = NULL;
++	spin_unlock_irqrestore(&cdns->lock, flags);
++
++	if (xhci)
++		platform_device_unregister(xhci);
++	kfree(cdns->xhci_plat_data);
++	cdns->xhci_plat_data = NULL;
+ 	cdns_drd_host_off(cdns);
+ }
+ 
+ static int cdns_host_resume(struct cdns *cdns, bool power_lost)
+ {
+-	struct usb_hcd *hcd = platform_get_drvdata(cdns->host_dev);
+-	struct xhci_plat_priv *priv = hcd_to_xhci_priv(hcd);
++	struct usb_hcd *hcd;
+ 
+-	priv->power_lost = power_lost;
++	if (!cdns->host_dev)
++		return 0;
++
++	hcd = platform_get_drvdata(cdns->host_dev);
++	if (hcd)
++		hcd_to_xhci_priv(hcd)->power_lost = power_lost;
+ 
+ 	return 0;
+ }
+diff --git a/drivers/usb/roles/class.c b/drivers/usb/roles/class.c
+--- a/drivers/usb/roles/class.c
++++ b/drivers/usb/roles/class.c
+@@ -441,6 +441,25 @@ void usb_role_switch_set_drvdata(struct usb_role_switch *sw, void *data)
+ }
+ EXPORT_SYMBOL_GPL(usb_role_switch_set_drvdata);
+ 
++/**
++ * usb_role_switch_clear_drvdata - Detach a provider's state from a switch
++ * @sw: USB role switch
++ *
++ * Wait for the current role callback to finish before clearing its data.
++ * Later callbacks must handle NULL. A provider must call this from outside
++ * the role callbacks and before releasing its private state.
++ */
++void usb_role_switch_clear_drvdata(struct usb_role_switch *sw)
++{
++	if (IS_ERR_OR_NULL(sw))
++		return;
++
++	mutex_lock(&sw->lock);
++	dev_set_drvdata(&sw->dev, NULL);
++	mutex_unlock(&sw->lock);
++}
++EXPORT_SYMBOL_GPL(usb_role_switch_clear_drvdata);
++
+ /**
+  * usb_role_switch_get_drvdata - Get the private data pointer of a switch
+  * @sw: USB Role Switch
+diff --git a/include/linux/usb/role.h b/include/linux/usb/role.h
+--- a/include/linux/usb/role.h
++++ b/include/linux/usb/role.h
+@@ -64,6 +64,7 @@ usb_role_switch_register(struct device *parent,
+ void usb_role_switch_unregister(struct usb_role_switch *sw);
+ 
+ void usb_role_switch_set_drvdata(struct usb_role_switch *sw, void *data);
++void usb_role_switch_clear_drvdata(struct usb_role_switch *sw);
+ void *usb_role_switch_get_drvdata(struct usb_role_switch *sw);
+ const char *usb_role_string(enum usb_role role);
+ #else
+@@ -111,6 +112,8 @@ usb_role_switch_set_drvdata(struct usb_role_switch *sw, void *data)
+ {
+ }
+ 
++static inline void usb_role_switch_clear_drvdata(struct usb_role_switch *sw) { }
++
+ static inline void *usb_role_switch_get_drvdata(struct usb_role_switch *sw)
+ {
+ 	return NULL;

@@ -1,0 +1,33 @@
+Skip hardware rfkill polling only for the affected Radxa Orion DMI match.
+Preserve software radio control and the normal rtw89 path elsewhere.
+
+diff --git a/drivers/net/wireless/realtek/rtw89/core.c b/drivers/net/wireless/realtek/rtw89/core.c
+--- a/drivers/net/wireless/realtek/rtw89/core.c
++++ b/drivers/net/wireless/realtek/rtw89/core.c
+@@ -7319,6 +7319,26 @@ static int rtw89_chip_board_info_setup(struct rtw89_dev *rtwdev)
+ 
+ static bool rtw89_chip_has_rfkill(struct rtw89_dev *rtwdev)
+ {
++	static const struct dmi_system_id no_hw_rfkill_dmi[] = {
++		{
++			.matches = {
++				DMI_MATCH(DMI_SYS_VENDOR, "Radxa Computer (Shenzhen) Co., Ltd."),
++				DMI_MATCH(DMI_PRODUCT_NAME, "Radxa Orion O6"),
++			},
++		},
++		{
++			.matches = {
++				DMI_MATCH(DMI_SYS_VENDOR, "Radxa Computer (Shenzhen) Co., Ltd."),
++				DMI_MATCH(DMI_PRODUCT_NAME, "Radxa Orion O6N"),
++			},
++		},
++		{ }
++	};
++
++	if (rtwdev->chip->chip_id == RTL8852B &&
++	    dmi_check_system(no_hw_rfkill_dmi))
++		return false;
++
+ 	return !!rtwdev->chip->rfkill_init;
+ }
+ 

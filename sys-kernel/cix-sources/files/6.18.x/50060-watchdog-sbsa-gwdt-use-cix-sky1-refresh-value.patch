@@ -1,3 +1,7 @@
+Use the watchdog refresh value identified in Jianfeng Liu's CIX patch
+0055. Restrict the quirk to the Sky1 firmware and register layout.
+https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
+
 diff --git a/drivers/watchdog/sbsa_gwdt.c b/drivers/watchdog/sbsa_gwdt.c
 --- a/drivers/watchdog/sbsa_gwdt.c
 +++ b/drivers/watchdog/sbsa_gwdt.c
@@ -112,7 +116,7 @@ diff --git a/drivers/watchdog/sbsa_gwdt.c b/drivers/watchdog/sbsa_gwdt.c
  
  	wdd = &gwdt->wdd;
  	wdd->parent = dev;
-@@ -361,7 +409,7 @@ static int sbsa_gwdt_probe(struct platform_device *pdev)
+@@ -347,7 +395,7 @@ static int sbsa_gwdt_probe(struct platform_device *pdev)
  			 * In case there is a pending ws0 interrupt, just ping
  			 * the watchdog before registering the interrupt routine
  			 */

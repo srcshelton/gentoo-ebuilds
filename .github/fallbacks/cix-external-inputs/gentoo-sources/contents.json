@@ -1,8 +1,11 @@
 [
   {
-    "name": "gentoo-sources-6.18.53.ebuild"
+    "name": "gentoo-sources-6.18.68.ebuild"
   },
   {
-    "name": "gentoo-sources-7.2.7.ebuild"
+    "name": "gentoo-sources-6.18.70.ebuild"
+  },
+  {
+    "name": "gentoo-sources-7.4.0.ebuild"
   }
 ]

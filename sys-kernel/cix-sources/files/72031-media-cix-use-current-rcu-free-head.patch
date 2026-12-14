@@ -1,0 +1,14 @@
+Use the Linux 7.3 embedded kvfree RCU head so ISP subdevice release retains its grace period.
+
+diff --git a/drivers/media/platform/cix/armcb-isp/common/armcb_v4l_sd.h b/drivers/media/platform/cix/armcb-isp/common/armcb_v4l_sd.h
+--- a/drivers/media/platform/cix/armcb-isp/common/armcb_v4l_sd.h
++++ b/drivers/media/platform/cix/armcb-isp/common/armcb_v4l_sd.h
+@@ -76,7 +76,7 @@
+ struct armcb_sd_subdev {
+ 	struct v4l2_subdev sd;
+ 	struct kref refcount;
+-	struct rcu_head rcu;
++	struct kvfree_rcu_head rcu;
+ 	void *allocation;
+ 	int close_seq;
+ 	struct list_head list;

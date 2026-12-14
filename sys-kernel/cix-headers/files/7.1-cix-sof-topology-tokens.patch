@@ -1,3 +1,8 @@
+Export the CIX SOF topology tokens used by the in-tree Sky1 I2S driver.
+The definitions follow Jianfeng Liu's CIX SOF series (0021). Only the
+userspace token header is needed here.
+https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
+
 diff --git a/include/uapi/sound/sof/tokens.h b/include/uapi/sound/sof/tokens.h
 --- a/include/uapi/sound/sof/tokens.h
 +++ b/include/uapi/sound/sof/tokens.h

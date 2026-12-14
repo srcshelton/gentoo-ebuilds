@@ -22,6 +22,11 @@
  *
  * The replacement DefinitionBlock intentionally uses OEM revision 0x00010001
  * so Linux treats it as newer than the firmware 1.2 DSDT.
+ *
+ * Radxa platform source for the stock firmware described above:
+ * https://github.com/radxa/edk2-platforms/commit/cfa81cfc0fbdb72302e0e436fb42f6a01e84b9c1
+ * DP adapter ports and RCSU lengths follow the CIX Dsdt-Dpu.asl update:
+ * https://github.com/cixtech/cix_opensource__release__edk2-platforms/commit/e5cb70f632756654672c66e0c2628d501feffa2c
  */
 DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
 {
@@ -676,7 +681,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
         Device (DSTD)
         {
             Name (_HID, "PRP0001")  // _HID: Hardware ID
-            Name (_UID, Zero)  // _UID: Unique ID
+            Name (_UID, "DSTD")  // _UID: Unique ID
             Name (_STA, 0x0F)  // _STA: Status
             Name (_CRS, ResourceTemplate ()  // _CRS: Current Resource Settings
             {
@@ -2266,6 +2271,11 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                 Return (0x0DFE)
             }
 
+            Method (_CRT, 0, NotSerialized)  // _CRT: Critical Temperature
+            {
+                Return (0x0E80)
+            }
+
             Method (SWIT, 0, NotSerialized)
             {
                 Return (0x0D68)
@@ -2443,12 +2453,18 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                 Name (_DSD, Package (0x02)  // _DSD: Device-Specific Data
                 {
                     ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */, 
-                    Package (0x01)
+                    Package (0x02)
                     {
                         Package (0x02)
                         {
                             "reg", 
                             0x13
+                        },
+
+                        Package (0x02)
+                        {
+                            "#power-domain-cells",
+                            One
                         }
                     }
                 })
@@ -9493,7 +9509,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     )
                 Memory32Fixed (ReadWrite,
                     0x14050000,         // Address Base
-                    0x00000304,         // Address Length
+                    0x00000400,         // Address Length
                     )
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, ,, )
                 {
@@ -9503,8 +9519,14 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */, 
-                Package (0x03)
+                Package (0x04)
                 {
+                    Package (0x02)
+                    {
+                        "cfg_adapter_port",
+                        Zero
+                    },
+
                     Package (0x02)
                     {
                         "dp_phy", 
@@ -9688,7 +9710,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     )
                 Memory32Fixed (ReadWrite,
                     0x140C0000,         // Address Base
-                    0x00000304,         // Address Length
+                    0x00000400,         // Address Length
                     )
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, ,, )
                 {
@@ -9698,8 +9720,14 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */, 
-                Package (0x03)
+                Package (0x04)
                 {
+                    Package (0x02)
+                    {
+                        "cfg_adapter_port",
+                        One
+                    },
+
                     Package (0x02)
                     {
                         "dp_phy", 
@@ -9883,7 +9911,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     )
                 Memory32Fixed (ReadWrite,
                     0x14130000,         // Address Base
-                    0x00000320,         // Address Length
+                    0x00000400,         // Address Length
                     )
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, ,, )
                 {
@@ -9897,14 +9925,14 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                 {
                     Package (0x02)
                     {
-                        "dp_phy", 
-                        ""
-                    }, 
+                        "cfg_adapter_port",
+                        0x02
+                    },
 
                     Package (0x02)
                     {
-                        "edp-panel", 
-                        EDP0
+                        "dp_phy", 
+                        ""
                     }, 
 
                     Package (0x02)
@@ -10059,15 +10087,6 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     "dp_rcsu_reset"
                 }
             })
-            Name (DLKL, Package (0x01)
-            {
-                Package (0x03)
-                {
-                    EDP0, 
-                    DP02, 
-                    Zero
-                }
-            })
         }
 
         Device (DP03)
@@ -10103,7 +10122,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     )
                 Memory32Fixed (ReadWrite,
                     0x141A0000,         // Address Base
-                    0x00000304,         // Address Length
+                    0x00000400,         // Address Length
                     )
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, ,, )
                 {
@@ -10113,8 +10132,14 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */, 
-                Package (0x03)
+                Package (0x04)
                 {
+                    Package (0x02)
+                    {
+                        "cfg_adapter_port",
+                        0x03
+                    },
+
                     Package (0x02)
                     {
                         "dp_phy", 
@@ -10298,7 +10323,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     )
                 Memory32Fixed (ReadWrite,
                     0x14210000,         // Address Base
-                    0x00000304,         // Address Length
+                    0x00000400,         // Address Length
                     )
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, ,, )
                 {
@@ -10308,8 +10333,14 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */, 
-                Package (0x03)
+                Package (0x04)
                 {
+                    Package (0x02)
+                    {
+                        "cfg_adapter_port",
+                        0x04
+                    },
+
                     Package (0x02)
                     {
                         "dp_phy", 
@@ -10491,7 +10522,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */, 
-                Package (0x03)
+                Package (0x04)
                 {
                     Package (0x02)
                     {
@@ -10509,6 +10540,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     {
                         "device-id", 
                         Zero
+                    },
+
+                    Package (0x02)
+                    {
+                        "cix,linlon-dpu-slave",
+                        One
                     }
                 }, 
 
@@ -10862,7 +10899,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */, 
-                Package (0x03)
+                Package (0x04)
                 {
                     Package (0x02)
                     {
@@ -10879,6 +10916,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     Package (0x02)
                     {
                         "device-id", 
+                        One
+                    },
+
+                    Package (0x02)
+                    {
+                        "cix,linlon-dpu-slave",
                         One
                     }
                 }, 
@@ -11233,7 +11276,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */, 
-                Package (0x03)
+                Package (0x04)
                 {
                     Package (0x02)
                     {
@@ -11251,6 +11294,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     {
                         "device-id", 
                         0x02
+                    },
+
+                    Package (0x02)
+                    {
+                        "cix,linlon-dpu-slave",
+                        One
                     }
                 }, 
 
@@ -11612,7 +11661,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */, 
-                Package (0x03)
+                Package (0x04)
                 {
                     Package (0x02)
                     {
@@ -11630,6 +11679,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     {
                         "device-id", 
                         0x03
+                    },
+
+                    Package (0x02)
+                    {
+                        "cix,linlon-dpu-slave",
+                        One
                     }
                 }, 
 
@@ -11983,7 +12038,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */, 
-                Package (0x03)
+                Package (0x04)
                 {
                     Package (0x02)
                     {
@@ -12001,6 +12056,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     {
                         "device-id", 
                         0x04
+                    },
+
+                    Package (0x02)
+                    {
+                        "cix,linlon-dpu-slave",
+                        One
                     }
                 }, 
 
@@ -12323,6 +12384,35 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             })
         }
 
+        Device (LNCL)
+        {
+            Name (_HID, "CIXH50C0")  // _HID: Hardware ID
+            Name (_UID, Zero)  // _UID: Unique ID
+            Method (_STA, 0, Serialized)  // _STA: Status
+            {
+                If (((((GETV (0x23) || GETV (0x24)) || GETV (0x25)) || GETV (
+                    0x26)) || GETV (0x27)))
+                {
+                    Return (0x0B)
+                }
+
+                Return (Zero)
+            }
+
+            Name (_DSD, Package (0x02)  // _DSD: Device-Specific Data
+            {
+                ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */,
+                Package (0x01)
+                {
+                    Package (0x02)
+                    {
+                        "cix,dpu-acpi-paths",
+                        "\\_SB.DPU0,\\_SB.DPU1,\\_SB.DPU2,\\_SB.DPU3,\\_SB.DPU4"
+                    }
+                }
+            })
+        }
+
         Device (AEU0)
         {
             Name (_HID, "CIXH5011")  // _HID: Hardware ID
@@ -12434,418 +12524,6 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, ,, )
                 {
                     0x00000165,
-                }
-            })
-        }
-
-        Device (DPBL)
-        {
-            Name (_HID, "CIXH5041")  // _HID: Hardware ID
-            Name (_UID, Zero)  // _UID: Unique ID
-            Name (_STA, 0x0F)  // _STA: Status
-            Name (_CCA, Zero)  // _CCA: Cache Coherency Attribute
-            Name (_CRS, ResourceTemplate ()  // _CRS: Current Resource Settings
-            {
-                GpioIo (Exclusive, PullNone, 0x0000, 0x0000, IoRestrictionOutputOnly,
-                    "\\_SB.GPI3", 0x00, ResourceConsumer, ,
-                    )
-                    {   // Pin list
-                        0x000F
-                    }
-            })
-            Name (_DSD, Package (0x02)  // _DSD: Device-Specific Data
-            {
-                ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */, 
-                Package (0x04)
-                {
-                    Package (0x02)
-                    {
-                        "enable-gpios", 
-                        Package (0x04)
-                        {
-                            DPBL, 
-                            Zero, 
-                            Zero, 
-                            Zero
-                        }
-                    }, 
-
-                    Package (0x02)
-                    {
-                        "pwms", 
-                        Package (0x03)
-                        {
-                            PWM0, 
-                            Zero, 
-                            0x000186A0
-                        }
-                    }, 
-
-                    Package (0x02)
-                    {
-                        "default-brightness-level", 
-                        0xC8
-                    }, 
-
-                    Package (0x02)
-                    {
-                        "brightness-levels", 
-                        Package (0xFF)
-                        {
-                            Zero, 
-                            One, 
-                            0x02, 
-                            0x03, 
-                            0x04, 
-                            0x05, 
-                            0x06, 
-                            0x07, 
-                            0x08, 
-                            0x09, 
-                            0x0A, 
-                            0x0B, 
-                            0x0C, 
-                            0x0D, 
-                            0x0E, 
-                            0x0F, 
-                            0x10, 
-                            0x11, 
-                            0x12, 
-                            0x13, 
-                            0x14, 
-                            0x15, 
-                            0x16, 
-                            0x17, 
-                            0x18, 
-                            0x19, 
-                            0x1A, 
-                            0x1B, 
-                            0x1C, 
-                            0x1D, 
-                            0x1E, 
-                            0x1F, 
-                            0x20, 
-                            0x21, 
-                            0x22, 
-                            0x23, 
-                            0x24, 
-                            0x25, 
-                            0x26, 
-                            0x27, 
-                            0x28, 
-                            0x29, 
-                            0x2A, 
-                            0x2B, 
-                            0x2C, 
-                            0x2D, 
-                            0x2E, 
-                            0x2F, 
-                            0x30, 
-                            0x31, 
-                            0x32, 
-                            0x33, 
-                            0x34, 
-                            0x35, 
-                            0x36, 
-                            0x37, 
-                            0x38, 
-                            0x39, 
-                            0x3A, 
-                            0x3B, 
-                            0x3C, 
-                            0x3D, 
-                            0x3E, 
-                            0x3F, 
-                            0x40, 
-                            0x41, 
-                            0x42, 
-                            0x43, 
-                            0x44, 
-                            0x45, 
-                            0x46, 
-                            0x47, 
-                            0x48, 
-                            0x49, 
-                            0x4A, 
-                            0x4B, 
-                            0x4C, 
-                            0x4D, 
-                            0x4E, 
-                            0x4F, 
-                            0x50, 
-                            0x51, 
-                            0x52, 
-                            0x53, 
-                            0x54, 
-                            0x55, 
-                            0x56, 
-                            0x57, 
-                            0x58, 
-                            0x59, 
-                            0x5A, 
-                            0x5B, 
-                            0x5C, 
-                            0x5D, 
-                            0x5E, 
-                            0x5F, 
-                            0x60, 
-                            0x61, 
-                            0x62, 
-                            0x63, 
-                            0x64, 
-                            0x65, 
-                            0x66, 
-                            0x67, 
-                            0x68, 
-                            0x69, 
-                            0x6A, 
-                            0x6B, 
-                            0x6C, 
-                            0x6D, 
-                            0x6E, 
-                            0x6F, 
-                            0x70, 
-                            0x71, 
-                            0x72, 
-                            0x73, 
-                            0x74, 
-                            0x75, 
-                            0x76, 
-                            0x77, 
-                            0x78, 
-                            0x79, 
-                            0x7A, 
-                            0x7B, 
-                            0x7C, 
-                            0x7D, 
-                            0x7E, 
-                            0x7F, 
-                            0x80, 
-                            0x81, 
-                            0x82, 
-                            0x83, 
-                            0x84, 
-                            0x85, 
-                            0x86, 
-                            0x87, 
-                            0x88, 
-                            0x89, 
-                            0x8A, 
-                            0x8B, 
-                            0x8C, 
-                            0x8D, 
-                            0x8E, 
-                            0x8F, 
-                            0x90, 
-                            0x91, 
-                            0x92, 
-                            0x93, 
-                            0x94, 
-                            0x95, 
-                            0x96, 
-                            0x97, 
-                            0x98, 
-                            0x99, 
-                            0x9A, 
-                            0x9B, 
-                            0x9C, 
-                            0x9D, 
-                            0x9E, 
-                            0x9F, 
-                            0xA0, 
-                            0xA1, 
-                            0xA2, 
-                            0xA3, 
-                            0xA4, 
-                            0xA5, 
-                            0xA6, 
-                            0xA7, 
-                            0xA8, 
-                            0xA9, 
-                            0xAA, 
-                            0xAB, 
-                            0xAC, 
-                            0xAD, 
-                            0xAE, 
-                            0xAF, 
-                            0xB0, 
-                            0xB1, 
-                            0xB2, 
-                            0xB3, 
-                            0xB4, 
-                            0xB5, 
-                            0xB6, 
-                            0xB7, 
-                            0xB8, 
-                            0xB9, 
-                            0xBA, 
-                            0xBB, 
-                            0xBC, 
-                            0xBD, 
-                            0xBE, 
-                            0xBF, 
-                            0xC0, 
-                            0xC1, 
-                            0xC2, 
-                            0xC3, 
-                            0xC4, 
-                            0xC5, 
-                            0xC6, 
-                            0xC7, 
-                            0xC8, 
-                            0xC9, 
-                            0xCA, 
-                            0xCB, 
-                            0xCC, 
-                            0xCD, 
-                            0xCE, 
-                            0xCF, 
-                            0xD0, 
-                            0xD1, 
-                            0xD2, 
-                            0xD3, 
-                            0xD4, 
-                            0xD5, 
-                            0xD6, 
-                            0xD7, 
-                            0xD8, 
-                            0xD9, 
-                            0xDA, 
-                            0xDB, 
-                            0xDC, 
-                            0xDD, 
-                            0xDE, 
-                            0xDF, 
-                            0xE0, 
-                            0xE1, 
-                            0xE2, 
-                            0xE3, 
-                            0xE4, 
-                            0xE5, 
-                            0xE6, 
-                            0xE7, 
-                            0xE8, 
-                            0xE9, 
-                            0xEA, 
-                            0xEB, 
-                            0xEC, 
-                            0xED, 
-                            0xEE, 
-                            0xEF, 
-                            0xF0, 
-                            0xF1, 
-                            0xF2, 
-                            0xF3, 
-                            0xF4, 
-                            0xF5, 
-                            0xF6, 
-                            0xF7, 
-                            0xF8, 
-                            0xF9, 
-                            0xFA, 
-                            0xFB, 
-                            0xFC, 
-                            0xFD, 
-                            0xFE
-                        }
-                    }
-                }
-            })
-            Name (DLKL, Package (0x01)
-            {
-                Package (0x03)
-                {
-                    PWM0, 
-                    DPBL, 
-                    Zero
-                }
-            })
-        }
-
-        Device (EDP0)
-        {
-            Name (_HID, "CIXH5040")  // _HID: Hardware ID
-            Name (_UID, Zero)  // _UID: Unique ID
-            Name (_STA, 0x0F)  // _STA: Status
-            Name (_CCA, Zero)  // _CCA: Cache Coherency Attribute
-            Name (_CRS, ResourceTemplate ()  // _CRS: Current Resource Settings
-            {
-                PinGroupFunction (Exclusive, 0x0000, "\\_SB.MUX0", 0x00,
-                    "pinctrl_edp0", ResourceConsumer, ,)
-                GpioIo (Exclusive, PullNone, 0x0000, 0x0000, IoRestrictionOutputOnly,
-                    "\\_SB.GPI3", 0x00, ResourceConsumer, ,
-                    )
-                    {   // Pin list
-                        0x0010
-                    }
-            })
-            Name (_DSD, Package (0x02)  // _DSD: Device-Specific Data
-            {
-                ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */, 
-                Package (0x08)
-                {
-                    Package (0x02)
-                    {
-                        "prepare-delay-ms", 
-                        0x78
-                    }, 
-
-                    Package (0x02)
-                    {
-                        "enable-delay-ms", 
-                        0x78
-                    }, 
-
-                    Package (0x02)
-                    {
-                        "unprepare-delay-ms", 
-                        0x01F4
-                    }, 
-
-                    Package (0x02)
-                    {
-                        "disable-delay-ms", 
-                        0x78
-                    }, 
-
-                    Package (0x02)
-                    {
-                        "width-mm", 
-                        0x81
-                    }, 
-
-                    Package (0x02)
-                    {
-                        "height-mm", 
-                        0xAB
-                    }, 
-
-                    Package (0x02)
-                    {
-                        "enable-gpios", 
-                        Package (0x04)
-                        {
-                            EDP0, 
-                            Zero, 
-                            Zero, 
-                            Zero
-                        }
-                    }, 
-
-                    Package (0x02)
-                    {
-                        "backlight", 
-                        DPBL
-                    }
-                }
-            })
-            Name (DLKL, Package (0x01)
-            {
-                Package (0x03)
-                {
-                    DPBL, 
-                    EDP0, 
-                    Zero
                 }
             })
         }
@@ -12993,7 +12671,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_HID, "CIXH5000")  // _HID: Hardware ID
             Name (_UID, Zero)  // _UID: Unique ID
             Name (_STA, 0x0F)  // _STA: Status
-            Name (_CCA, One)  // _CCA: Cache Coherency Attribute
+            Name (_CCA, Zero)  // _CCA: Cache Coherency Attribute
             Name (_CRS, ResourceTemplate ()  // _CRS: Current Resource Settings
             {
                 Memory32Fixed (ReadWrite,
@@ -13775,8 +13453,9 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     Package (0x02)
                     {
                         "dma-names", 
-                        Package (0x01)
+                        Package (0x02)
                         {
+                            "tx",
                             "rx"
                         }
                     }, 
@@ -17552,7 +17231,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Device (CUB0)
             {
                 Name (_HID, "CIXH2031")  // _HID: Hardware ID
-                Name (_UID, Zero)  // _UID: Unique ID
+                Name (_UID, 0x06)  // _UID: Unique ID
                 Name (_CCA, Zero)  // _CCA: Cache Coherency Attribute
                 Method (_STA, 0, NotSerialized)  // _STA: Status
                 {
@@ -17813,7 +17492,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Device (CUB1)
             {
                 Name (_HID, "CIXH2031")  // _HID: Hardware ID
-                Name (_UID, One)  // _UID: Unique ID
+                Name (_UID, 0x07)  // _UID: Unique ID
                 Name (_CCA, Zero)  // _CCA: Cache Coherency Attribute
                 Method (_STA, 0, NotSerialized)  // _STA: Status
                 {
@@ -18110,7 +17789,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Device (CUB2)
             {
                 Name (_HID, "CIXH2031")  // _HID: Hardware ID
-                Name (_UID, 0x02)  // _UID: Unique ID
+                Name (_UID, 0x08)  // _UID: Unique ID
                 Name (_CCA, Zero)  // _CCA: Cache Coherency Attribute
                 Method (_STA, 0, NotSerialized)  // _STA: Status
                 {
@@ -18387,7 +18066,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Device (CUB3)
             {
                 Name (_HID, "CIXH2031")  // _HID: Hardware ID
-                Name (_UID, 0x03)  // _UID: Unique ID
+                Name (_UID, 0x09)  // _UID: Unique ID
                 Name (_CCA, Zero)  // _CCA: Cache Coherency Attribute
                 Method (_STA, 0, NotSerialized)  // _STA: Status
                 {

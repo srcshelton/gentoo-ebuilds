@@ -16,10 +16,13 @@ quirk to other endpoints or firmware identities.
 
 This complete patch supersedes the former 80075 follow-up.
 
+Related Realtek ASPM protection for 10ec:8126 is discussed in CIX PR 51.
+https://github.com/cixtech/cix-linux-main/pull/51
+
 diff --git a/drivers/pci/quirks.c b/drivers/pci/quirks.c
 --- a/drivers/pci/quirks.c
 +++ b/drivers/pci/quirks.c
-@@ -2522,6 +2522,109 @@ DECLARE_PCI_FIXUP_HEADER(PCI_VENDOR_ID_FREESCALE, 0x0451, quirk_disable_aspm_l0s
+@@ -2549,6 +2549,109 @@ DECLARE_PCI_FIXUP_HEADER(PCI_VENDOR_ID_FREESCALE, 0x0451, quirk_disable_aspm_l0s
  DECLARE_PCI_FIXUP_HEADER(PCI_VENDOR_ID_PASEMI, 0xa002, quirk_disable_aspm_l0s_l1);
  DECLARE_PCI_FIXUP_HEADER(PCI_VENDOR_ID_HUAWEI, 0x1105, quirk_disable_aspm_l0s_l1);
  

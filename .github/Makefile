@@ -2,6 +2,11 @@ SHELL := /bin/bash
 
 REPO_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 WORKFLOW ?= $(REPO_ROOT)/.github/workflows/cix-kernel-debs.yml
+ACT_BIN ?=
+ACT_CURRENT_ARTIFACTS ?= 0
+ifneq ($(strip $(ACT_BIN)),)
+.DEFAULT_GOAL := act
+endif
 ACT_EVENT ?= workflow_dispatch
 ACT_JOB ?=
 ACT_PLATFORM ?= ubuntu-24.04-arm
@@ -26,6 +31,8 @@ help:
 		'  clean-act  Remove local act event and artifact output.' \
 		'' \
 		'Variables:' \
+		'  ACT_BIN=/path/to/act    Select a native executable.' \
+		'  ACT_CURRENT_ARTIFACTS=1 Use hosted artifact actions with a compatible act.' \
 		'  ACT_JOB=discover       Run one job only.' \
 		'  ACT_MATRIX=k:v ...     Filter matrix entries, for example board_package:o6-acpi-fw1.3-arm64 version:<selected-version>.' \
 		'  ACT_EXTRA_ARGS=...     Pass extra flags to act.' \
@@ -35,8 +42,12 @@ help:
 
 act:
 	@set -euo pipefail; \
+	case "$(ACT_CURRENT_ARTIFACTS)" in 0|1) ;; *) echo 'ACT_CURRENT_ARTIFACTS must be 0 or 1' >&2; exit 2;; esac; \
+	if [[ -n "$(ACT_BIN)" && -n "$${ACT_RUNTIME:-}" ]]; then \
+		echo 'Choose either a native ACT_BIN or a container ACT_RUNTIME' >&2; exit 2; \
+	fi; \
 	mkdir -p "$(ACT_ARTIFACTS)" "$(ACT_CACHE)/actions" "$(ACT_CACHE)/server"; \
-	printf '{"inputs":{"publish_release":false}}\n' > "$(ACT_EVENT_FILE)"; \
+	printf '{"inputs":{"packages":false}}\n' > "$(ACT_EVENT_FILE)"; \
 	trap 'rm -f "$(ACT_EVENT_FILE)"' EXIT; \
 	job_args=(); \
 	if [[ -n "$(ACT_JOB)" ]]; then \
@@ -46,9 +57,10 @@ act:
 	for matrix_entry in $(ACT_MATRIX); do \
 		matrix_args+=(--matrix "$${matrix_entry}"); \
 	done; \
-	if [[ -z "$${ACT_RUNTIME:-}" ]] && command -v act >/dev/null 2>&1; then \
-		act --version; \
-		act "$(ACT_EVENT)" \
+	if [[ -n "$(ACT_BIN)" ]] || { [[ -z "$${ACT_RUNTIME:-}" ]] && command -v act >/dev/null 2>&1; }; then \
+		"$(or $(ACT_BIN),act)" --version; \
+		"$(or $(ACT_BIN),act)" "$(ACT_EVENT)" \
+			--env "ACT_CURRENT_ARTIFACTS=$(ACT_CURRENT_ARTIFACTS)" \
 			--directory "$(REPO_ROOT)" \
 			--workflows "$(WORKFLOW)" \
 			--eventpath "$(ACT_EVENT_FILE)" \
@@ -127,6 +139,7 @@ act:
 			matrix_args+=(--matrix "$${matrix_entry}"); \
 		done; \
 		act "$(ACT_EVENT)" \
+			--env "ACT_CURRENT_ARTIFACTS=$(ACT_CURRENT_ARTIFACTS)" \
 			--workflows "$(CONTAINER_WORKDIR)/.github/workflows/$(notdir $(WORKFLOW))" \
 			--eventpath "$(CONTAINER_WORKDIR)/.github/$(notdir $(ACT_EVENT_FILE))" \
 			--artifact-server-path "$(CONTAINER_WORKDIR)/.github/act-artifacts" \

@@ -19,6 +19,11 @@
  *     OEM Revision     0x00000001 (1)
  *     Compiler ID      "INTL"
  *     Compiler Version 0x20200925 (538970405)
+ *
+ * Radxa platform source for the stock firmware described above:
+ * https://github.com/radxa/edk2-platforms/commit/cfa81cfc0fbdb72302e0e436fb42f6a01e84b9c1
+ * DP adapter ports and RCSU lengths follow the CIX Dsdt-Dpu.asl update:
+ * https://github.com/cixtech/cix_opensource__release__edk2-platforms/commit/e5cb70f632756654672c66e0c2628d501feffa2c
  */
 DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
 {
@@ -674,7 +679,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
         Device (DSTD)
         {
             Name (_HID, "PRP0001")  // _HID: Hardware ID
-            Name (_UID, Zero)  // _UID: Unique ID
+            Name (_UID, "DSTD")  // _UID: Unique ID
             Name (_STA, 0x0F)  // _STA: Status
             Name (_CRS, ResourceTemplate ()  // _CRS: Current Resource Settings
             {
@@ -2441,12 +2446,18 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                 Name (_DSD, Package (0x02)  // _DSD: Device-Specific Data
                 {
                     ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */,
-                    Package (0x01)
+                    Package (0x02)
                     {
                         Package (0x02)
                         {
                             "reg",
                             0x13
+                        },
+
+                        Package (0x02)
+                        {
+                            "#power-domain-cells",
+                            One
                         }
                     }
                 })
@@ -5501,19 +5512,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                         0x0000,             // Translation Offset
                         0x0040,             // Length
                         ,, )
-                    DWordIO (ResourceProducer, MinFixed, MaxFixed, PosDecode, EntireRange,
-                        0x00000000,         // Granularity
-                        0x00000000,         // Range Minimum
-                        0x000FFFFF,         // Range Maximum
-                        0x60100000,         // Translation Offset
-                        0x00100000,         // Length
-                        ,, , TypeStatic, DenseTranslation)
                     DWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
                         0x00000000,         // Granularity
-                        0x60200000,         // Range Minimum
+                        0x60000000,         // Range Minimum
                         0x7FFFFFFF,         // Range Maximum
                         0x00000000,         // Translation Offset
-                        0x1FE00000,         // Length
+                        0x20000000,         // Length
                         ,, , AddressRangeMemory, TypeStatic)
                     QWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
                         0x0000000000000000, // Granularity
@@ -5629,19 +5633,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                         0x0000,             // Translation Offset
                         0x0020,             // Length
                         ,, )
-                    DWordIO (ResourceProducer, MinFixed, MaxFixed, PosDecode, EntireRange,
-                        0x00000000,         // Granularity
-                        0x00000000,         // Range Minimum
-                        0x000FFFFF,         // Range Maximum
-                        0x50100000,         // Translation Offset
-                        0x00100000,         // Length
-                        ,, , TypeStatic, DenseTranslation)
                     DWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
                         0x00000000,         // Granularity
-                        0x50200000,         // Range Minimum
+                        0x50000000,         // Range Minimum
                         0x5FFFFFFF,         // Range Maximum
                         0x00000000,         // Translation Offset
-                        0x0FE00000,         // Length
+                        0x10000000,         // Length
                         ,, , AddressRangeMemory, TypeStatic)
                     QWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
                         0x0000000000000000, // Granularity
@@ -5757,19 +5754,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                         0x0000,             // Translation Offset
                         0x0020,             // Length
                         ,, )
-                    DWordIO (ResourceProducer, MinFixed, MaxFixed, PosDecode, EntireRange,
-                        0x00000000,         // Granularity
-                        0x00000000,         // Range Minimum
-                        0x000FFFFF,         // Range Maximum
-                        0x40100000,         // Translation Offset
-                        0x00100000,         // Length
-                        ,, , TypeStatic, DenseTranslation)
                     DWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
                         0x00000000,         // Granularity
-                        0x40200000,         // Range Minimum
+                        0x40000000,         // Range Minimum
                         0x4FFFFFFF,         // Range Maximum
                         0x00000000,         // Translation Offset
-                        0x0FE00000,         // Length
+                        0x10000000,         // Length
                         ,, , AddressRangeMemory, TypeStatic)
                     QWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
                         0x0000000000000000, // Granularity
@@ -5885,19 +5875,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                         0x0000,             // Translation Offset
                         0x0020,             // Length
                         ,, )
-                    DWordIO (ResourceProducer, MinFixed, MaxFixed, PosDecode, EntireRange,
-                        0x00000000,         // Granularity
-                        0x00000000,         // Range Minimum
-                        0x000FFFFF,         // Range Maximum
-                        0x38100000,         // Translation Offset
-                        0x00100000,         // Length
-                        ,, , TypeStatic, DenseTranslation)
                     DWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
                         0x00000000,         // Granularity
-                        0x38200000,         // Range Minimum
+                        0x38000000,         // Range Minimum
                         0x3FFFFFFF,         // Range Maximum
                         0x00000000,         // Translation Offset
-                        0x07E00000,         // Length
+                        0x08000000,         // Length
                         ,, , AddressRangeMemory, TypeStatic)
                     QWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
                         0x0000000000000000, // Granularity
@@ -6013,19 +5996,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                         0x0000,             // Translation Offset
                         0x0020,             // Length
                         ,, )
-                    DWordIO (ResourceProducer, MinFixed, MaxFixed, PosDecode, EntireRange,
-                        0x00000000,         // Granularity
-                        0x00000000,         // Range Minimum
-                        0x000FFFFF,         // Range Maximum
-                        0x30100000,         // Translation Offset
-                        0x00100000,         // Length
-                        ,, , TypeStatic, DenseTranslation)
                     DWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
                         0x00000000,         // Granularity
-                        0x30200000,         // Range Minimum
+                        0x30000000,         // Range Minimum
                         0x37FFFFFF,         // Range Maximum
                         0x00000000,         // Translation Offset
-                        0x07E00000,         // Length
+                        0x08000000,         // Length
                         ,, , AddressRangeMemory, TypeStatic)
                     QWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
                         0x0000000000000000, // Granularity
@@ -9561,7 +9537,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     )
                 Memory32Fixed (ReadWrite,
                     0x14050000,         // Address Base
-                    0x00000304,         // Address Length
+                    0x00000400,         // Address Length
                     )
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, ,, )
                 {
@@ -9571,8 +9547,14 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */,
-                Package (0x03)
+                Package (0x04)
                 {
+                    Package (0x02)
+                    {
+                        "cfg_adapter_port",
+                        Zero
+                    },
+
                     Package (0x02)
                     {
                         "dp_phy",
@@ -9756,7 +9738,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     )
                 Memory32Fixed (ReadWrite,
                     0x140C0000,         // Address Base
-                    0x00000304,         // Address Length
+                    0x00000400,         // Address Length
                     )
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, ,, )
                 {
@@ -9766,8 +9748,14 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */,
-                Package (0x03)
+                Package (0x04)
                 {
+                    Package (0x02)
+                    {
+                        "cfg_adapter_port",
+                        One
+                    },
+
                     Package (0x02)
                     {
                         "dp_phy",
@@ -9951,7 +9939,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     )
                 Memory32Fixed (ReadWrite,
                     0x14130000,         // Address Base
-                    0x00000320,         // Address Length
+                    0x00000400,         // Address Length
                     )
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, ,, )
                 {
@@ -9961,8 +9949,14 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */,
-                Package (0x03)
+                Package (0x04)
                 {
+                    Package (0x02)
+                    {
+                        "cfg_adapter_port",
+                        0x02
+                    },
+
                     Package (0x02)
                     {
                         "dp_phy",
@@ -10171,7 +10165,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     )
                 Memory32Fixed (ReadWrite,
                     0x141A0000,         // Address Base
-                    0x00000304,         // Address Length
+                    0x00000400,         // Address Length
                     )
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, ,, )
                 {
@@ -10181,8 +10175,14 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */,
-                Package (0x03)
+                Package (0x04)
                 {
+                    Package (0x02)
+                    {
+                        "cfg_adapter_port",
+                        0x03
+                    },
+
                     Package (0x02)
                     {
                         "dp_phy",
@@ -10366,7 +10366,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     )
                 Memory32Fixed (ReadWrite,
                     0x14210000,         // Address Base
-                    0x00000304,         // Address Length
+                    0x00000400,         // Address Length
                     )
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, ,, )
                 {
@@ -10376,8 +10376,14 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */,
-                Package (0x03)
+                Package (0x04)
                 {
+                    Package (0x02)
+                    {
+                        "cfg_adapter_port",
+                        0x04
+                    },
+
                     Package (0x02)
                     {
                         "dp_phy",
@@ -10559,7 +10565,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */,
-                Package (0x03)
+                Package (0x04)
                 {
                     Package (0x02)
                     {
@@ -10577,6 +10583,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     {
                         "device-id",
                         Zero
+                    },
+
+                    Package (0x02)
+                    {
+                        "cix,linlon-dpu-slave",
+                        One
                     }
                 },
 
@@ -10930,7 +10942,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */,
-                Package (0x03)
+                Package (0x04)
                 {
                     Package (0x02)
                     {
@@ -10947,6 +10959,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     Package (0x02)
                     {
                         "device-id",
+                        One
+                    },
+
+                    Package (0x02)
+                    {
+                        "cix,linlon-dpu-slave",
                         One
                     }
                 },
@@ -11301,7 +11319,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */,
-                Package (0x03)
+                Package (0x04)
                 {
                     Package (0x02)
                     {
@@ -11319,6 +11337,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     {
                         "device-id",
                         0x02
+                    },
+
+                    Package (0x02)
+                    {
+                        "cix,linlon-dpu-slave",
+                        One
                     }
                 },
 
@@ -11680,7 +11704,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */,
-                Package (0x03)
+                Package (0x04)
                 {
                     Package (0x02)
                     {
@@ -11698,6 +11722,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     {
                         "device-id",
                         0x03
+                    },
+
+                    Package (0x02)
+                    {
+                        "cix,linlon-dpu-slave",
+                        One
                     }
                 },
 
@@ -12051,7 +12081,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */,
-                Package (0x03)
+                Package (0x04)
                 {
                     Package (0x02)
                     {
@@ -12069,6 +12099,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     {
                         "device-id",
                         0x04
+                    },
+
+                    Package (0x02)
+                    {
+                        "cix,linlon-dpu-slave",
+                        One
                     }
                 },
 
@@ -12387,6 +12423,35 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     0x17,
                     DPU4,
                     "ip_reset"
+                }
+            })
+        }
+
+        Device (LNCL)
+        {
+            Name (_HID, "CIXH50C0")  // _HID: Hardware ID
+            Name (_UID, Zero)  // _UID: Unique ID
+            Method (_STA, 0, Serialized)  // _STA: Status
+            {
+                If (((((GETV (0x23) || GETV (0x24)) || GETV (0x25)) || GETV (
+                    0x26)) || GETV (0x27)))
+                {
+                    Return (0x0B)
+                }
+
+                Return (Zero)
+            }
+
+            Name (_DSD, Package (0x02)  // _DSD: Device-Specific Data
+            {
+                ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */,
+                Package (0x01)
+                {
+                    Package (0x02)
+                    {
+                        "cix,dpu-acpi-paths",
+                        "\\_SB.DPU0,\\_SB.DPU1,\\_SB.DPU2,\\_SB.DPU3,\\_SB.DPU4"
+                    }
                 }
             })
         }
@@ -13062,7 +13127,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_HID, "CIXH5000")  // _HID: Hardware ID
             Name (_UID, Zero)  // _UID: Unique ID
             Name (_STA, 0x0F)  // _STA: Status
-            Name (_CCA, One)  // _CCA: Cache Coherency Attribute
+            Name (_CCA, Zero)  // _CCA: Cache Coherency Attribute
             Name (_CRS, ResourceTemplate ()  // _CRS: Current Resource Settings
             {
                 Memory32Fixed (ReadWrite,
@@ -13844,8 +13909,9 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                     Package (0x02)
                     {
                         "dma-names",
-                        Package (0x01)
+                        Package (0x02)
                         {
+                            "tx",
                             "rx"
                         }
                     },
@@ -15996,7 +16062,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_HID, "CIXH2033")  // _HID: Hardware ID
             Name (_UID, One)  // _UID: Unique ID
             Name (_CCA, Zero)  // _CCA: Cache Coherency Attribute
-            Name (_STA, Zero)  // _STA: Status
+            Name (_STA, 0x0F)  // _STA: Status
             Name (_CRS, ResourceTemplate ()  // _CRS: Current Resource Settings
             {
                 Memory32Fixed (ReadWrite,
@@ -16900,7 +16966,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_HID, "CIXH2033")  // _HID: Hardware ID
             Name (_UID, 0x04)  // _UID: Unique ID
             Name (_CCA, Zero)  // _CCA: Cache Coherency Attribute
-            Name (_STA, Zero)  // _STA: Status
+            Name (_STA, 0x0F)  // _STA: Status
             Name (_CRS, ResourceTemplate ()  // _CRS: Current Resource Settings
             {
                 Memory32Fixed (ReadWrite,
@@ -17728,7 +17794,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Device (CUB0)
             {
                 Name (_HID, "CIXH2031")  // _HID: Hardware ID
-                Name (_UID, Zero)  // _UID: Unique ID
+                Name (_UID, 0x06)  // _UID: Unique ID
                 Name (_CCA, Zero)  // _CCA: Cache Coherency Attribute
                 Method (_STA, 0, NotSerialized)  // _STA: Status
                 {
@@ -17982,7 +18048,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Device (CUB1)
             {
                 Name (_HID, "CIXH2031")  // _HID: Hardware ID
-                Name (_UID, One)  // _UID: Unique ID
+                Name (_UID, 0x07)  // _UID: Unique ID
                 Name (_CCA, Zero)  // _CCA: Cache Coherency Attribute
                 Method (_STA, 0, NotSerialized)  // _STA: Status
                 {
@@ -18272,7 +18338,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Device (CUB2)
             {
                 Name (_HID, "CIXH2031")  // _HID: Hardware ID
-                Name (_UID, 0x02)  // _UID: Unique ID
+                Name (_UID, 0x08)  // _UID: Unique ID
                 Name (_CCA, Zero)  // _CCA: Cache Coherency Attribute
                 Method (_STA, 0, NotSerialized)  // _STA: Status
                 {
@@ -18542,7 +18608,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Device (CUB3)
             {
                 Name (_HID, "CIXH2031")  // _HID: Hardware ID
-                Name (_UID, 0x03)  // _UID: Unique ID
+                Name (_UID, 0x09)  // _UID: Unique ID
                 Name (_CCA, Zero)  // _CCA: Cache Coherency Attribute
                 Method (_STA, 0, NotSerialized)  // _STA: Status
                 {

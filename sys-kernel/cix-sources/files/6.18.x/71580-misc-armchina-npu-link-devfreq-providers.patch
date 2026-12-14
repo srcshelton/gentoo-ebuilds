@@ -1,3 +1,6 @@
+Ensure the modular Sky1 NPU driver can load the devfreq governor and
+performance provider it uses.
+
 diff --git a/drivers/misc/armchina-npu/Kconfig b/drivers/misc/armchina-npu/Kconfig
 --- a/drivers/misc/armchina-npu/Kconfig
 +++ b/drivers/misc/armchina-npu/Kconfig

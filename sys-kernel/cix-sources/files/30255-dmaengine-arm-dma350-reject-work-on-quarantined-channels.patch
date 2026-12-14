@@ -1,0 +1,105 @@
+dmaengine: arm-dma350: reject new requests on quarantined channels
+
+After a persistent stop failure, new descriptors can accumulate on a
+channel that issue_pending cannot run. Reject new preparation while the
+channel is quarantined. Serialize slave configuration access and report
+-EIO for a configuration, pause or resume requested in quarantine.
+Preparation that races a stop remains covered by the execution check in
+issue_pending. Only the existing positive termination path clears the
+quarantine.
+
+diff --git a/drivers/dma/arm-dma350.c b/drivers/dma/arm-dma350.c
+--- a/drivers/dma/arm-dma350.c
++++ b/drivers/dma/arm-dma350.c
+@@ -567,6 +567,13 @@ static void d350_desc_free(struct virt_dma_desc *vd)
+ 	kfree(desc);
+ }
+ 
++/* A stop can race preparation. issue_pending rechecks before starting DMA. */
++static bool d350_can_prepare(struct d350_chan *dch)
++{
++	guard(spinlock_irqsave)(&dch->vc.lock);
++	return !dch->quiesce_failed;
++}
++
+ static struct dma_async_tx_descriptor *d350_prep_memcpy(struct dma_chan *chan,
+ 		dma_addr_t dest, dma_addr_t src, size_t len, unsigned long flags)
+ {
+@@ -576,7 +583,7 @@ static struct dma_async_tx_descriptor *d350_prep_memcpy(struct dma_chan *chan,
+ 	dma_addr_t dest_dma, src_dma;
+ 	u32 *cmd;
+ 
+-	if (!len || len > U32_MAX ||
++	if (!d350_can_prepare(dch) || !len || len > U32_MAX ||
+ 	    d350_validate_dma_range(dmac, dest, len) ||
+ 	    d350_validate_dma_range(dmac, src, len))
+ 		return NULL;
+@@ -624,7 +631,7 @@ static struct dma_async_tx_descriptor *d350_prep_memset(struct dma_chan *chan,
+ 	dma_addr_t dest_dma;
+ 	u32 *cmd;
+ 
+-	if (!len || len > U32_MAX ||
++	if (!d350_can_prepare(dch) || !len || len > U32_MAX ||
+ 	    d350_validate_dma_range(dmac, dest, len))
+ 		return NULL;
+ 	dest_dma = dest;
+@@ -662,14 +669,15 @@ static struct dma_async_tx_descriptor *d350_prep_memset(struct dma_chan *chan,
+ static int d350_pause(struct dma_chan *chan)
+ {
+ 	struct d350_chan *dch = to_d350_chan(chan);
+-	unsigned long flags;
+ 
+-	spin_lock_irqsave(&dch->vc.lock, flags);
++	guard(spinlock_irqsave)(&dch->vc.lock);
++	if (dch->quiesce_failed)
++		return -EIO;
++
+ 	if (dch->status == DMA_IN_PROGRESS) {
+ 		writel_relaxed(CH_CMD_PAUSE, dch->base + CH_CMD);
+ 		dch->status = DMA_PAUSED;
+ 	}
+-	spin_unlock_irqrestore(&dch->vc.lock, flags);
+ 
+ 	return 0;
+ }
+@@ -677,14 +685,15 @@ static int d350_pause(struct dma_chan *chan)
+ static int d350_resume(struct dma_chan *chan)
+ {
+ 	struct d350_chan *dch = to_d350_chan(chan);
+-	unsigned long flags;
+ 
+-	spin_lock_irqsave(&dch->vc.lock, flags);
++	guard(spinlock_irqsave)(&dch->vc.lock);
++	if (dch->quiesce_failed)
++		return -EIO;
++
+ 	if (dch->status == DMA_PAUSED) {
+ 		writel_relaxed(CH_CMD_RESUME, dch->base + CH_CMD);
+ 		dch->status = DMA_IN_PROGRESS;
+ 	}
+-	spin_unlock_irqrestore(&dch->vc.lock, flags);
+ 
+ 	return 0;
+ }
+@@ -1205,6 +1214,10 @@ static int d350_slave_params(struct d350_chan *dch,
+ 	phys_addr_t addr;
+ 	u32 widths;
+ 
++	guard(spinlock_irqsave)(&dch->vc.lock);
++	if (dch->quiesce_failed)
++		return -EIO;
++
+ 	if (!dch->initialized || !dch->has_trig ||
+ 	    dch->req_line >= dmac->nreq ||
+ 	    !FIELD_FIT(CH_TRIGINCFG_SEL, dch->req_line))
+@@ -1235,6 +1248,10 @@ static int d350_device_config(struct dma_chan *chan,
+ {
+ 	struct d350_chan *dch = to_d350_chan(chan);
+ 
++	guard(spinlock_irqsave)(&dch->vc.lock);
++	if (dch->quiesce_failed)
++		return -EIO;
++
+ 	memcpy(&dch->slave_cfg, config, sizeof(*config));
+ 	return 0;
+ }

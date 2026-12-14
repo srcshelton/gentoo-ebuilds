@@ -1,0 +1,103 @@
+Borrow the embedded platform data from the Sky1 DT wrapper. Its callbacks
+recover the wrapper from that exact address, so a copy is invalid.
+
+diff --git a/drivers/usb/cdns3/cdnsp-plat.c b/drivers/usb/cdns3/cdnsp-plat.c
+--- a/drivers/usb/cdns3/cdnsp-plat.c
++++ b/drivers/usb/cdns3/cdnsp-plat.c
+@@ -20,6 +20,7 @@
+ #include <linux/property.h>
+ 
+ #include "core.h"
++#include "cdnsp-sky1.h"
+ #include "drd.h"
+ #include "gadget-export.h"
+ 
+@@ -240,6 +241,34 @@ static int cdnsp_restore_platform(struct cdns *cdns)
+ 	return 0;
+ }
+ 
++/*
++ * Sky1 callbacks use container_of() on the wrapper's embedded pdata.
++ * Borrow it only from the matching platform driver for its populated
++ * DT child. Both probe unwind and removal synchronously depopulate the
++ * children before releasing the wrapper's managed allocation.
++ */
++static int cdnsp_sky1_get_of_pdata(struct cdns *cdns)
++{
++	struct device *dev = cdns->dev;
++	struct device *parent = dev->parent;
++	struct cdnsp_sky1 *data;
++
++	if (!IS_ENABLED(CONFIG_USB_CDNSP_SKY1) || !dev->of_node ||
++	    !parent || !parent->of_node || parent->bus != &platform_bus_type ||
++	    !of_device_is_compatible(dev->of_node, "cdns,usbssp") ||
++	    !of_device_is_compatible(parent->of_node, "cix,sky1-usbssp") ||
++	    !of_node_check_flag(dev->of_node, OF_POPULATED) ||
++	    strcmp(dev_driver_string(parent), CDNSP_SKY1_DRIVER_NAME))
++		return 0;
++
++	data = dev_get_drvdata(parent);
++	if (!data || data->dev != parent)
++		return -EPROBE_DEFER;
++
++	cdns->pdata = &data->pdata;
++	return 0;
++}
++
+ static void cdnsp_plat_remove(struct platform_device *pdev);
+ 
+ /**
+@@ -265,6 +294,11 @@ static int cdnsp_plat_probe(struct platform_device *pdev)
+ 	if (has_acpi_companion(dev) && !cdns->pdata)
+ 		return dev_err_probe(dev, -EPROBE_DEFER,
+ 				     "waiting for Sky1 wrapper data\n");
++	if (!cdns->pdata) {
++		ret = cdnsp_sky1_get_of_pdata(cdns);
++		if (ret)
++			return ret;
++	}
+ 
+ 	platform_set_drvdata(pdev, cdns);
+ 
+diff --git a/drivers/usb/cdns3/cdnsp-sky1.c b/drivers/usb/cdns3/cdnsp-sky1.c
+--- a/drivers/usb/cdns3/cdnsp-sky1.c
++++ b/drivers/usb/cdns3/cdnsp-sky1.c
+@@ -691,15 +691,8 @@ static int cdnsp_sky1_probe(struct platform_device *pdev)
+ 	pm_runtime_enable(dev);
+ 
+ 	if (dev->of_node) {
+-		struct of_dev_auxdata auxdata[] = {
+-			{
+-				.compatible = "cdns,usbssp",
+-				.platform_data = &data->pdata,
+-			},
+-			{},
+-		};
+-
+-		ret = of_platform_populate(dev->of_node, NULL, auxdata, dev);
++		/* Child platform_data is freed by platform_device_release(). */
++		ret = of_platform_populate(dev->of_node, NULL, NULL, dev);
+ 		if (ret) {
+ 			of_platform_depopulate(dev);
+ 			goto err_disable_runtime_pm;
+@@ -832,7 +825,7 @@ static struct platform_driver cdnsp_sky1_driver = {
+ 	.remove = cdnsp_sky1_remove,
+ 	.shutdown = cdnsp_sky1_shutdown,
+ 	.driver = {
+-		.name = "cdnsp-sky1",
++		.name = CDNSP_SKY1_DRIVER_NAME,
+ 		.of_match_table = cdnsp_sky1_of_match,
+ 		.acpi_match_table = ACPI_PTR(cdnsp_sky1_acpi_match),
+ 		.pm = pm_sleep_ptr(&cdnsp_sky1_pm_ops),
+diff --git a/drivers/usb/cdns3/cdnsp-sky1.h b/drivers/usb/cdns3/cdnsp-sky1.h
+--- a/drivers/usb/cdns3/cdnsp-sky1.h
++++ b/drivers/usb/cdns3/cdnsp-sky1.h
+@@ -10,6 +10,8 @@
+ 
+ #include "core.h"
+ 
++#define CDNSP_SKY1_DRIVER_NAME		"cdnsp-sky1"
++
+ #define USB_MODE_STRAP_S5_DOMAIN	0x424
+ 
+ #define MODE_STRAP_OTG		0

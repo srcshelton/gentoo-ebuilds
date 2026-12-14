@@ -1,0 +1,110 @@
+P1 only permits clock gating while idle. A timed-out MVX scheduler must keep
+its live session mappings and abort suspend, rather than powering down busy
+hardware. Complete successful state transitions without a late signal abort.
+
+Avoid diagnostic MMIO when runtime PM fails. Propagate suspend reset failures
+and retain the clock and power-domain references until the provider confirms
+safe hardware state; runtime PM blocks new users after this error.
+
+diff --git a/drivers/media/platform/cix/dev/mvx_dev.c b/drivers/media/platform/cix/dev/mvx_dev.c
+--- a/drivers/media/platform/cix/dev/mvx_dev.c
++++ b/drivers/media/platform/cix/dev/mvx_dev.c
+@@ -1503,9 +1503,13 @@ static int mvx_pm_runtime_suspend(struct device *dev)
+ 
+     if (ctx->hwreg.hw_ver.svn_revision == MVE_SVN_ENPWOFF) {
+         /* Ensure enpwoff take effect, hw reset is needed. */
+-        reset_control_assert(ctx->rstc);
++        ret = reset_control_assert(ctx->rstc);
++        if (ret)
++            goto reset_failed;
+         usleep_range(10, 20);
+-        reset_control_deassert(ctx->rstc);
++        ret = reset_control_deassert(ctx->rstc);
++        if (ret)
++            goto reset_failed;
+         mvx_switch_enpwoff(ctx, true);
+     }
+ 
+@@ -1518,6 +1522,17 @@ static int mvx_pm_runtime_suspend(struct device *dev)
+         pm_runtime_put_autosuspend(ctx->pmdomains[0]);
+ 
+     return 0;
++
++reset_failed:
++    /* Runtime PM records the error and blocks new users. Keep the clock and
++     * domain references: the reset provider has not confirmed a safe state.
++     */
++    MVX_LOG_PRINT(&mvx_log_dev, MVX_LOG_ERROR,
++              "Suspend reset failed, retaining power: %d", ret);
++    /* PM treats these provider errors as retryable with hardware still live. */
++    if (ret == -EBUSY || ret == -EAGAIN || ret == -EACCES)
++        return -EIO;
++    return ret;
+ }
+ 
+ static int mvx_pm_runtime_resume(struct device *dev)
+diff --git a/drivers/media/platform/cix/dev/mvx_scheduler.c b/drivers/media/platform/cix/dev/mvx_scheduler.c
+--- a/drivers/media/platform/cix/dev/mvx_scheduler.c
++++ b/drivers/media/platform/cix/dev/mvx_scheduler.c
+@@ -793,7 +793,9 @@ void mvx_sched_print_debug(struct mvx_sched *sched,
+     unsigned int i;
+     int ret;
+ 
+-    mvx_pm_runtime_get_sync(sched->dev);
++    ret = mvx_pm_runtime_get_sync(sched->dev);
++    if (ret < 0)
++        return;
+ 
+     ret = mutex_lock_interruptible(&sched->mutex);
+     if (ret != 0) {
+@@ -943,6 +945,7 @@ int mvx_sched_suspend(struct mvx_sched *sched)
+     int ret;
+     int i;
+     bool wait_suspend = false;
++    enum mvx_sched_state previous;
+ 
+     for (i = 0; i < sched->nlsid; i++) {
+         struct mvx_sched_session *ss = sched->lsid[i].session;
+@@ -964,6 +967,7 @@ int mvx_sched_suspend(struct mvx_sched *sched)
+         return -EBUSY;
+     }
+ 
++    previous = sched->state;
+     if (sched->state == MVX_SCHED_STATE_RUNNING)
+         wait_suspend = true;
+     set_sched_state(sched, MVX_SCHED_STATE_SUSPEND);
+@@ -972,15 +976,18 @@ int mvx_sched_suspend(struct mvx_sched *sched)
+     if (wait_suspend) {
+         MVX_LOG_PRINT(&mvx_log_dev, MVX_LOG_INFO, "Waiting scheduler idle.");
+         ret = wait_for_completion_timeout(&sched->cmp, msecs_to_jiffies(wait_scheduler_timeout));
+-        if (!ret)
+-            MVX_LOG_PRINT(&mvx_log_dev, MVX_LOG_ERROR, "Waiting scheduler idle timeout.");
++        if (!ret) {
++            /* P1 only permits clock gating when idle. Keep active mappings. */
++            mutex_lock(&sched->mutex);
++            set_sched_state(sched, previous);
++            mutex_unlock(&sched->mutex);
++            queue_work(sched->sched_queue, &sched->sched_task);
++            return -EBUSY;
++        }
+     }
+ 
+-    ret = mutex_lock_interruptible(&sched->mutex);
+-    if (ret != 0) {
+-        MVX_LOG_PRINT(&mvx_log_dev, MVX_LOG_WARNING, "Get scheduler lock fail.");
+-        return -EBUSY;
+-    }
++    /* Once suspended, finish the transition even if a signal is pending. */
++    mutex_lock(&sched->mutex);
+ 
+     for (i = 0; i < MVX_LSID_MAX; i++)
+         if (sched->lsid[i].session)
+@@ -988,7 +995,7 @@ int mvx_sched_suspend(struct mvx_sched *sched)
+ 
+     mutex_unlock(&sched->mutex);
+ 
+-    return ret;
++    return 0;
+ }
+ 
+ int mvx_sched_resume(struct mvx_sched *sched)

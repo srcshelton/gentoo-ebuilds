@@ -1,0 +1,60 @@
+drm/cix: preserve idle HPD and resume DRM clients after state discard
+
+Avoid link maintenance when no stream is active, while still handling MST attention. Recheck stream ownership after the AUX transfer before retraining. Resume DRM clients after discarding saved state so the existing hotplug reaches them.
+
+Related display recovery and teardown work in CIX PRs 115 and 118. The
+local solution retains the existing atomic state and connector ownership
+rules.
+https://github.com/cixtech/cix-linux-main/pull/115
+https://github.com/cixtech/cix-linux-main/pull/118
+
+diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx.c b/drivers/gpu/drm/cix/dptx/trilin_dptx.c
+--- a/drivers/gpu/drm/cix/dptx/trilin_dptx.c
++++ b/drivers/gpu/drm/cix/dptx/trilin_dptx.c
+@@ -2856,17 +2856,19 @@ static void trilin_dp_hpd_irq_work_func(struct work_struct *work)
+ 	}
+ 
+ 	mutex_lock(&dp->session_lock);
+-	if (!(dp->state & DPTX_STATE_INITIALIZED)) {
++	if (!(dp->state & DPTX_STATE_INITIALIZED) ||
++	    !(dp->state & DPTX_STATE_ENABLED) || !dp->active_stream_cnt) {
+ 		mutex_unlock(&dp->session_lock);
+ 		goto mst_attention;
+ 	}
+-
+ 	mutex_unlock(&dp->session_lock);
++
+ 	trilin_dp_link_process_request(dp);
+ 
+ 	if (dp->link_request & DP_LINK_STATUS_UPDATED) {
+ 		mutex_lock(&dp->session_lock);
+-		if (dp->state & DPTX_STATE_ENABLED)
++		/* The last stream can have stopped during the AUX transfer. */
++		if ((dp->state & DPTX_STATE_ENABLED) && dp->active_stream_cnt)
+ 			trilin_dp_train_loop(dp);
+ 		mutex_unlock(&dp->session_lock);
+ 	}
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_pm.c b/drivers/gpu/drm/cix/linlon-dp/linlondp_pm.c
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_pm.c
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_pm.c
+@@ -12,10 +12,10 @@
+ #include <linux/slab.h>
+ 
+ #include <drm/drm_atomic.h>
++#include <drm/drm_client_event.h>
+ #include <drm/drm_connector.h>
+ #include <drm/drm_device.h>
+ #include <drm/drm_edid.h>
+-#include <drm/drm_fb_helper.h>
+ #include <drm/drm_modeset_helper.h>
+ #include <drm/drm_probe_helper.h>
+ 
+@@ -202,7 +202,7 @@ void linlondp_pm_discard_and_hotplug(struct device *dev,
+ 	drm_mode_config_reset(drm);
+ 	mutex_unlock(&drm->mode_config.mutex);
+ 
+-	drm_fb_helper_set_suspend_unlocked(drm->fb_helper, 0);
++	drm_client_dev_resume(drm);
+ 	if (drm->mode_config.poll_enabled)
+ 		drm_kms_helper_poll_enable(drm);
+ 	drm_kms_helper_hotplug_event(drm);
