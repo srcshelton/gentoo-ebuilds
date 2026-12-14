@@ -307,10 +307,10 @@ NPU_ABI_CHOICES = ("auto", "r2p0", "r2p1", "separate")
 KERNEL_VERSION_CHOICES = ("6.18", "7.2", "7.3")
 FIRMWARE_CHOICES = ("auto", "1.2", "1.3")
 FIRMWARE_METAVAR = "{" + ",".join(FIRMWARE_CHOICES) + "}"
-DMI_FIRMWARE_VERSION_PATHS = (
-    Path("/sys/class/dmi/id/bios_version"),
-    Path("/sys/class/dmi/id/product_version"),
-    Path("/sys/class/dmi/id/board_version"),
+DMI_FIRMWARE_VERSION_PATHS = (Path("/sys/class/dmi/id/bios_version"),)
+DMI_BOARD_NAME_PATHS = (
+    Path("/sys/class/dmi/id/product_name"),
+    Path("/sys/class/dmi/id/board_name"),
 )
 
 SUPPORTED_COMMON = (
@@ -764,10 +764,6 @@ def warn_ignored(parser: argparse.ArgumentParser, message: str) -> None:
     print(f"{parser.prog}: warning: {message}", file=sys.stderr)
 
 
-def warn(parser: argparse.ArgumentParser, message: str) -> None:
-    print(f"{parser.prog}: warning: {message}", file=sys.stderr)
-
-
 def acpi_table_upgrade_board(profile: str) -> str:
     return profile.split("-", 1)[0]
 
@@ -805,17 +801,91 @@ def uses_orion_packaged_acpi_archive(
     return initramfs_source in (packaged_source, str(tree_source))
 
 
+def infer_local_board() -> str | None:
+    boards = set()
+    for path in DMI_BOARD_NAME_PATHS:
+        try:
+            value = path.read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            continue
+        match = re.fullmatch(r"(?:Radxa\s+)?Orion\s+(O6N?)", value, re.IGNORECASE)
+        if match:
+            boards.add(match.group(1).lower())
+    return next(iter(boards)) if len(boards) == 1 else None
+
+
 def infer_firmware_profile() -> str | None:
-    version_re = re.compile(r"(?<!\d)(1\.[23])(?:\.\d+)?(?!\d)")
+    version_re = re.compile(r"(?<![\d.])(1\.[23])(?:\.\d+)?(?![\d.])")
     for path in DMI_FIRMWARE_VERSION_PATHS:
         try:
             value = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        match = version_re.search(value)
-        if match:
-            return match.group(1)
+        families = set(version_re.findall(value))
+        if len(families) == 1:
+            return families.pop()
     return None
+
+
+def packaged_acpi_profile(
+    kernel_tree: Path, source: str | None
+) -> tuple[str, str, str] | None:
+    if not source:
+        return None
+    path = Path(source)
+    for root in (kernel_tree, Path("/usr/src/linux")):
+        if path.is_relative_to(root):
+            path = path.relative_to(root)
+            break
+    if len(path.parts) != 4 or path.parts[0] != "cix-acpi-table-upgrade":
+        return None
+    _, board, firmware, filename = path.parts
+    if (
+        board not in ("o6", "o6n")
+        or firmware not in ("1.2", "1.3")
+        or filename not in ("initramfs.list", "initramfs-dsdt.list")
+    ):
+        return None
+    return f"{board}-acpi", firmware, "dsdt" if filename.endswith("-dsdt.list") else "ssdt"
+
+
+def resolve_acpi_initramfs_source(
+    kernel_tree: Path, profile: str, firmware: str, mode: str, override: str | None
+) -> str:
+    packaged_path = default_acpi_table_upgrade_initramfs_source(profile, mode, firmware)
+    tree_path = kernel_tree / Path(packaged_path).relative_to("/usr/src/linux")
+    if override is not None:
+        packaged = packaged_acpi_profile(kernel_tree, override)
+        if packaged is None:
+            return override
+        if packaged != (profile, firmware, mode):
+            raise SystemExit(
+                f"error: packaged ACPI list {override} does not match {profile} "
+                f"firmware {firmware} {mode}"
+            )
+        if Path(override).is_absolute():
+            tree_path = Path(override)
+            if tree_path.resolve() != (
+                kernel_tree / Path(packaged_path).relative_to("/usr/src/linux")
+            ).resolve():
+                raise SystemExit(f"error: packaged ACPI list {override} is outside --kernel-tree")
+    if not tree_path.is_file():
+        raise SystemExit(
+            f"error: packaged ACPI list is unavailable in the target kernel tree: {tree_path}; "
+            "install the matching ACPI profile or use --acpi-table-upgrade-initramfs-source"
+        )
+    return str(tree_path)
+
+
+def add_optional_switch(group, enable, disable, description) -> None:
+    destination = enable.removeprefix("--").replace("-", "_")
+    group.add_argument(
+        enable, dest=destination, action="store_true", default=None, help=description,
+    )
+    group.add_argument(
+        disable, dest=destination, action="store_false",
+        help=f"Turn off the selection made by {enable}.",
+    )
 
 
 def parse_args() -> argparse.Namespace:
@@ -842,7 +912,16 @@ def parse_args() -> argparse.Namespace:
           update
             Read a 'target_config' file, compute the requested '.config'
             changes, and print the unified diff that would make those changes.
-            This is a dry run unless '--apply' is set.
+            This is a dry run unless '--apply' is set. Omitted optional
+            selections preserve existing settings. Use 'make olddefconfig'
+            after applying or merging, then review the resolved configuration.
+
+        Examples:
+          kconfig_update.py --mode fragment --kernel-tree /usr/src/linux \
+            --board-profile o6-acpi --hardware-profile server
+          kconfig_update.py --mode update --kernel-tree /usr/src/linux \
+            --board-profile o6n-acpi --firmware 1.3 --acpi-table-upgrade ssdt \
+            /path/to/build/.config
         """
     ).strip()
     parser = argparse.ArgumentParser(
@@ -928,16 +1007,15 @@ def parse_args() -> argparse.Namespace:
         metavar=FIRMWARE_METAVAR,
         help=option_help(
             "Select the Radxa firmware family used for ACPI table-upgrade "
-            "profile paths. 'auto' attempts to infer the firmware family from "
-            "local DMI/sysfs data and falls back to the 1.2 profile when it "
-            "cannot infer a supported value.",
+            "profile paths. 'auto' requires local DMI to identify the selected "
+            "Orion board and a supported BIOS family. Specify '1.2' or '1.3' "
+            "for cross-builds or when local detection is inconclusive.",
             "auto",
         ),
     )
     config_modes.add_argument(
         "--hardware-profile",
         choices=HARDWARE_PROFILE_CHOICES,
-        default="full",
         help=option_help(
             "Select the breadth of Orion hardware support. 'server' keeps the "
             "headless platform, storage, networking and USB base; 'desktop' "
@@ -945,86 +1023,64 @@ def parse_args() -> argparse.Namespace:
             "support. The graphics and audio profiles can override those "
             "defaults. NPU, eDP-panel, touchscreen and experimental HiFi5 "
             "support remain separately controlled.",
-            "full",
+            "full in fragment mode; preserve in update mode",
         ),
     )
     config_modes.add_argument(
         "--graphics-profile",
         choices=GRAPHICS_PROFILE_CHOICES,
-        default="auto",
         help=option_help(
             "Select CIX graphics and media drivers independently of the broad "
             "hardware profile. 'display' enables Linlon/DPTX, 'gpu' enables "
             "Panthor, 'desktop' enables both, 'media' enables VPU and ISP, and "
             "'all' enables every group. 'auto' follows '--hardware-profile'.",
-            "auto",
+            "auto in fragments or with --hardware-profile; otherwise preserve",
         ),
     )
     config_modes.add_argument(
         "--audio-profile",
         choices=AUDIO_PROFILE_CHOICES,
-        default="auto",
         help=option_help(
             "Select physical audio paths. 'analog' enables the O6 HDA codec "
             "path, 'display' enables Sky1 I2S HDMI/DisplayPort audio, and 'all' "
             "enables both where firmware supports them. 'auto' enables every "
             "supported path but omits display audio when the resolved graphics "
             "profile has no display pipeline. HiFi5 remains separately selected.",
-            "auto",
+            "auto in fragments or with --hardware-profile; otherwise preserve",
         ),
     )
     config_modes.add_argument(
         "--enable-hifi5-dsp",
-        choices=("xaf", "sof"),
+        choices=("xaf", "sof", "off"),
         help=option_help(
             "Enable HiFi5 DSP support. 'xaf' provides the CIX XAF offload "
             "interface for applications using compatible CIX Audio SDK "
             "userspace. 'sof' provides the standard Linux SOF/ALSA interface, "
             "but on Orion O6 is limited to a no-codec DSP-processing topology "
             "and cannot directly play or capture through the board's HDA or "
-            "HDMI audio devices. Omit this option to exclude HiFi5 support.",
-            "off",
+            "HDMI audio devices. 'off' disables both HiFi5 owners.",
+            "off in fragment mode; preserve in update mode",
         ),
     )
-    config_modes.add_argument(
-        "--with-npu",
-        action="store_true",
-        help=option_help(
-            "Enable the audited, separately selectable Sky1 Zhouyi V3 R2P0 "
-            "and R2P1 NPU backends and their DMA/devfreq prerequisites "
-            "independently of the hardware profile. The backends remain "
-            "modules even when built-in drivers are otherwise preferred.",
-            "off",
-        ),
+    add_optional_switch(
+        config_modes, "--with-npu", "--without-npu",
+        "Enable the audited Sky1 Zhouyi V3 R2P0 and R2P1 backends and their "
+        "DMA/devfreq prerequisites. Both backends remain modules.",
     )
-    config_modes.add_argument(
-        "--with-edp",
-        action="store_true",
-        help=option_help(
-            "Enable the shared display pipeline plus the Sky1 PWM/backlight "
-            "support for a firmware-described eDP panel. O6 firmware 1.2 also "
-            "makes its DP2 output depend on this panel and backlight.",
-            "off",
-        ),
+    add_optional_switch(
+        config_modes, "--with-edp", "--without-edp",
+        "Enable the display pipeline and Sky1 PWM/backlight for a firmware-"
+        "described eDP panel. O6 firmware 1.2 also makes DP2 depend on this.",
     )
-    config_modes.add_argument(
-        "--with-touchscreen",
-        action="store_true",
-        help=option_help(
-            "Enable the eDP-panel settings and the generic Goodix I2C touchscreen "
-            "driver used by the former BSP. Firmware must also expose I2C2 and a "
-            "matching touchscreen child; that ACPI work is tracked separately.",
-            "off",
-        ),
+    add_optional_switch(
+        config_modes, "--with-touchscreen", "--without-touchscreen",
+        "Enable eDP and the generic Goodix I2C touchscreen driver. Firmware "
+        "must also describe I2C2 and a matching touchscreen child.",
     )
-    config_modes.add_argument(
-        "--with-tpm",
-        action="store_true",
-        help=option_help(
-            "Treat optional TPM hardware as present when '--prune' decides "
-            "which symbols to disable.",
-            "off",
-        ),
+    add_optional_switch(
+        config_modes, "--with-tpm", "--without-tpm",
+        "Keep existing TPM options when using --prune. --without-tpm allows "
+        "pruning them. Updates keep TPM options by default.",
     )
     config_modes.add_argument(
         "--require-npu-abi",
@@ -1033,11 +1089,12 @@ def parse_args() -> argparse.Namespace:
     )
     config_modes.add_argument(
         "--acpi-table-upgrade",
-        choices=ACPI_TABLE_UPGRADE_CHOICES,
+        choices=("off", *ACPI_TABLE_UPGRADE_CHOICES),
         help=option_help(
-            "For ACPI board profiles, enable either the lower-impact SSDT-only "
-            "overlay set or the full DSDT and whole-table replacement profile.",
-            "none",
+            "Use an SSDT-only overlay or the full DSDT and whole-table profile. "
+            "O6N firmware 1.3 supports SSDT-only. 'off' disables upgrades and "
+            "clears a recognized Orion list from CONFIG_INITRAMFS_SOURCE.",
+            "off in fragment mode; preserve for ACPI updates",
         ),
     )
     config_modes.add_argument(
@@ -1046,51 +1103,35 @@ def parse_args() -> argparse.Namespace:
         help=option_help(
             "Override the 'CONFIG_INITRAMFS_SOURCE' value used with "
             "'--acpi-table-upgrade ssdt' or '--acpi-table-upgrade dsdt'. When "
-            "omitted, the helper chooses the matching board-specific "
-            "initramfs source list below the '/usr/src/linux' symlink.",
+            "omitted, use the installed list for the requested board and "
+            "firmware in KERNEL_TREE.",
             "auto",
         ),
     )
     config_modes.add_argument(
-        "--enable-runtime-qualification",
-        action="store_true",
+        "--mpam", choices=("on", "off"),
         help=option_help(
-            "Enable the lightweight PM, thermal, cpufreq, IOMMU debugfs and "
-            "event-tracing facilities used by the removable CIX runtime "
-            "qualification helpers. When this option is omitted, those "
-            "facilities are explicitly disabled for a performance-oriented "
-            "production configuration. This does not enable heavyweight "
-            "function tracing or memory-corruption instrumentation.",
-            "off",
+            "Configure arm64 MPAM and resctrl when the target kernel source "
+            "provides the arm64 MPAM and ACPI driver integration. The running "
+            "firmware must supply matching MPAM/PPTT "
+            "tables, natively or through an admitted firmware-1.2 full profile.",
+            "preserve in update mode; no MPAM settings in fragments",
         ),
     )
-    config_modes.add_argument(
-        "--enable-fault-injection",
-        action="store_true",
-        help=option_help(
-            "Enable the generic page and slab allocation fault-injection "
-            "controls used for bounded recovery testing. No failure is "
-            "injected until a maintainer arms the debugfs controls. When this "
-            "option is omitted, fault-injection-specific facilities are "
-            "explicitly disabled; shared debugfs and stack-trace prerequisites "
-            "continue to follow the other diagnostic profiles.",
-            "off",
-        ),
+    add_optional_switch(
+        config_modes, "--enable-runtime-qualification", "--disable-runtime-qualification",
+        "Enable the lightweight PM, thermal, cpufreq, IOMMU debugfs and "
+        "event-tracing facilities used by the runtime qualification helpers.",
     )
-    config_modes.add_argument(
-        "--enable-kernel-memory-debug",
-        action="store_true",
-        help=option_help(
-            "Enable a performance-impacting diagnostic profile for suspected "
-            "kernel memory/DMA corruption. This turns on DMA API checking, "
-            "page/slub poisoning, KASAN/KFENCE where available, and "
-            "tracing/probe infrastructure. When this option is omitted, "
-            "memory-debug-only facilities are explicitly disabled; shared "
-            "profile facilities remain enabled only when required by another "
-            "diagnostic profile. Generic enable-only prerequisites such as "
-            "KALLSYMS and STACKTRACE retain the end-user's existing choice.",
-            "off",
-        ),
+    add_optional_switch(
+        config_modes, "--enable-fault-injection", "--disable-fault-injection",
+        "Enable page and slab fault-injection controls. Fault injection "
+        "requires separately arming the debugfs controls.",
+    )
+    add_optional_switch(
+        config_modes, "--enable-kernel-memory-debug", "--disable-kernel-memory-debug",
+        "Enable DMA API checks, page/slub poisoning, KASAN/KFENCE where "
+        "available, and other memory-debug facilities. This affects performance.",
     )
     config_modes.add_argument(
         "--prune",
@@ -1146,11 +1187,11 @@ def parse_args() -> argparse.Namespace:
         if args.board_profile:
             warn_ignored(parser, "'--board-profile' ignored in 'patch' mode")
             args.board_profile = None
-        if args.hardware_profile != "full":
+        if args.hardware_profile is not None:
             warn_ignored(parser, "'--hardware-profile' ignored in 'patch' mode")
             args.hardware_profile = "full"
         for option_name in ("graphics_profile", "audio_profile"):
-            if getattr(args, option_name) != "auto":
+            if getattr(args, option_name) is not None:
                 display_name = option_name.replace("_", "-")
                 warn_ignored(parser, f"'--{display_name}' ignored in 'patch' mode")
                 setattr(args, option_name, "auto")
@@ -1163,11 +1204,12 @@ def parse_args() -> argparse.Namespace:
         if args.rewrite_existing_driver_states:
             warn_ignored(parser, "'--rewrite-existing-driver-states' ignored in 'patch' mode")
             args.rewrite_existing_driver_states = False
-        if args.with_tpm:
-            warn_ignored(parser, "'--with-tpm' ignored in 'patch' mode")
-            args.with_tpm = False
-        for option_name in ("with_npu", "with_edp", "with_touchscreen"):
-            if getattr(args, option_name):
+        for option_name in (
+            "with_tpm", "with_npu", "with_edp", "with_touchscreen", "mpam",
+            "enable_kernel_memory_debug", "enable_runtime_qualification",
+            "enable_fault_injection",
+        ):
+            if getattr(args, option_name) is not None:
                 display_name = option_name.replace("_", "-")
                 warn_ignored(parser, f"'--{display_name}' ignored in 'patch' mode")
                 setattr(args, option_name, False)
@@ -1180,15 +1222,6 @@ def parse_args() -> argparse.Namespace:
         if args.acpi_table_upgrade_initramfs_source:
             warn_ignored(parser, "'--acpi-table-upgrade-initramfs-source' ignored in 'patch' mode")
             args.acpi_table_upgrade_initramfs_source = None
-        if args.enable_kernel_memory_debug:
-            warn_ignored(parser, "'--enable-kernel-memory-debug' ignored in 'patch' mode")
-            args.enable_kernel_memory_debug = False
-        if args.enable_runtime_qualification:
-            warn_ignored(parser, "'--enable-runtime-qualification' ignored in 'patch' mode")
-            args.enable_runtime_qualification = False
-        if args.enable_fault_injection:
-            warn_ignored(parser, "'--enable-fault-injection' ignored in 'patch' mode")
-            args.enable_fault_injection = False
         if args.enable_hifi5_dsp:
             warn_ignored(parser, "'--enable-hifi5-dsp' ignored in 'patch' mode")
             args.enable_hifi5_dsp = None
@@ -1211,42 +1244,49 @@ def parse_args() -> argparse.Namespace:
                 f"invalid '--board-profile {args.board_profile}'; "
                 f"expected one of: {expected}"
             )
-        if args.with_tpm and not args.prune:
-            parser.error("'--with-tpm' requires '--prune'")
+        if args.with_touchscreen and args.with_edp is False:
+            parser.error("'--with-touchscreen' requires eDP; omit '--without-edp'")
+        if args.with_tpm is not None and not args.prune:
+            parser.error("'--with-tpm' and '--without-tpm' require '--prune'")
         if args.require_npu_abi is None:
             args.require_npu_abi = "auto"
-        if args.acpi_table_upgrade is not None and not args.board_profile.endswith("-acpi"):
-            parser.error("'--acpi-table-upgrade' requires an ACPI board profile")
-        if args.acpi_table_upgrade is None:
-            if args.firmware != "auto":
-                warn_ignored(parser, "'--firmware' ignored without '--acpi-table-upgrade'")
-            args.firmware = "n/a"
-        elif args.firmware == "auto":
-            detected_firmware = infer_firmware_profile()
-            if detected_firmware is None:
-                warn(parser, "unable to infer '--firmware auto'; using firmware profile 1.2")
-                args.firmware = "1.2"
-            else:
-                args.firmware = detected_firmware
-        if args.acpi_table_upgrade == "dsdt" and not acpi_table_upgrade_has_dsdt_profile(
-            args.board_profile, args.firmware
-        ):
-            parser.error(
-                "'--acpi-table-upgrade dsdt' is not available for "
-                f"'--board-profile {args.board_profile} --firmware {args.firmware}'"
-            )
-        if args.acpi_table_upgrade is None:
-            if args.acpi_table_upgrade_initramfs_source:
-                warn_ignored(parser, "'--acpi-table-upgrade-initramfs-source' ignored without '--acpi-table-upgrade'")
-                args.acpi_table_upgrade_initramfs_source = None
-        elif not args.acpi_table_upgrade_initramfs_source:
-            args.acpi_table_upgrade_initramfs_source = (
-                default_acpi_table_upgrade_initramfs_source(
-                    args.board_profile, args.acpi_table_upgrade, args.firmware
+        if args.acpi_table_upgrade in ACPI_TABLE_UPGRADE_CHOICES:
+            if not profile_is_acpi(args.board_profile):
+                parser.error("'--acpi-table-upgrade' requires an ACPI board profile")
+            if args.firmware == "auto":
+                board = acpi_table_upgrade_board(args.board_profile)
+                firmware = infer_firmware_profile() if infer_local_board() == board else None
+                if firmware is None:
+                    parser.error(
+                        f"cannot infer supported firmware for local {board.upper()}; "
+                        "specify the target '--firmware 1.2' or '--firmware 1.3'"
+                    )
+                args.firmware = firmware
+            if args.acpi_table_upgrade == "dsdt" and not acpi_table_upgrade_has_dsdt_profile(
+                args.board_profile, args.firmware
+            ):
+                parser.error(
+                    "'--acpi-table-upgrade dsdt' is not available for "
+                    f"'--board-profile {args.board_profile} --firmware {args.firmware}'; "
+                    "use '--acpi-table-upgrade ssdt'"
                 )
-            )
+        else:
+            if args.firmware != "auto":
+                warn_ignored(parser, "'--firmware' requires a selected ssdt/dsdt upgrade")
+            args.firmware = "n/a"
+            if args.acpi_table_upgrade_initramfs_source is not None:
+                parser.error("'--acpi-table-upgrade-initramfs-source' requires ssdt/dsdt")
 
     if args.mode == "fragment":
+        args.hardware_profile = args.hardware_profile or "full"
+        args.graphics_profile = args.graphics_profile or "auto"
+        args.audio_profile = args.audio_profile or "auto"
+        for option_name in (
+            "with_tpm", "with_npu", "with_edp", "with_touchscreen",
+            "enable_kernel_memory_debug", "enable_runtime_qualification",
+            "enable_fault_injection",
+        ):
+            setattr(args, option_name, bool(getattr(args, option_name)))
         if args.apply:
             warn_ignored(parser, "'--apply' ignored in 'fragment' mode")
             args.apply = False
@@ -2342,11 +2382,14 @@ def feature_gate_updates(
     profile: str,
     hardware_profile: str,
     include_vendor: bool,
-    with_npu: bool,
-    with_edp: bool,
-    with_touchscreen: bool,
+    with_npu: bool | None,
+    with_edp: bool | None,
+    with_touchscreen: bool | None,
     graphics_profile: str = "auto",
     audio_profile: str = "auto",
+    manage_graphics: bool = True,
+    manage_audio: bool = True,
+    keep_panel: bool = False,
 ) -> tuple[tuple[str, str], ...]:
     """Disable only feature-specific drivers which the selected profile omits.
 
@@ -2360,7 +2403,7 @@ def feature_gate_updates(
         return tuple(
             (symbol, "n")
             for symbol in TOUCHSCREEN_DRIVER_SYMBOLS
-            if not with_touchscreen
+            if with_touchscreen is False
         )
 
     updates: list[tuple[str, str]] = []
@@ -2372,21 +2415,21 @@ def feature_gate_updates(
         with_edp,
         with_touchscreen,
     )
-    if "display" not in graphics:
+    if manage_graphics and "display" not in graphics:
         updates.extend((symbol, "n") for symbol in DISPLAY_DRIVER_SYMBOLS)
-    if "gpu" not in graphics:
+    if manage_graphics and "gpu" not in graphics:
         updates.extend((symbol, "n") for symbol in GPU_DRIVER_SYMBOLS)
-    if "media" not in graphics:
+    if manage_graphics and "media" not in graphics:
         updates.extend((symbol, "n") for symbol in MEDIA_DRIVER_SYMBOLS)
-    if "analog" not in audio:
+    if manage_audio and "analog" not in audio:
         updates.extend((symbol, "n") for symbol in AUDIO_ANALOG_DRIVER_SYMBOLS)
-    if "display" not in audio:
+    if manage_audio and "display" not in audio:
         updates.extend((symbol, "n") for symbol in AUDIO_DISPLAY_DRIVER_SYMBOLS)
-    if not with_npu:
+    if with_npu is False:
         updates.extend((symbol, "n") for symbol in NPU_DRIVER_SYMBOLS)
-    if not (with_edp or with_touchscreen):
+    if with_edp is False and not (with_touchscreen or keep_panel):
         updates.extend((symbol, "n") for symbol in EDP_DRIVER_SYMBOLS)
-    if not with_touchscreen:
+    if with_touchscreen is False:
         updates.extend((symbol, "n") for symbol in TOUCHSCREEN_DRIVER_SYMBOLS)
     return tuple(updates)
 
@@ -2580,6 +2623,7 @@ def hifi5_xaf_updates(
     driver_preference: str,
     enabled: bool,
     current: dict[str, str] | None = None,
+    rewrite_existing_driver_states: bool = False,
 ) -> tuple[tuple[str, str], ...]:
     if not enabled:
         return ()
@@ -2592,9 +2636,13 @@ def hifi5_xaf_updates(
     for symbol in HIFI5_XAF_DRIVER_SYMBOLS:
         kind = symbol_types.get(symbol)
         if kind in ("bool", "tristate"):
-            updates.append(
-                (symbol, tristate_value(kind, driver_preference, "prefer"))
-            )
+            value = (current or {}).get(f"CONFIG_{symbol}")
+            if (
+                kind != "tristate" or rewrite_existing_driver_states
+                or value not in ("m", "y")
+            ):
+                value = tristate_value(kind, driver_preference, "prefer")
+            updates.append((symbol, value))
 
     for symbol, value in (
         ("CIX_HIFI5_FIRMWARE_XAF", "y"),
@@ -2613,6 +2661,7 @@ def hifi5_sof_updates(
     driver_preference: str,
     enabled: bool,
     current: dict[str, str] | None = None,
+    rewrite_existing_driver_states: bool = False,
 ) -> tuple[tuple[str, str], ...]:
     if not enabled:
         return ()
@@ -2630,9 +2679,13 @@ def hifi5_sof_updates(
     for symbol in HIFI5_SOF_DRIVER_SYMBOLS:
         kind = symbol_types.get(symbol)
         if kind in ("bool", "tristate"):
-            updates.append(
-                (symbol, tristate_value(kind, driver_preference, "prefer"))
-            )
+            value = (current or {}).get(f"CONFIG_{symbol}")
+            if (
+                kind != "tristate" or rewrite_existing_driver_states
+                or value not in ("m", "y")
+            ):
+                value = tristate_value(kind, driver_preference, "prefer")
+            updates.append((symbol, value))
 
     for symbol in (
         "CIX_HIFI5_FIRMWARE_XAF",
@@ -2658,16 +2711,19 @@ def hifi5_dsp_updates(
     driver_preference: str,
     interface: str | None,
     current: dict[str, str] | None = None,
+    rewrite_existing_driver_states: bool = False,
 ) -> tuple[tuple[str, str], ...]:
     if interface == "xaf":
+        if symbol_types.get("CIX_DSP_RPROC") not in ("bool", "tristate"):
+            raise SystemExit("error: this prepared kernel tree does not provide the CIX HiFi5 XAF owner")
         return hifi5_xaf_updates(
-            symbol_types, driver_preference, True, current
+            symbol_types, driver_preference, True, current, rewrite_existing_driver_states
         )
     if interface == "sof":
         return hifi5_sof_updates(
-            symbol_types, driver_preference, True, current
+            symbol_types, driver_preference, True, current, rewrite_existing_driver_states
         )
-    if interface is not None:
+    if interface not in (None, "off"):
         raise ValueError(f"unknown HiFi5 DSP interface: {interface}")
 
     return tuple(
@@ -2750,34 +2806,115 @@ def quote_config_string(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def kconfig_properties(path: Path, symbol: str) -> set[str]:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return set()
+
+    properties: set[str] = set()
+    found = False
+    for line in lines:
+        line = line.partition("#")[0].rstrip()
+        declaration = KCONFIG_SYMBOL_RE.fullmatch(line)
+        if declaration:
+            if found:
+                break
+            found = declaration.group(1) == symbol
+        elif found and line:
+            option = " ".join(line.split())
+            if not line[0].isspace() or option in ("help", "---help---"):
+                break
+            properties.add(option)
+    return properties
+
+
+def mpam_updates(
+    kernel_tree: Path, profile: str, selection: str | None
+) -> tuple[tuple[str, str], ...]:
+    if selection is None:
+        return ()
+    architecture = kconfig_properties(kernel_tree / "arch/arm64/Kconfig", "ARM64_MPAM")
+    filesystem = kconfig_properties(kernel_tree / "fs/resctrl/Kconfig", "RESCTRL_FS")
+    if selection == "off":
+        if not architecture:
+            return ()
+        if not filesystem:
+            return (("ARM64_MPAM", "n"),)
+        return (("ARM64_MPAM", "n"), ("RESCTRL_FS", "n"))
+
+    if not profile_is_acpi(profile):
+        raise SystemExit("error: '--mpam on' requires an Orion ACPI profile")
+
+    driver_kconfig = kernel_tree / "drivers/resctrl/Kconfig"
+    driver = kconfig_properties(driver_kconfig, "ARM64_MPAM_DRIVER")
+    integration = kconfig_properties(driver_kconfig, "ARM64_MPAM_RESCTRL_FS")
+    acpi = kconfig_properties(kernel_tree / "drivers/acpi/arm64/Kconfig", "ACPI_MPAM")
+    cpu_resctrl = kconfig_properties(kernel_tree / "arch/Kconfig", "ARCH_HAS_CPU_RESCTRL")
+    if not all((
+        {"select ARM64_MPAM_DRIVER", "select ARCH_HAS_CPU_RESCTRL"} <= architecture,
+        "select ACPI_MPAM if ACPI" in driver,
+        "bool" in acpi,
+        "bool" in cpu_resctrl,
+        "depends on ARCH_HAS_CPU_RESCTRL" in filesystem,
+        any(option.startswith('bool "') for option in architecture),
+        any(option.startswith('bool "') for option in filesystem),
+        any(
+            set(option.removeprefix("default y if ").split(" && "))
+            == {"ARM64_MPAM_DRIVER", "RESCTRL_FS"}
+            for option in integration
+            if option.startswith("default y if ")
+        ),
+    )):
+        raise SystemExit(
+            "error: target source lacks the arm64 MPAM/resctrl Kconfig capabilities "
+            "required by '--mpam on'"
+        )
+
+    # The visible options enable the driver, its ACPI enumerator and the
+    # architecture-specific resctrl integration through Kconfig.
+    return (("ARM64_MPAM", "y"), ("RESCTRL_FS", "y"))
+
+
 def build_config_updates(
     kernel_tree: Path,
     profile: str,
-    hardware_profile: str,
-    graphics_profile: str,
-    audio_profile: str,
+    hardware_profile: str | None,
+    graphics_profile: str | None,
+    audio_profile: str | None,
     include_vendor: bool,
     driver_preference: str,
     existing_config: Path | None,
     prune: bool,
-    with_tpm: bool,
-    with_npu: bool,
-    with_edp: bool,
-    with_touchscreen: bool,
+    with_tpm: bool | None,
+    with_npu: bool | None,
+    with_edp: bool | None,
+    with_touchscreen: bool | None,
     acpi_table_upgrade: str | None,
     acpi_table_upgrade_initramfs_source: str | None,
     rewrite_existing_driver_states: bool,
-    enable_kernel_memory_debug: bool,
-    enable_runtime_qualification: bool,
-    enable_fault_injection: bool,
+    enable_kernel_memory_debug: bool | None,
+    enable_runtime_qualification: bool | None,
+    enable_fault_injection: bool | None,
     hifi5_dsp: str | None,
     firmware: str | None = None,
+    mpam: str | None = None,
+    preserve_unspecified: bool = False,
 ) -> tuple[list[tuple[str, str]], Path | None]:
     symbol_types = scan_kconfig_types(kernel_tree)
     available_symbols = set(symbol_types)
     updates: list[tuple[str, str]] = []
     current = parse_existing_config(existing_config) if existing_config is not None else {}
     of_enabled = current.get("CONFIG_OF") == "y" if current else None
+
+    manage_graphics = hardware_profile is not None or graphics_profile is not None
+    manage_audio = hardware_profile is not None or audio_profile is not None
+    hardware_profile = hardware_profile or "full"
+    graphics_profile = graphics_profile or ("auto" if manage_graphics else "none")
+    audio_profile = audio_profile or ("auto" if manage_audio else "none")
+    keep_panel = with_edp is None and all(
+        current.get(f"CONFIG_{symbol}") in ("y", "m") for symbol in EDP_DRIVER_SYMBOLS
+    )
 
     if profile_is_acpi(profile):
         updates.append(("ACPI", "y"))
@@ -2825,9 +2962,9 @@ def build_config_updates(
         profile,
         hardware_profile,
         include_vendor,
-        with_npu,
-        with_edp,
-        with_touchscreen,
+        bool(with_npu),
+        bool(with_edp or (manage_graphics and keep_panel)),
+        bool(with_touchscreen),
         available_symbols,
         graphics_profile,
         audio_profile,
@@ -2861,10 +2998,13 @@ def build_config_updates(
         hardware_profile,
         include_vendor,
         with_npu,
-        with_edp,
+        True if keep_panel else with_edp,
         with_touchscreen,
         graphics_profile,
         audio_profile,
+        manage_graphics,
+        manage_audio,
+        keep_panel,
     ):
         kind = symbol_types.get(symbol)
         if kind not in ("bool", "tristate"):
@@ -2878,9 +3018,26 @@ def build_config_updates(
             updates.append((symbol, value))
             seen.add(symbol)
 
+    if preserve_unspecified and rewrite_existing_driver_states:
+        optional_driver_symbols = (
+            *DISPLAY_DRIVER_SYMBOLS, *GPU_DRIVER_SYMBOLS, *MEDIA_DRIVER_SYMBOLS,
+            *AUDIO_ANALOG_DRIVER_SYMBOLS, *AUDIO_DISPLAY_DRIVER_SYMBOLS,
+            *EDP_DRIVER_SYMBOLS, *TOUCHSCREEN_DRIVER_SYMBOLS,
+            *HIFI5_XAF_DRIVER_SYMBOLS, "SND_SOC_SOF_CIX_SKY1",
+        )
+        for symbol in optional_driver_symbols:
+            if (
+                symbol not in seen and symbol_types.get(symbol) == "tristate"
+                and current.get(f"CONFIG_{symbol}") in ("y", "m")
+            ):
+                updates.append((symbol, tristate_value("tristate", driver_preference, "prefer")))
+                seen.add(symbol)
+
     if prune and existing_config is not None:
         disabled_symbols = list(disabled_symbols_for_profile(profile, include_vendor))
-        for symbol in dynamic_disabled_symbols(current, profile, include_vendor, with_tpm, available_symbols):
+        for symbol in dynamic_disabled_symbols(
+            current, profile, include_vendor, with_tpm is not False, available_symbols
+        ):
             if symbol not in disabled_symbols:
                 disabled_symbols.append(symbol)
         for symbol in disabled_symbols:
@@ -2889,85 +3046,110 @@ def build_config_updates(
                 updates.append((symbol, "n"))
                 seen.add(symbol)
 
-    if acpi_table_upgrade is None:
-        acpi_table_upgrade_updates = [
-            ("ACPI_TABLE_UPGRADE", "n"),
-            ("ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD", "n"),
-        ]
-        for symbol, value in acpi_table_upgrade_updates:
-            if symbol not in seen:
-                updates.append((symbol, value))
-                seen.add(symbol)
-    elif acpi_table_upgrade in ACPI_TABLE_UPGRADE_CHOICES:
-        if acpi_table_upgrade_initramfs_source is None:
-            raise ValueError("missing ACPI table-upgrade initramfs source")
-        acpi_table_upgrade_updates = [
-            ("BLK_DEV_INITRD", "y"),
-            ("ACPI_TABLE_UPGRADE", "y"),
-            ("ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD", "y"),
-            ("INITRAMFS_SOURCE", quote_config_string(acpi_table_upgrade_initramfs_source)),
-        ]
-        acpi_table_upgrade_updates.extend(
-            (symbol, "n") for symbol in INITRAMFS_COMPRESSION_SYMBOLS
-        )
-        acpi_table_upgrade_updates.append(("INITRAMFS_COMPRESSION_NONE", "y"))
-
-        for symbol, value in acpi_table_upgrade_updates:
-            if symbol not in seen:
-                updates.append((symbol, value))
-                seen.add(symbol)
+    current_source = current.get("CONFIG_INITRAMFS_SOURCE", "").removeprefix('"').removesuffix('"')
+    current_profile = packaged_acpi_profile(kernel_tree, current_source)
+    if preserve_unspecified and profile_is_acpi(profile) and acpi_table_upgrade is None:
+        if current_profile and current_profile[0] != profile:
+            raise SystemExit(
+                "error: the existing packaged ACPI list belongs to a different board; "
+                "choose the new '--acpi-table-upgrade' and '--firmware', or use "
+                "'--acpi-table-upgrade off'"
+            )
     else:
-        raise ValueError(f"unknown ACPI table-upgrade mode: {acpi_table_upgrade}")
+        if acpi_table_upgrade in (None, "off"):
+            acpi_table_upgrade_updates = [
+                ("ACPI_TABLE_UPGRADE", "n"),
+                ("ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD", "n"),
+            ]
+            if current_profile:
+                acpi_table_upgrade_updates.append(("INITRAMFS_SOURCE", quote_config_string("")))
+            for symbol, value in acpi_table_upgrade_updates:
+                if symbol not in seen:
+                    updates.append((symbol, value))
+                    seen.add(symbol)
+        elif acpi_table_upgrade in ACPI_TABLE_UPGRADE_CHOICES:
+            if acpi_table_upgrade_initramfs_source is None:
+                raise ValueError("missing ACPI table-upgrade initramfs source")
+            acpi_table_upgrade_updates = [
+                ("BLK_DEV_INITRD", "y"),
+                ("ACPI_TABLE_UPGRADE", "y"),
+                ("ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD", "y"),
+                ("INITRAMFS_SOURCE", quote_config_string(acpi_table_upgrade_initramfs_source)),
+            ]
+            acpi_table_upgrade_updates.extend(
+                (symbol, "n") for symbol in INITRAMFS_COMPRESSION_SYMBOLS
+            )
+            acpi_table_upgrade_updates.append(("INITRAMFS_COMPRESSION_NONE", "y"))
 
-    packaged_archive = False
-    if symbol_types.get(ORION_PACKAGED_UPGRADE_SYMBOL) == "bool":
-        packaged_archive = uses_orion_packaged_acpi_archive(
-            kernel_tree,
-            profile,
-            firmware,
-            acpi_table_upgrade,
-            acpi_table_upgrade_initramfs_source,
-        )
-        updates.append((ORION_PACKAGED_UPGRADE_SYMBOL, "y" if packaged_archive else "n"))
+            for symbol, value in acpi_table_upgrade_updates:
+                if symbol not in seen:
+                    updates.append((symbol, value))
+                    seen.add(symbol)
+        else:
+            raise ValueError(f"unknown ACPI table-upgrade mode: {acpi_table_upgrade}")
 
-    for board, family, guard in (
-        ("o6-acpi", "1.2", "ACPI_CIX_O6_FW12_UPGRADE_GUARD"),
-        ("o6-acpi", "1.3", "ACPI_CIX_O6_FW13_UPGRADE_GUARD"),
-        ("o6n-acpi", "1.2", "ACPI_CIX_O6N_FW12_UPGRADE_GUARD"),
-    ):
-        if symbol_types.get(guard) == "bool":
-            guarded_full = profile == board and firmware == family and acpi_table_upgrade == "dsdt"
-            updates.append((guard, "y" if guarded_full else "n"))
+        packaged_archive = False
+        if symbol_types.get(ORION_PACKAGED_UPGRADE_SYMBOL) == "bool":
+            packaged_archive = uses_orion_packaged_acpi_archive(
+                kernel_tree,
+                profile,
+                firmware,
+                acpi_table_upgrade,
+                acpi_table_upgrade_initramfs_source,
+            )
+            updates.append((ORION_PACKAGED_UPGRADE_SYMBOL, "y" if packaged_archive else "n"))
 
-    for board in ("o6", "o6n"):
-        for family in ("1.2", "1.3"):
-            guard = f"ACPI_CIX_{board.upper()}_FW{family.replace('.', '')}_SUPPLEMENTAL_GUARD"
+        for board, family, guard in (
+            ("o6-acpi", "1.2", "ACPI_CIX_O6_FW12_UPGRADE_GUARD"),
+            ("o6-acpi", "1.3", "ACPI_CIX_O6_FW13_UPGRADE_GUARD"),
+            ("o6n-acpi", "1.2", "ACPI_CIX_O6N_FW12_UPGRADE_GUARD"),
+        ):
             if symbol_types.get(guard) == "bool":
-                selected = (
-                    packaged_archive and acpi_table_upgrade == "ssdt"
-                    and profile == f"{board}-acpi" and firmware == family
-                )
-                updates.append((guard, "y" if selected else "n"))
+                guarded_full = profile == board and firmware == family and acpi_table_upgrade == "dsdt"
+                updates.append((guard, "y" if guarded_full else "n"))
+
+        for board in ("o6", "o6n"):
+            for family in ("1.2", "1.3"):
+                guard = f"ACPI_CIX_{board.upper()}_FW{family.replace('.', '')}_SUPPLEMENTAL_GUARD"
+                if symbol_types.get(guard) == "bool":
+                    selected = (
+                        packaged_archive and acpi_table_upgrade == "ssdt"
+                        and profile == f"{board}-acpi" and firmware == family
+                    )
+                    updates.append((guard, "y" if selected else "n"))
 
     diagnostic_updates: dict[str, str] = {}
-    for profile_updates in (
-        kernel_memory_debug_updates(
-            available_symbols,
+    preserve_diagnostics: set[str] = set()
+    slub_can_disable = slub_debug_can_be_disabled(
+        kernel_tree,
+        current.get("CONFIG_EXPERT") == "y" or enable_runtime_qualification is True,
+    )
+    for enabled, profile_updates in (
+        (
             enable_kernel_memory_debug,
-            slub_debug_can_be_disabled(
-                kernel_tree,
-                current.get("CONFIG_EXPERT") == "y"
-                or enable_runtime_qualification,
+            kernel_memory_debug_updates(
+                available_symbols, enable_kernel_memory_debug is not False, slub_can_disable
             ),
         ),
-        runtime_qualification_updates(available_symbols, enable_runtime_qualification),
-        fault_injection_updates(available_symbols, enable_fault_injection),
+        (
+            enable_runtime_qualification,
+            runtime_qualification_updates(available_symbols, enable_runtime_qualification is not False),
+        ),
+        (
+            enable_fault_injection,
+            fault_injection_updates(available_symbols, enable_fault_injection is not False),
+        ),
     ):
         for symbol, value in profile_updates:
-            if value == "y" or diagnostic_updates.get(symbol) != "y":
+            if enabled is None:
+                if value == "y" and current.get(f"CONFIG_{symbol}") in ("y", "m"):
+                    preserve_diagnostics.add(symbol)
+            elif value == "y" or diagnostic_updates.get(symbol) != "y":
                 diagnostic_updates[symbol] = value
 
     for symbol, value in diagnostic_updates.items():
+        if value == "n" and symbol in preserve_diagnostics:
+            continue
         if symbol in seen:
             for index, (existing_symbol, _) in enumerate(updates):
                 if existing_symbol == symbol:
@@ -2988,7 +3170,11 @@ def build_config_updates(
             and current.get("CONFIG_ARM64_64K_PAGES") == "y",
             current,
         ),
-        hifi5_dsp_updates(symbol_types, driver_preference, hifi5_dsp, current),
+        hifi5_dsp_updates(
+            symbol_types, driver_preference, hifi5_dsp, current,
+            rewrite_existing_driver_states,
+        ) if hifi5_dsp is not None or not preserve_unspecified else (),
+        mpam_updates(kernel_tree, profile, mpam),
     ):
         for symbol, value in profile_updates:
             if symbol in seen:
@@ -3026,6 +3212,7 @@ def render_config_fragment(
     enable_fault_injection: bool,
     hifi5_dsp: str | None,
     detected_npu_abi: str,
+    mpam: str | None = None,
 ) -> str:
     updates, prune_source = build_config_updates(
         kernel_tree=kernel_tree,
@@ -3049,6 +3236,7 @@ def render_config_fragment(
         enable_fault_injection=enable_fault_injection,
         hifi5_dsp=hifi5_dsp,
         firmware=firmware,
+        mpam=mpam,
     )
     fragment_lines = [
         f"# Generated CIX/Radxa Orion config fragment for {profile}",
@@ -3078,14 +3266,16 @@ def render_config_fragment(
         (
             f"# eDP panel support: {'enabled' if with_edp or with_touchscreen else 'disabled'}",
             f"# touchscreen support: {'enabled' if with_touchscreen else 'disabled'}",
-            f"# ACPI table-upgrade mode: {acpi_table_upgrade or 'disabled'}",
-            f"# HiFi5 DSP interface: {hifi5_dsp or 'excluded'}",
+            f"# ACPI table-upgrade mode: {acpi_table_upgrade or 'off'}",
+            f"# HiFi5 DSP interface: {hifi5_dsp or 'off'}",
             f"# kernel memory debug profile: {'enabled' if enable_kernel_memory_debug else 'disabled'}",
             f"# runtime qualification profile: {'enabled' if enable_runtime_qualification else 'disabled'}",
             f"# fault injection profile: {'enabled' if enable_fault_injection else 'disabled'}",
         )
     )
-    if acpi_table_upgrade is not None:
+    if mpam is not None:
+        fragment_lines.append(f"# MPAM and resctrl: {mpam}")
+    if acpi_table_upgrade in ACPI_TABLE_UPGRADE_CHOICES:
         fragment_lines.append(
             f"# ACPI table-upgrade initramfs: {acpi_table_upgrade_initramfs_source}"
         )
@@ -3186,6 +3376,11 @@ def main() -> int:
     available_symbols = scan_kconfig_symbols(kernel_tree)
     target_config = args.target_config.resolve() if args.target_config else None
     if args.mode in ("fragment", "update"):
+        if args.acpi_table_upgrade in ACPI_TABLE_UPGRADE_CHOICES:
+            args.acpi_table_upgrade_initramfs_source = resolve_acpi_initramfs_source(
+                kernel_tree, args.board_profile, args.firmware, args.acpi_table_upgrade,
+                args.acpi_table_upgrade_initramfs_source,
+            )
         detected_npu_abi = validate_npu_abi(kernel_tree, args.require_npu_abi)
         if args.require_npu_abi != "auto":
             detected_npu_abi = args.require_npu_abi
@@ -3216,6 +3411,7 @@ def main() -> int:
             enable_fault_injection=args.enable_fault_injection,
             hifi5_dsp=args.enable_hifi5_dsp,
             detected_npu_abi=detected_npu_abi,
+            mpam=args.mpam,
         )
         sys.stdout.write(fragment)
         return 0
@@ -3246,6 +3442,8 @@ def main() -> int:
             enable_fault_injection=args.enable_fault_injection,
             hifi5_dsp=args.enable_hifi5_dsp,
             firmware=args.firmware,
+            mpam=args.mpam,
+            preserve_unspecified=True,
         )
         updated = apply_updates_to_config(original, updates, args.board_profile)
         diff = "".join(

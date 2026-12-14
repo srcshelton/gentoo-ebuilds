@@ -77,14 +77,7 @@ CIX_CORE_PATCHES=(
 )
 
 pkg_setup() {
-	ewarn
-	ewarn "${CATEGORY}/${PN} is *not* supported by the Gentoo Kernel Project in"
-	ewarn "any way."
-	ewarn "If you need support, please contact the Radxa/CIX developers"
-	ewarn "directly."
-	ewarn "Do *not* open bugs in Gentoo's bugzilla unless you have issues with"
-	ewarn "the ebuilds. Thank you."
-	ewarn
+	ewarn "This Orion kernel is maintained by the overlay. Report ebuild issues there."
 
 	kernel-2_pkg_setup
 }
@@ -844,6 +837,9 @@ src_install() {
 	fi
 	mv "${ED}/usr/src/linux-${CKV}" "${ED%"/"}/${kernel_dir#"/"}" || die
 
+	insinto "${kernel_dir}"
+	doins "${FILESDIR}/kconfig_update.py"
+
 	# Preserve the applied questioned-policy selection in source and binpkgs.
 	insinto "${kernel_dir}/cix-patch-policy"
 	for policy_marker in cix-dptx-extra-stream-clock-policy; do
@@ -906,44 +902,22 @@ src_install() {
 pkg_postinst() {
 	kernel-2_pkg_postinst
 
+	local linux_dir="linux-${PV%_p*}-cix"
+	if [[ "${PR:-r0}" != r0 ]]; then
+		linux_dir="${linux_dir}-${PR}"
+	fi
+
+	elog "Kernel sources installed. Configure, build and select the kernel as usual."
+	elog "Orion configuration helper (Python 3):"
+	elog "  python3 /usr/src/${linux_dir}/kconfig_update.py --help"
+
 	if use acpi-table-upgrade; then
-		local linux_dir="linux-${PV%_p*}-cix"
-		local selected_profile='initramfs'
-
-		if [[ "${PR:-"r0"}" != 'r0' ]]; then
-			linux_dir="linux-${PV%_p*}-cix-${PR}"
-		fi
-		if use acpi-table-upgrade-dsdt; then
-			selected_profile='initramfs-dsdt'
-		fi
-
-		elog
-		elog "ACPI table-upgrade sources and compiled AML profiles were"
-		elog "installed under /usr/src/${linux_dir}/cix-acpi-table-upgrade."
-		elog
-		elog "Firmware-specific board initramfs source lists are installed at:"
-		elog "  /usr/src/${linux_dir}/cix-acpi-table-upgrade/o6/1.2/${selected_profile}.list"
-		elog "  /usr/src/${linux_dir}/cix-acpi-table-upgrade/o6n/1.2/${selected_profile}.list"
-		elog "  /usr/src/${linux_dir}/cix-acpi-table-upgrade/o6/1.3/${selected_profile}.list"
-		elog "  /usr/src/${linux_dir}/cix-acpi-table-upgrade/o6n/1.3/initramfs.list"
-		elog
-		if use acpi-table-upgrade-dsdt; then
-			elog "The O6 1.3 firmware profile includes an O6 DSDT list;"
-			elog "O6N 1.3 remains SSDT-only until an O6N 1.3 DSDT"
-			elog "is qualified."
-			elog
-		fi
-		elog "The unversioned board-specific list paths are retained as"
-		elog "firmware 1.2 aliases."
-		elog "The historical top-level list paths are retained as O6"
-		elog "firmware 1.2 aliases."
-		elog
-		elog "To build them into the kernel, enable the built-in initramfs"
-		elog "ACPI override options and set CONFIG_INITRAMFS_SOURCE to one"
-		elog "of the firmware-specific board lists, for example:"
-		elog "  /usr/src/linux/cix-acpi-table-upgrade/o6/1.2/${selected_profile}.list"
-		elog "  /usr/src/linux/cix-acpi-table-upgrade/o6/1.3/${selected_profile}.list"
-		elog "Keep /usr/src/linux pointing at this source tree before building."
+		elog "Optional ACPI corrections can improve device detection and power management."
+		elog "Select a profile with the helper before building. This does not flash firmware."
+		elog "Choose the exact board and firmware family. O6N 1.3 uses SSDT-only."
+		elog "For profile choices and instructions, see"
+		elog "  /usr/src/${linux_dir}/cix-acpi-table-upgrade/ACPI_TABLE_UPGRADE.md"
+		elog "To boot with native ACPI for recovery, add acpi_table_upgrade=off."
 	fi
 
 	if use symlink; then

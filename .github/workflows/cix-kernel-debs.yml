@@ -232,17 +232,10 @@ jobs:
               raise SystemExit("Manifest retains the removed Sky1 archive")
           PY
 
-          bash -n .github/scripts/cix-sources/qualify-usb-arm64.sh
-          bash -n \
-            .github/scripts/fetch-ubuntu-configs.sh \
-            .github/scripts/restore-cix-external-inputs.sh \
-            .github/scripts/validate-cix-configs.sh \
-            .github/scripts/cix-headers/validate-cix-headers.sh \
-            .github/scripts/cix-sources/create-patched-kernel.sh \
-            .github/scripts/cix-sources/validate-cix-uapi.sh
-          bash -n \
-            sys-kernel/cix-headers/cix-headers-*.ebuild \
-            sys-kernel/cix-sources/cix-sources-*.ebuild
+          for input in .github/scripts/*.sh .github/scripts/cix-{sources,headers}/*.sh \
+              sys-kernel/cix-{headers,sources}/*.ebuild; do
+            bash -n "$input"
+          done
           shellcheck -x \
             .github/scripts/fetch-ubuntu-configs.sh \
             .github/scripts/restore-cix-external-inputs.sh \
@@ -1232,9 +1225,11 @@ jobs:
               fi
             fi
 
-            install -D -m 0755 \
+            image_package="$(dpkg-deb -f "${image_deb}" Package)"
+            [[ $image_package == linux-image-* && $image_package != */* ]]
+            install -D -m 0644 \
               "${GITHUB_WORKSPACE}/sys-kernel/cix-sources/files/kconfig_update.py" \
-              "${package_root}/usr/local/bin/kconfig_update.py"
+              "${package_root}/usr/share/${image_package}/kconfig_update.py"
 
             python3 - "${package_root}/DEBIAN/control" <<'PY'
           import sys

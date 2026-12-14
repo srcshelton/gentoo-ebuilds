@@ -1,50 +1,51 @@
 # ACPI table upgrades for Radxa Orion O6 and O6N
 
-Linux can load supplemental or replacement ACPI tables from its initramfs.
-This package uses that standard mechanism to correct firmware descriptions and
-expose hardware which Linux can otherwise misconfigure or fail to enumerate.
-It does not modify or flash the board firmware.
+ACPI table upgrades help Linux discover and use devices on the Radxa Orion O6
+and O6N. Supplemental profiles supply missing board resources, thermal
+management and power descriptions. Full profiles also correct PCIe, USB and
+selected display and audio descriptions. Linux loads the tables at boot
+using its initramfs. Your regular bootloader and installed firmware are all
+that is required. [Linux ACPI table override documentation](https://docs.kernel.org/admin-guide/acpi/initrd_table_override.html).
 
-The profiles in this package target [Radxa Orion O6](https://docs.radxa.com/en/orion/o6)
-and [O6N](https://docs.radxa.com/en/orion/o6n) boards. The maintained
-stock firmware baselines are **1.2.4** for `1.2` (`fw1.2`) and **1.3.2**
-for `1.3` (`fw1.3`). The 1.3 replacement DSDT was derived from 1.3.1.
-The published 1.3.1 and 1.3.2 DSDTs are byte-identical on each board, as
-are the O6N board SSDTs. The O6 full board SSDT incorporates the shared
-RTS5453 interrupts from 1.3.2. Firmware 1.3.0 has a different DSDT and
-board resources. The supplemental admission checks below also cover stock
-point releases with a verified combination of native AML tables.
-The version-family selector in `kconfig_update.py` also accepts custom
-version strings. Confirm the actual ACPI layout before selecting a profile.
-Custom firmware that already supplies these corrections normally
-needs table upgrades disabled. Stock-order CPU/PPTT and SCMI replacements
-require stock CPU numbering.
+1. Identify the board and installed firmware. Match `o6` or `o6n` and
+   `1.2` or `1.3`. O6N firmware 1.3 uses SSDT-only.
+2. On [Debian or Ubuntu](#using-pre-built-debian-or-ubuntu-packages), install
+   the corresponding image with the profile already embedded. On
+   [Gentoo](#using-the-gentoo-package), use the configuration helper to select
+   an installed profile before building your kernel. The USE flags make the
+   profiles available. They do not enable them in an existing configuration.
+3. Keep a working kernel in the boot menu. You can start the new kernel with
+   native ACPI for one boot using [`acpi_table_upgrade=off`](#boot-time-controls).
+   Check the boot log to see which tables Linux accepted.
 
-The 1.3 profiles leave the stock IORT unchanged, including its absence of PCIe
-SMMU mappings. The kernel mechanism is described in the
-[Linux ACPI initrd table override documentation](https://docs.kernel.org/admin-guide/acpi/initrd_table_override.html).
+The stock full-profile baselines are **1.2.4** for `1.2` and **1.3.2** for
+`1.3`. The packaged 1.3 replacement DSDT was derived from 1.3.1. Stock 1.3.1
+and 1.3.2 have byte-identical DSDTs on each board and matching O6N board
+SSDTs. The O6 full board SSDT includes the shared RTS5453 interrupts from
+1.3.2. Stock 1.3.0 has a different DSDT and board resources. The supplemental
+profiles cover additional stock revisions when their native table checks
+pass. Table presence depends on the boot's actual firmware composition.
 
-> **Warning:** Select the exact board and firmware family. A table compiled for
-> the wrong board or firmware can hide devices, describe incorrect resources,
-> or prevent boot. Keep a known-good kernel and use `acpi_table_upgrade=off`
-> for a recovery boot.
+If custom firmware already provides board fixes or changes CPU numbering,
+start with native ACPI. The automatic checks below explain when a packaged
+profile can coexist with the active firmware. Stock-order CPU/PPTT and SCMI
+replacement tables require stock CPU numbering.
 
 ## Available profiles
 
 An SSDT-only profile adds narrowly scoped supplemental tables. A full profile
 contains the same SSDTs plus replacement tables such as DSDT, PPTT, the O6
 board SSDT, and optionally IORT. It also adds the Cadence xHCI overlay.
-Use a full profile only for the board and firmware shown.
+Match the full profile to the board and firmware shown.
 
 On Linux 7.2 and 7.3, the O6/O6N firmware-1.2 full profile also contains one
 `MPAM.aml` table describing the DSU-120 cache-allocation controller. Linux's
 [arm64 MPAM documentation](https://docs.kernel.org/arch/arm64/mpam.html)
 describes the architecture support and its use of the
 [resctrl interface](https://docs.kernel.org/filesystems/resctrl.html).
-The table is inert when `CONFIG_ARM64_MPAM` is disabled. Linux 7.3 also
-requires `CONFIG_ARM64_MPAM_DRIVER` and `CONFIG_ACPI_MPAM` to enumerate
-this ACPI-described controller. Enable `CONFIG_RESCTRL_FS` to use the
-resctrl interface, then follow the checks below.
+The table is inert without the MPAM driver. Use `--mpam on` to request
+the driver and filesystem, then follow the [MPAM
+checks](#using-mpam).
 
 | Board and firmware | SSDT-only profile | Full profile | Profile embedded in GitHub `.deb` packages |
 | --- | --- | --- | --- |
@@ -131,16 +132,10 @@ firmware-selected values in place. The full profiles contain fixed snapshots:
 | `\_SB.GNVA`, `\_SB.GNVL` | Firmware-allocated ACPI NVS address and length. AML reads this block for device availability, USB roles, PCIe and CPU idle settings. | Address `0xfffe0000`, length `0x4d` in each replacement DSDT |
 
 Firmware allocates the NVS block below 4 GiB with `AllocateMaxAddress`, so
-its address depends on the memory map of each boot. The maintained full
-packages (Debian revision `-2` on Linux 6.18.66 and 7.3.7) use a per-profile
-guard to check the boot-native ACPI tables and an EFI ACPI NVS descriptor
+its address depends on the memory map of each boot. The maintained full packages use a per-profile guard to check the boot-native ACPI tables and an EFI ACPI NVS descriptor
 covering all 77 bytes. On a mismatch the kernel logs
-`Table Upgrade: <profile> full skipped` and keeps native ACPI. An earlier
-read-only capture on stock O6 firmware 1.2.4 matched all four values for
-that boot. For an independent admission check, capture the native ACPI
-tables and EFI memory map for the intended board, firmware and settings as
-described in the [O6 boot checks](../../../.github/scripts/cix-sources/O6_BOOT_CHECKS.md).
-Use a verified fallback when full-profile compatibility remains unresolved.
+`Table Upgrade: <profile> full skipped` and keeps native ACPI. Use the known-good kernel or the matching stock/native
+configuration if the full profile is skipped. The boot log reports why.
 
 On a native DSDT, the kernel respects the DVFS and clock child statuses
 when `SCMS` is present. Enable **ACPI SCMI** in UEFI if those protocols are
@@ -149,145 +144,108 @@ handles zero-status children on firmware without that policy object.
 
 ## Using pre-built Debian or Ubuntu packages
 
-The GitHub workflow selects the full profile for O6 firmware 1.2 and 1.3
-and O6N firmware 1.2. O6N firmware 1.3 uses SSDT-only. The selection applies
-to both supported kernel lines and page sizes. The workflow embeds the
-selected AML files in the kernel image through
-`CONFIG_INITRAMFS_SOURCE`. Installing the matching `linux-image` package is
-therefore sufficient; do not copy AML files into the distribution initramfs or
-run the [ACPICA `iasl` compiler](https://github.com/acpica/acpica) separately.
+Install the single image for your physical board and firmware family. The
+built-in profiles use full for O6 firmware 1.2 and 1.3 and O6N firmware 1.2,
+and SSDT-only for O6N firmware 1.3. Both page sizes use the same tables. Linux
+boots with the selected profile automatically if the firmware passes the
+boot-time checks. The `fw1.2` full packages include both IORT transformations.
+The Linux 7.3 full firmware-1.2 profile also supplies the MPAM table.
 
-Package names encode the board, ACPI interface, firmware family, page-size
-flavour, and kernel. Choose `o6` or `o6n` for the physical board, `fw1.2` or
-`fw1.3` for the installed Radxa firmware family, and `arm64` unless a 64 KiB
-page kernel (`arm64-64k`) is explicitly required. For example,
-`linux-image-6.18.67-cix-o6-acpi-fw1.2-arm64_6.18.67-1_arm64.deb` contains the
-O6 firmware-1.2 full profile. These images require an ACPI-configured board.
-The 1.2 packages include both IORT transformations, and the Linux 7.3
-full 1.2 profiles include MPAM. Identify CI artifacts by workflow run and
-source commit, since the same package name and version can recur in
-different builds.
-
-Keep the distribution kernel installed and extract the assembled
-`cix-kernel-debs` artifact. Install the image for the selected board and
-firmware family using the distribution’s ordinary package and boot procedure:
+For example, for O6 firmware 1.3 with the standard 4 KiB page size:
 
 ```sh
 sudo apt install ./linux-image-6.18.67-cix-o6-acpi-fw1.3-arm64_6.18.67-1_arm64.deb
 ```
 
-If external-module headers are needed, install the matching flavour package
-and its common headers package together:
-
-```sh
-sudo apt install ./linux-headers-6.18.67-cix-common_6.18.67-1_arm64.deb \
-  ./linux-headers-6.18.67-cix-o6-acpi-fw1.3-arm64_6.18.67-1_arm64.deb
-```
-
-The assembled artifact contains all variants; avoid broad installation
-wildcards. It also contains one verified `linux-libc-dev` package per kernel,
-shared across boards, page sizes, and firmware families.
+Keep the distribution kernel available. For filenames, downloads and
+external module headers, see [installing on Debian or Ubuntu](README.md#installing-on-debian-or-ubuntu).
+The image also supplies `/usr/share/<linux-image-package>/kconfig_update.py` if you later build
+from source. Booting the image needs only the usual package and boot steps.
 
 ### Orion HiFi5 memory ownership
 
-On Linux 6.18.67 and 7.3.8, the raw and compressed EFI stubs check the firmware
-handoff. On identified Orion firmware with the legacy layout they can claim the
-34 MiB aperture at `0xcde00000–0xcfffffff` before relocating the kernel.
-A recognised firmware reservation is preserved. The native 1.3 layout covers
-50 MiB at `0xcde00000–0xd0ffffff`. On identified 1.3 EFI firmware, an
-all-conventional map leaves the DSP disabled even with the stock DT roles.
+Linux continues to boot if firmware does not hand over a usable HiFi5 memory
+region. In that case the kernel leaves the affected remoteproc, SOF and DSP DMA
+heap disabled. This applies independently of the selected ACPI profile and
+leaves ordinary HDA and display audio on their own driver paths.
 
-The EFI claim establishes ownership from the point when it succeeds. On stock
-O6 BIOS 1.2.4 the early firmware releases the HiFi5 interconnect reset. There
-is no recorded conflicting DSP access before Linux starts. With a conventional
-DT handoff, Linux can recognise the original DSP-specific reserved-memory
-regions. Existing kernel, initrd and foreign reservations take precedence.
+On Linux 6.18.67 and 7.3.8, the kernel EFI stub checks the firmware memory map
+and preserves a recognised reservation. For an eligible Orion legacy boot
+it can claim the 34 MiB aperture at `0xcde00000–0xcfffffff` before kernel
+relocation. The firmware 1.3 layout has a 50 MiB aperture at
+`0xcde00000–0xd0ffffff`. On identified firmware 1.3, an all-conventional map
+leaves HiFi5 disabled even with the stock DT reservations. Linux also checks
+existing kernel, initrd and foreign allocations. The legacy claim establishes
+ownership from the successful claim onward. Stock O6 1.2.4 early firmware
+releases the HiFi5 interconnect reset; the kernel check cannot establish
+pre-claim transaction history.
 
-Early arm64 setup checks the memory map and boot allocations before admitting
-HiFi5. An unsafe or unverifiable aperture disables the affected remoteproc,
-SOF and DSP DMA-heap paths. Linux continues booting. ACPI table upgrades describe
-devices and resources. The memory ownership check applies independently of
-which ACPI tables Linux loads.
-
-The Debian builds supply XAF as a loadable remoteproc driver. Loading it
-registers the DSP for userspace to start explicitly. To run without XAF,
-leave the module unloaded or use ordinary module blacklisting. Stop the DSP
-and release its consumers before unloading. On 7.3, builders can select
-the alternative SOF owner with `--enable-hifi5-dsp sof`; SOF starts its
-firmware when its driver binds. See the [driver and firmware guide](README.md).
-
-
-Do not install the artifact's `linux-libc-dev` merely to test the kernel; that
-would replace the system-wide userspace headers. Confirm that the bootloader
-still offers the known-good distribution kernel before selecting the CIX image.
-
-The image package also installs `/usr/local/bin/kconfig_update.py` for users
-who later configure a kernel source tree. It is not needed merely to boot the
-pre-built kernel.
-
-If the firmware does not retain the supported stock ACPI layout, make the
-first boot with `acpi_table_upgrade=off`. A matching board name alone is not
-proof that an alternative firmware publishes compatible ACPI namespaces and
-resources.
+The maintained Debian kernels include XAF as a remoteproc module. It
+registers a DSP that XAF userspace starts explicitly. To boot without the DSP,
+leave `cix_dsp_rproc` unloaded or blacklist it using ordinary module controls.
+Stop the DSP and release its consumers before unloading it. Gentoo builders can
+choose `--enable-hifi5-dsp off` at configuration time. Selecting XAF or SOF
+sets the DSP owner in the kernel configuration. SOF starts firmware on bind
+and requires compatible firmware, the codec-free topology on O6, and
+`txdb`/`rxdb` resources. The maintained full DSDTs or an equivalent native or
+user-supplied table can provide those resources. Ordinary EFI kernel boot
+uses the kernel's own checks.
 
 ## Using the Gentoo package
 
-The relevant USE flags are:
+The default USE flags supply these corrections for your build. Activate them
+by configuring one ACPI profile and building the kernel.
 
 | USE flag | Effect |
 | --- | --- |
-| `acpi-table-upgrade` | Compiles and installs every SSDT-only board/firmware profile. |
-| `acpi-table-upgrade-dsdt` | Also builds every supported full profile. Requires `acpi-table-upgrade`. |
-| `acpi-table-upgrade-iort-httu` | Adds HTTU attributes to IORT in firmware-1.2 full profiles. |
-| `acpi-table-upgrade-iort-msi` | Adds or validates ITS mappings in IORT in firmware-1.2 full profiles. |
+| `acpi-table-upgrade` | Compiles and installs SSDT-only profiles for board resources, thermal and power management. |
+| `acpi-table-upgrade-dsdt` | Also supplies full profiles for supported boards and firmware, with corrected PCIe, USB, display and audio descriptions. Requires `acpi-table-upgrade`. |
+| `acpi-table-upgrade-iort-httu` | Adds HTTU attributes to the optional PCIe SMMU IORT in firmware-1.2 full profiles. |
+| `acpi-table-upgrade-iort-msi` | Adds or validates ITS mappings in the optional IORT in firmware-1.2 full profiles. |
+| `radxa-menu` | Adds the Orion board and device selection menus. |
 
-All four flags are enabled by default. The two IORT flags have no effect on an
-SSDT-only profile or a firmware-1.3 profile.
+For SSDT-only packages, leave `acpi-table-upgrade` enabled and disable
+`acpi-table-upgrade-dsdt`. The IORT flags affect only firmware-1.2 full
+profiles. With `acpi-table-upgrade` enabled, the source taxonomy and built
+lists live under the selected source tree's `cix-acpi-table-upgrade/`.
 
-Compile only the SSDT-only payload profiles with:
-
-```sh
-USE="acpi-table-upgrade -acpi-table-upgrade-dsdt" \
-  emerge sys-kernel/cix-sources
-```
-
-Build the full set of supported profiles with:
-
-```sh
-USE="acpi-table-upgrade acpi-table-upgrade-dsdt" \
-  emerge sys-kernel/cix-sources
-```
-
-The ebuild always installs the complete ACPI source taxonomy for inspection and
-future builds. The USE flags control which payload profiles and generated
-source lists are compiled and installed beneath:
-
-```text
-/usr/src/linux-<version>-cix[-rN]/cix-acpi-table-upgrade/
-```
-
-Installing those files does not activate a profile. Kernel configuration must
-select one source list:
+The helper selects a list from the matching kernel source tree. For manual
+configuration, choose one path relative to `/usr/src/linux/cix-acpi-table-upgrade/`:
 
 | Board/firmware | SSDT-only list | Full-profile list |
 | --- | --- | --- |
-| O6 1.2 | `/usr/src/linux/cix-acpi-table-upgrade/o6/1.2/initramfs.list` | `/usr/src/linux/cix-acpi-table-upgrade/o6/1.2/initramfs-dsdt.list` |
-| O6 1.3 | `/usr/src/linux/cix-acpi-table-upgrade/o6/1.3/initramfs.list` | `/usr/src/linux/cix-acpi-table-upgrade/o6/1.3/initramfs-dsdt.list` |
-| O6N 1.2 | `/usr/src/linux/cix-acpi-table-upgrade/o6n/1.2/initramfs.list` | `/usr/src/linux/cix-acpi-table-upgrade/o6n/1.2/initramfs-dsdt.list` |
-| O6N 1.3 | `/usr/src/linux/cix-acpi-table-upgrade/o6n/1.3/initramfs.list` | Not available |
+| O6 1.2 | `o6/1.2/initramfs.list` | `o6/1.2/initramfs-dsdt.list` |
+| O6 1.3 | `o6/1.3/initramfs.list` | `o6/1.3/initramfs-dsdt.list` |
+| O6N 1.2 | `o6n/1.2/initramfs.list` | `o6n/1.2/initramfs-dsdt.list` |
+| O6N 1.3 | `o6n/1.3/initramfs.list` | Unavailable |
 
-Compatibility aliases beneath `o6/` and `o6n/` select the corresponding
-firmware-1.2 lists; the top-level `initramfs.list` and
-`initramfs-dsdt.list` aliases select O6 firmware 1.2. New configurations
-should use the explicit board/firmware paths above so the selection remains
-clear when another profile is added.
-
-Keep `/usr/src/linux` pointing at the source tree being built. This stable path
-also works for out-of-tree builds using `O=...`.
+Unversioned board paths remain aliases for firmware 1.2. Top-level lists select
+O6 firmware 1.2. Use an explicit board/firmware path in new configurations and
+keep `/usr/src/linux` pointing to the chosen source tree. With an out-of-tree
+build, the list stays in the source tree and `.config` stays in the build tree.
 
 ## Kernel configuration
 
-The required kernel options are:
+Start with a working configuration and use the installed helper. For example,
+preview the O6N SSDT-only profile on firmware 1.3:
+
+```sh
+python3 /usr/src/linux/kconfig_update.py \
+  --mode update --kernel-tree /usr/src/linux \
+  --board-profile o6n-acpi --firmware 1.3 --cix-patches yes \
+  --acpi-table-upgrade ssdt /usr/src/linux/.config
+```
+
+Add `--apply` to write the change, then run `olddefconfig` for your build
+before compiling. Use `dsdt` for an available full profile or `off` to
+configure a native-table boot. If you select `--firmware auto`, run the
+helper on the target board so it can identify the board and firmware from
+local DMI. Use an explicit family for other machines. The standalone
+`create-patched-kernel.sh` defaults to `dsdt` and takes
+`--acpi-table-profile ssdt` when you want SSDT-only output.
+
+The helper can also generate a fragment. For manual built-in configuration,
+set the following options and select the source list from the matching tree:
 
 ```text
 CONFIG_BLK_DEV_INITRD=y
@@ -297,61 +255,19 @@ CONFIG_INITRAMFS_COMPRESSION_NONE=y
 CONFIG_INITRAMFS_SOURCE="/usr/src/linux/cix-acpi-table-upgrade/<board>/<firmware>/<profile>.list"
 ```
 
-`kconfig_update.py` can produce a fragment or update an existing `.config`.
-Specify the firmware family explicitly when cross-building. The default
-`--firmware auto` infers the family for either upgrade profile from local
-DMI/sysfs data and falls back to 1.2 with a warning if detection fails.
-Check the installed point release, board and firmware settings before using
-a full profile.
+For maintained kernels, apply the matching packaged profile's admission
+settings when selecting a distributed list. Use the helper to select the
+compatible guard and related options. For custom AML, use a separate
+[external archive](#boot-time-controls) or a deliberately configured
+custom built-in archive on a kernel with the packaged-profile guards disabled.
 
-The standalone `create-patched-kernel.sh` helper defaults to the full DSDT
-profile when compiling ACPI tables. Use `--acpi-table-profile ssdt` to
-request SSDT-only output, including for O6N firmware 1.3. To configure the
-full profile on stock O6 firmware 1.2.4:
-
-```sh
-python3 /path/to/gentoo-ebuilds/sys-kernel/cix-sources/files/kconfig_update.py \
-  --mode update \
-  --kernel-tree /usr/src/linux \
-  --board-profile o6-acpi \
-  --hardware-profile full \
-  --with-npu \
-  --firmware 1.2 \
-  --cix-patches yes \
-  --acpi-table-upgrade dsdt \
-  --apply \
-  /path/to/.config
-```
-
-Use `o6n-acpi` for O6N. The full profile is available for O6 and for
-O6N firmware 1.2. `--hardware-profile` controls kernel driver
-breadth independently of the ACPI payload: use `server`, `desktop`, or `full`.
-`--graphics-profile` can override its graphics/media breadth, while
-`--audio-profile` chooses analog HDA, display audio, both, or neither. The
-default audio mode follows the resolved display selection and an explicit
-display-audio request enables its display pipeline. The NPU is selected
-separately with `--with-npu`; internal eDP panel and touchscreen support use
-`--with-edp` and `--with-touchscreen` respectively.
-The touchscreen choice currently prepares the upstream
-[Goodix driver](https://github.com/torvalds/linux/blob/v7.1/drivers/input/touchscreen/goodix.c)
-only. The documented O6 panel is a GT911 on firmware-selectable I2C2, but no
-retained table-upgrade profile creates that child and O6N has no equivalent
-board wiring; selecting the option therefore does not by itself make a
-touchscreen appear.
-
-The dedicated O6 touchscreen connector shares its I2C2 data and clock nets
-with header pins 27/28. They are not independent GPIOs while I2C2 is active.
-The table upgrades do not invent missing electrical PinGroup data for header
-functions such as I2C4; those lines are excluded from the conservative GPIO
-Aggregator profile until their complete producer contract can be sourced and
-qualified.
-
-To prepare a kernel for DSU cache partitioning, select the firmware-1.2
-`dsdt` profile and enable `CONFIG_ARM64_MPAM=y` and `CONFIG_RESCTRL_FS=y`.
-On Linux 7.3.7, check that `olddefconfig` selects `CONFIG_ARM64_MPAM_DRIVER=y`
-and `CONFIG_ARCH_HAS_CPU_RESCTRL=y`. The historical Linux 7.2 configuration
-instead derives `CONFIG_ARM64_MPAM_RESCTRL_FS=y`. Check the running
-controller and resctrl interface before enabling a resource policy.
+Choose graphics, audio, NPU and other drivers independently of the
+ACPI profile. See [choosing the hardware you use](README.md#choose-the-hardware-you-use).
+The O6 touchscreen connector shares I2C2 data and clock with header
+pins 27/28. Leave these pins with I2C2 whenever it is active. Likewise,
+use only documented, unclaimed header pins in the GPIO Aggregator.
+The ACPI tables provide only pin groups with an established electrical and
+consumer description.
 
 ## Boot-time controls
 
@@ -370,13 +286,10 @@ DSDT or root causes Linux to skip the whole packaged profile. A filename
 exclusion takes effect only after admission. The boot log gives the reason
 when a profile is skipped.
 
-The supplemental checks cover nine distinct stock DSDT and board-SSDT pairs
-from O6 and O6N firmware 1.2.1–1.2.4 and 1.3.0–1.3.3. The complete native
-table set was observed on O6 1.2.4. For the other profiles, offline checks
-used vendor images and the expected firmware table fixups. At boot, the
-actual table bytes must match, including the CPU SSDT produced by firmware.
-A fixes-disabled build with a recognized, compatible composition takes the
-same path as stock.
+The supplemental checks recognise stock DSDT and board-SSDT pairs from
+O6 and O6N firmware 1.2.1–1.2.4 and 1.3.0–1.3.3. Actual tables must
+match at boot, including the CPU SSDT produced by firmware. A compatible
+fixes-disabled build takes the same path as stock.
 
 In the reviewed O6 1.3.3 fixes-disabled build, the native DSDT defines
 `\_SB.DSUP` even though the device is disabled. The fixes-enabled DSDT also
@@ -390,9 +303,11 @@ selected the matching replacement DSDT. The independent external-archive
 route and the manual one-boot controls below remain available.
 
 The configuration helper enables `CONFIG_ACPI_CIX_ORION_PACKAGED_UPGRADE`
-when the selected built-in source is the matching board/firmware/mode list
-under `/usr/src/linux` or the selected kernel source tree. Keep this option
-disabled for custom archives, combined source lists, and external-only setups.
+for the matching list in the kernel source tree. For an independent external
+ACPI archive, build with built-in table overrides disabled and use the ordinary
+early ACPI initrd archive. The EFI veto applies to the automatic Orion built-in
+profile. With built-in overrides enabled the external initrd can still provide
+ordinary boot files.
 
 Firmware publishes the veto as UEFI configuration table GUID
 `afd4f104-b31c-4204-9ab2-64d099ec7928`. The version 1 record is 16 bytes in
@@ -463,7 +378,21 @@ sudo dmesg | grep -Ei \
   'Table Upgrade: override.*(DSDT|IORT|PPTT|ORIONO6)|ACPI:.*(DSDT|IORT|PPTT)'
 ```
 
-For a kernel built with arm64 MPAM enabled, first confirm that the table,
+If `dmesg` access is restricted, use `sudo journalctl -k -b`. The complete
+boot log can show an earlier AML load or dependency failure that explains a
+later missing device.
+
+### Using MPAM
+
+For the Orion DSU cache controls, select a firmware-1.2 full profile on
+Linux 7.2 or 7.3 and use `--mpam on` when configuring the kernel. For manual
+setup, enable `CONFIG_ARM64_MPAM` and `CONFIG_RESCTRL_FS`. On both retained 7.x
+kernels, Kconfig selects the MPAM driver and its ACPI support. Check the
+configuration of a pre-built kernel and the running interface before adopting
+a policy. A supplied MPAM table describes hardware and needs the matching
+driver and filesystem configuration to expose controls.
+
+First confirm that the table,
 controller and resctrl interface agree before creating any resource group.
 Use an ordinary mount for cache allocation alone, or add `-o mbw_prop` before
 creating groups when proportional bandwidth is also required:
@@ -487,19 +416,15 @@ Confirm the values on the running kernel before using the interface. The
 schema uses the hardware stride-minus-one field. Zero selects stride one.
 Higher values give the group a lower relative share while bandwidth is
 contended.
-This is not an absolute bandwidth limit. A first non-zero setting emits a
-one-time kernel warning to draw attention to its workload-dependent performance
-effect. Measure the target workload before retaining a non-zero policy.
+The setting expresses a relative share. Measure the target workload before
+retaining a non-zero policy. The kernel warns on the first non-zero setting.
 
 The Linux 7.2 reference cache mask is `3f`, representing six available
-portions. Proceed with partitioning only if the mask, cache level, CPU
-affinity and controller count match the qualified target. When changing a policy, use bounded
-workloads, restore every task to the root group, remove temporary groups,
-and confirm that the root mask returns to its original value.
-
-If `dmesg` access is restricted, use `sudo journalctl -k -b`. Record complete
-boot output before drawing conclusions from one missing device: an earlier AML
-load or dependency failure often explains a later probe error.
+portions. Check the mask, cache level, CPU affinity and controller count
+before partitioning. To undo an experiment, return its tasks to the root
+group, remove its temporary groups and confirm the root mask. The DSU profile
+provides cache allocation and optional proportional bandwidth. It has no
+occupancy or bandwidth counters and leaves CI-700 and device DMA unmanaged.
 
 ## Compatibility and limitations
 
@@ -525,8 +450,8 @@ load or dependency failure often explains a later probe error.
   kernel deliberately does not invent either board description when table
   upgrades are disabled.
 - The replacement PPTT models the A520 private L1 caches, A720 private L1/L2
-  caches, and shared 12 MiB system cache. It does not add the disproved extra
-  2 MiB A520 L2.
+  caches, and a single shared 12 MiB cache with ID 1. Instruction-cache
+  entries leave write-policy validity clear. The CPU identifiers stay fixed.
 - The MPAM table describes only the DSU-local shared cache. It is inert
   unless arm64 MPAM is enabled. CI-700 and device-DMA/fabric partitioning,
   cache-occupancy monitoring and bandwidth monitoring are outside this
@@ -567,6 +492,24 @@ load or dependency failure often explains a later probe error.
   above says so.
 
 ## Public references and development information
+
+The full 1.2 package check compares the compiled O6 and O6N CPU tables
+and verifies the structures previously compared with the firmware. After a
+table change, rerun the pinned firmware test from the overlay root. Set
+`SOURCE` to the prepared kernel tree and `FIRMWARE` to a local Git repository
+containing the firmware build and the source objects it references.
+
+```sh
+python3 .github/scripts/cix-sources/check-orion-xhci-archive.py \
+  "$SOURCE/drivers/acpi/tables.c" "$SOURCE/cix-acpi-table-upgrade" \
+  --firmware-repo "$FIRMWARE" --mpam
+```
+
+Omit `--mpam` for 6.18. The test reads immutable objects using the firmware
+build pinned in the script. It checks the per-CPU cache paths and shared cache
+identity, plus the controller and cache reference when MPAM is supplied.
+Review any differences before updating the offline comparison.
+
 
 The profile comparisons include the public Radxa package releases
 [`1.2.1` (`dadc5b14`)](https://github.com/radxa-pkg/edk2-cix/commit/dadc5b14b141b9132017cda23abfe6ea82ebaeaa),
