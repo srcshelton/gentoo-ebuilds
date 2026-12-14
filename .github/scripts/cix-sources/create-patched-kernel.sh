@@ -588,7 +588,11 @@ if [[ $compile_acpi_tables == yes && -z $stop_before_patch ]]; then
 
 	if [[ $acpi_table_profile == dsdt &&
 	      $(<"$ebuild") == *'/30126a-acpi-guard-orion-xhci-overlay.patch'* ]]; then
-		python3 "${script_dir}/check-orion-xhci-archive.py" \
+		cpu_table_args=()
+		if [[ $(<"$ebuild") == *'/20070-resctrl-mpam-'* ]]; then
+			cpu_table_args+=(--mpam)
+		fi
+		python3 "${script_dir}/check-orion-xhci-archive.py" "${cpu_table_args[@]}" \
 			"${S}/drivers/acpi/tables.c" "${T}/cix-acpi-table-upgrade" ||
 			fail "Orion xHCI admission hashes do not match the full profiles"
 	fi
