@@ -57,7 +57,7 @@ def acpica_release(version):
 
 
 class MetadataTests(unittest.TestCase):
-    def test_latest_release_and_recovery_metadata(self):
+    def test_available_release_and_recovery_bases(self):
         entries = [
             {"name": f"gentoo-sources-{version}.ebuild", "unused": "discard"}
             for version in (
@@ -67,23 +67,27 @@ class MetadataTests(unittest.TestCase):
         ] + [{"name": "Manifest"}, {"name": "metadata.xml"}]
         compact = compact_gentoo_metadata(entries)
         self.assertEqual(compact, [
+            {"name": "gentoo-sources-6.18.9-r9.ebuild"},
             {"name": "gentoo-sources-6.18.10-r10.ebuild"},
+            {"name": "gentoo-sources-7.2.5-r99.ebuild"},
             {"name": "gentoo-sources-7.2.6.ebuild"},
             {"name": "gentoo-sources-7.3.1.ebuild"},
         ])
         self.assertEqual(compact_gentoo_metadata(list(reversed(entries))), compact)
         self.assertEqual(compact_gentoo_metadata(compact), compact)
         self.assertEqual(
-            VERSIONS.select_versions([e["name"] for e in entries], "gentoo-sources-"),
-            VERSIONS.select_versions([e["name"] for e in compact], "gentoo-sources-"),
+            VERSIONS.gentoo_versions(entries),
+            {
+                "6.18": {"6.18.9": "6.18.9-r9", "6.18.10": "6.18.10-r10"},
+                "7.2": {"7.2.5": "7.2.5-r99", "7.2.6": "7.2.6"},
+                "7.3": {"7.3.1": "7.3.1"},
+            },
         )
 
     def test_retained_matrix_matches_metadata(self):
         package = ROOT / "sys-kernel/cix-sources"
         selected = MATRIX.select_ebuilds(package)
-        versions = VERSIONS.select_versions(
-            [path.name for path in package.glob("*.ebuild")], "cix-sources-"
-        )
+        versions = VERSIONS.local_versions(package)
         self.assertEqual(
             {entry["line"]: entry["version"] for entry in selected},
             {line: versions[line] for line in ("6.18", "7.3")},
@@ -129,7 +133,20 @@ class MetadataTests(unittest.TestCase):
                 "artifact": "cix-ubuntu-config-7.0",
                 "consumers": "7.3",
             })
-            self.assertEqual(len(MATRIX.expand_build_matrix(selected)["include"]), 16)
+            with self.assertRaisesRegex(SystemExit, "missing Orion ACPI profile"):
+                MATRIX.expand_build_matrix(selected)
+            for board in ("o6", "o6n"):
+                for firmware in ("1.2", "1.3"):
+                    (package / "files/acpi-table-upgrade" / board / firmware / "ssdt").mkdir(parents=True)
+            rows = MATRIX.expand_build_matrix(selected)["include"]
+            self.assertEqual(len(rows), 16)
+            self.assertEqual({r["acpi_table_upgrade"] for r in rows}, {"ssdt"})
+            (package / "files/acpi-table-upgrade/o6/1.3/dsdt").mkdir()
+            full = [r for r in MATRIX.expand_build_matrix(selected)["include"]
+                    if r["acpi_table_upgrade"] == "dsdt"]
+            self.assertEqual(len(full), 4)
+            self.assertTrue(all(r["board_profile"] == "o6-acpi" and r["firmware"] == "1.3"
+                                for r in full))
 
     def test_unclassified_line_cannot_enter_matrix(self):
         with tempfile.TemporaryDirectory(prefix="cix-matrix-test-") as directory:
@@ -459,8 +476,8 @@ class RefreshTests(unittest.TestCase):
                         sys.executable, SCRIPTS / "check-cix-source-versions.py", "--package-dir",
                         ROOT / "sys-kernel/cix-sources", "--upstream-json", restored / relative,
                     ], text=True, capture_output=True)
-                    self.assertIn("Linux 7.3: cix-sources", result.stdout)
-                    self.assertIn("upstream absent; locally maintained", result.stdout)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("missing Gentoo series: Linux 7.3:", result.stdout)
 
     def test_restored_bundle_and_version_checker_cli(self):
         restored = self.root / "restored"
@@ -504,19 +521,27 @@ class RefreshTests(unittest.TestCase):
 class VersionCheckTests(unittest.TestCase):
     def test_comparisons_and_retirement(self):
         base = ("6.18.60", "7.2.15", "7.3.7")
+        maintained = ("6.18.60", "7.3.7")
         cases = (
             (base, ("6.18.61", "7.2.15", "7.3.7"), 1, "out of date: Linux 6.18"),
             (base, ("6.18.60", "7.2.16", "7.3.7"), 0, "Gentoo 7.2.16; frozen recovery reference"),
-            (base, ("6.18.59", "7.2.14"), 0, "Gentoo 7.2.14; frozen recovery reference"),
-            (base, ("6.18.60",), 0, "Linux 7.2: cix-sources 7.2.15, upstream absent; frozen recovery reference"),
-            (base, ("7.3.1",), 0, "upstream absent; locally maintained"),
-            (base[:2], ("6.18.60",), 1, "Missing required maintained cix-sources line(s): 7.3"),
-            (base[1:], ("6.18.60",), 1, "Missing required maintained cix-sources line(s): 6.18"),
-            (base, ("7.3.8",), 1, "out of date: Linux 7.3"),
-            (base, ("6.18.60",), 0, "Linux 7.3: cix-sources 7.3.7, upstream absent"),
-            (("6.18.60-r9", "7.3.7"), ("6.18.60-r10",), 1, "out of date"),
-            (("6.18.60-r10", "7.3.7"), ("6.18.60-r9",), 0, "Gentoo 6.18.60-r9"),
-            (("6.18.60-r0", "7.3.7"), ("6.18.60",), 0, "Gentoo 6.18.60"),
+            (base, (*maintained, "7.2.14"), 0, "Gentoo 7.2.14; frozen recovery reference"),
+            (base, maintained, 0, "Linux 7.2: cix-sources 7.2.15, upstream absent; frozen recovery reference"),
+            (base, ("7.2.15",), 1, "missing Gentoo series: Linux 7.3: cix-sources 7.3.7, upstream absent"),
+            (base[:2], maintained, 1, "Missing required maintained cix-sources line(s): 7.3"),
+            (base[1:], maintained, 1, "Missing required maintained cix-sources line(s): 6.18"),
+            (base, ("6.18.60", "7.3.8"), 1, "out of date: Linux 7.3"),
+            (base, ("6.18.60", "7.3.1"), 1, "ahead of Gentoo metadata: Linux 7.3"),
+            (base, ("6.18.60",), 1, "missing Gentoo series: Linux 7.3"),
+            (("6.18.60-r9", "7.3.7"), ("6.18.60-r10", "7.3.7"), 0, "cix-sources 6.18.60-r9, Gentoo 6.18.60-r10"),
+            (("6.18.60-r10", "7.3.7"), ("6.18.60-r9", "7.3.7"), 0, "cix-sources 6.18.60-r10, Gentoo 6.18.60-r9"),
+            (("6.18.60-r0", "7.3.7-r1"), ("6.18.60", "7.3.7-r3"), 0, "cix-sources 7.3.7-r1, Gentoo 7.3.7-r3"),
+            (("6.18.60", "7.2.15-r1", "7.3.7"), (*maintained, "7.2.16"), 0, "cix-sources 7.2.15-r1, Gentoo 7.2.16; frozen"),
+            (("6.18.60", "7.2.14", "7.3.7"), (*maintained, "7.2.16"), 1, "out of date: Linux 7.2"),
+            (("6.18.60", "7.2.16", "7.3.7"), maintained, 1, "missing Gentoo series: Linux 7.2"),
+            (("6.18.60", "7.2.16", "7.3.7"), (*maintained, "7.2.16-r1"), 0, "cix-sources 7.2.16, Gentoo 7.2.16-r1"),
+            ((*base, "6.18.59-r2"), maintained, 1, "absent from Gentoo metadata: cix-sources-6.18.59-r2.ebuild"),
+            ((*base, "6.18.59-r2"), (*maintained, "6.18.59-r1"), 0, "cix-sources 6.18.60, Gentoo 6.18.60"),
         )
         for local, upstream, code, diagnostic in cases:
             with self.subTest(local=local, upstream=upstream), tempfile.TemporaryDirectory() as directory:

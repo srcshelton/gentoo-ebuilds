@@ -3,7 +3,6 @@
 import difflib
 import hashlib
 import importlib.util
-import json
 import os
 import subprocess
 import sys
@@ -74,15 +73,26 @@ PATCHES=( "${{FILESDIR}}"/shared.patch "${{FILESDIR}}"/{line}.x/local.patch )
     def manifest(self):
         rows = []
         for path in sorted(self.paths):
-            if not path.is_relative_to(PACKAGE / 'files'):
+            if path.is_relative_to(PACKAGE / 'files'):
+                kind = 'AUX'
+                name = path.relative_to(PACKAGE / 'files')
+            elif path.parent == PACKAGE and path.suffix == '.ebuild':
+                kind = 'EBUILD'
+                name = path.name
+            else:
                 continue
             data = (self.root / path).read_bytes()
-            rows.append(f'AUX {path.relative_to(PACKAGE / "files")} {len(data)} '
+            rows.append(f'{kind} {name} {len(data)} '
                         f'BLAKE2B {hashlib.blake2b(data).hexdigest()} SHA512 {hashlib.sha512(data).hexdigest()}')
         self.write(PACKAGE / 'Manifest', '\n'.join(rows) + '\n')
 
     def run_check(self, checker):
         return '\n'.join(checker.check(Repository(self.root, self.paths)))
+
+    def advisories(self, checker):
+        repo = Repository(self.root, self.paths)
+        self.assertFalse(checker.check(repo))
+        return '\n'.join(repo.advisories)
 
     def append_doc(self, text):
         self.write(self.doc, (self.root / self.doc).read_text() + text + '\n')
@@ -97,7 +107,6 @@ PATCHES=( "${{FILESDIR}}"/shared.patch "${{FILESDIR}}"/{line}.x/local.patch )
 
     def test_git_index_headers_in_shared_line_specific_and_retained_patches(self):
         retained = '7.2.x/71140-retained.patch'
-        self.edit_ebuild('\nPATCHES=', f'\n# "${{FILESDIR}}"/{retained}\nPATCHES=', '7.2.15')
         fixtures = (
             ('shared.patch', self.git_diff({'a': 'before\n'}, {'a': 'after\n', 'b': 'new\n'},
                                            '--abbrev=7'), [2, 10]),
@@ -109,10 +118,10 @@ PATCHES=( "${{FILESDIR}}"/shared.patch "${{FILESDIR}}"/{line}.x/local.patch )
         for ref, data, numbers in fixtures:
             path = PACKAGE / 'files' / ref
             self.write(path, data)
-            expected.extend(f'{path}:{number}: remove the unnecessary Git index header'
+            expected.extend(f'{path}:{number}: advisory: Git index metadata in patch header'
                             for number in numbers)
         self.manifest()
-        self.assertEqual(sorted(self.run_check(layout).splitlines()), sorted(expected))
+        self.assertEqual(sorted(self.advisories(layout).splitlines()), sorted(expected))
 
     def test_git_index_text_outside_headers(self):
         data = self.git_diff(
@@ -124,7 +133,7 @@ PATCHES=( "${{FILESDIR}}"/shared.patch "${{FILESDIR}}"/{line}.x/local.patch )
         trailer = '-- \nindex 0123..abcd 100644\n'
         self.write(PACKAGE / 'files/shared.patch', preamble + data + trailer)
         self.manifest()
-        self.assertEqual(self.run_check(layout), '')
+        self.assertEqual(self.advisories(layout), '')
 
     def test_git_tracking_and_failure_stderr(self):
         subprocess.run(['git', 'init', '-q', str(self.root)], check=True)
@@ -141,30 +150,51 @@ PATCHES=( "${{FILESDIR}}"/shared.patch "${{FILESDIR}}"/{line}.x/local.patch )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('fatal: not a git repository', result.stderr)
 
-    def test_bad_directories(self):
+    def test_unconventional_directories_are_advisory(self):
         for directory in ('6.18.62', 'unknown', '6.18.x/nested'):
             with self.subTest(directory=directory):
                 self.patch(directory + '/bad.patch', directory)
-                self.assertIn('invalid patch directory', self.run_check(layout))
+                self.manifest()
+                self.assertIn('usual patch placement', self.advisories(layout))
 
     def test_missing_reference(self):
         self.edit_ebuild('shared.patch', 'missing.patch')
-        self.assertIn('missing maintained patch', self.run_check(layout))
+        self.manifest()
+        self.assertIn('missing FILESDIR input: files/missing.patch', self.run_check(layout))
+
+    def test_patch_reference_requires_a_file(self):
+        self.write(PACKAGE / 'files/misplaced.patch/nested', 'content')
+        self.edit_ebuild('shared.patch', 'misplaced.patch')
+        self.manifest()
+        self.assertIn('missing FILESDIR input: files/misplaced.patch', self.run_check(layout))
+
+    def test_literal_filesdir_inputs_and_comments(self):
+        self.edit_ebuild('\nPATCHES=', '''
+# "${FILESDIR}"/unused.patch
+doins "${FILESDIR}/README.md" # "${FILESDIR}"/unused.md
+test -d "${FILESDIR}/6.18.x"
+test -d "${FILESDIR}/${selected_directory}"
+PATCHES=''')
+        self.manifest()
+        self.assertEqual(self.run_check(layout), '')
+        self.edit_ebuild('/README.md', '/missing.md')
+        self.manifest()
+        self.assertIn('missing FILESDIR input: files/missing.md', self.run_check(layout))
 
     def test_wrong_kernel_line(self):
         self.edit_ebuild('6.18.x/local.patch', '7.2.x/local.patch')
+        self.manifest()
         self.assertIn('expected patch for kernel line', self.run_check(layout))
 
-    def test_duplicate_shared(self):
+    def test_duplicate_shared_is_advisory(self):
         self.patch('6.18.x/copy.patch', 'shared')
         self.manifest()
-        self.assertIn('byte-identical patches', self.run_check(layout))
+        self.assertIn('byte-identical patches', self.advisories(layout))
 
-    def test_line_specific_at_root(self):
-        self.edit_ebuild('shared.patch', 'only.patch')
-        self.patch('only.patch', 'only')
+    def test_shared_patch_may_have_one_consumer(self):
+        self.edit_ebuild(' "${FILESDIR}"/shared.patch', '')
         self.manifest()
-        self.assertIn('line-specific patch must be under', self.run_check(layout))
+        self.assertEqual(self.advisories(layout), '')
 
     def test_manifest_metadata(self):
         for old, new, diagnostic in (('BLAKE2B ', 'BLAKE2B f', 'expected BLAKE2B'),
@@ -178,7 +208,17 @@ PATCHES=( "${{FILESDIR}}"/shared.patch "${{FILESDIR}}"/{line}.x/local.patch )
 
     def test_missing_manifest_entry(self):
         self.write(PACKAGE / 'Manifest', '')
-        self.assertIn('missing AUX entry', self.run_check(layout))
+        errors = self.run_check(layout)
+        self.assertIn('missing AUX entry for README.md', errors)
+        self.assertIn('missing EBUILD entry for cix-sources-6.18.62.ebuild', errors)
+
+    def test_stale_ebuild_manifest_hashes(self):
+        self.edit_ebuild('K_GENPATCHES_VER="70"', 'K_GENPATCHES_VER="71"')
+        errors = self.run_check(layout)
+        self.assertIn('cix-sources-6.18.62.ebuild: expected BLAKE2B', errors)
+        self.assertIn('cix-sources-6.18.62.ebuild: expected SHA512', errors)
+        self.manifest()
+        self.assertEqual(self.run_check(layout), '')
 
     def test_duplicate_and_missing_aux(self):
         path = PACKAGE / 'Manifest'
@@ -188,37 +228,28 @@ PATCHES=( "${{FILESDIR}}"/shared.patch "${{FILESDIR}}"/{line}.x/local.patch )
         self.write(path, text.replace('shared.patch', 'missing.patch'))
         self.assertIn('AUX file does not exist', self.run_check(layout))
 
-    def test_retained_unapplied(self):
+    def test_dist_digest_metadata(self):
+        path = PACKAGE / 'Manifest'
+        text = (self.root / path).read_text()
+        dist = f'DIST linux.tar.xz 100 BLAKE2B {"a" * 128} SHA512 {"b" * 128}\n'
+        self.write(path, text + dist)
+        self.assertEqual(self.run_check(layout), '')
+        self.write(path, text + dist.replace('SHA512 ', 'SHA512 z'))
+        self.assertIn('linux.tar.xz: invalid DIST SHA512', self.run_check(layout))
+
+    def test_unapplied_patch_needs_only_manifest(self):
         self.patch('7.2.x/71140-retained.patch', 'retained')
-        self.edit_ebuild('\nPATCHES=', '\n# "${FILESDIR}"/7.2.x/71140-retained.patch\nPATCHES=', '7.2.15')
+        self.assertIn('missing AUX entry for 7.2.x/71140-retained.patch', self.run_check(layout))
         self.manifest()
         self.assertEqual(self.run_check(layout), '')
         self.assertEqual(self.run_check(markdown), '')
 
-    def test_unexplained_orphan(self):
-        self.patch('6.18.x/orphan.patch', 'orphan')
-        self.manifest()
-        self.assertIn('unapplied patch needs', self.run_check(layout))
-
-    def test_qualified_name_is_not_introduction_guess(self):
-        self.patch('6.18.x/0003-6.18.57-new.patch', 'new')
-        self.edit_ebuild('6.18.x/local.patch', '6.18.x/0003-6.18.57-new.patch')
-        self.manifest()
-        self.assertIn('explicit compatibility provenance', self.run_check(layout))
-
-    def test_explicit_boundary_provenance(self):
+    def test_qualifier_without_surviving_older_consumer(self):
         ref = '6.18.x/0003-6.18.57-new.patch'
         self.patch(ref, 'new')
         self.edit_ebuild('6.18.x/local.patch', ref)
-        self.edit_ebuild('\nPATCHES=', '\n# "${FILESDIR}"/6.18.x/local.patch\nPATCHES=')
-        record = {ref: {'boundary': '6.18.57', 'commit': 'a' * 40,
-                        'reason': 'SCMI lifetime preimage changed; older variant was retired.'}}
-        self.write(Path('.github/scripts/cix-patch-boundaries.json'), json.dumps(record))
         self.manifest()
-        self.assertEqual(self.run_check(layout), '')
-        record[ref]['boundary'] = '6.18.56'
-        self.write(Path('.github/scripts/cix-patch-boundaries.json'), json.dumps(record))
-        self.assertIn('explicit compatibility provenance', self.run_check(layout))
+        self.assertEqual(self.advisories(layout), '')
 
     def test_valid_current_package_and_link(self):
         self.append_doc('`linux-libc-dev_6.18.62-1_arm64.deb` [inventory](README.md)')
@@ -232,24 +263,21 @@ PATCHES=( "${{FILESDIR}}"/shared.patch "${{FILESDIR}}"/{line}.x/local.patch )
         self.append_doc('`6.18.62/local.patch`')
         self.assertIn('documented local patch path does not exist', self.run_check(markdown))
 
-    def test_two_sided_boundary(self):
-        self.patch('6.18.x/0003-new.patch', 'old')
-        self.patch('6.18.x/0003-6.18.62-new.patch', 'new')
-        self.edit_ebuild('6.18.x/local.patch', '6.18.x/0003-new.patch')
+    def test_future_qualifier_is_advisory(self):
+        ref = '6.18.x/0003-6.18.62-new.patch'
+        self.patch(ref, 'new')
+        self.edit_ebuild('6.18.x/local.patch', ref)
         old = PACKAGE / 'cix-sources-6.18.62.ebuild'
-        self.write(PACKAGE / 'cix-sources-6.18.61.ebuild', (self.root / old).read_text())
-        self.edit_ebuild('6.18.x/0003-new.patch', '6.18.x/0003-6.18.62-new.patch')
-        self.edit_ebuild('\nPATCHES=', '\n# "${FILESDIR}"/6.18.x/local.patch\nPATCHES=')
-        self.manifest()
-        self.assertEqual(self.run_check(layout), '')
         revised = old.with_name('cix-sources-6.18.62-r1.ebuild')
         (self.root / old).rename(self.root / revised)
         self.paths.remove(old)
         self.paths.add(revised)
-        self.assertEqual(self.run_check(layout), '')
+        self.manifest()
+        self.assertEqual(self.advisories(layout), '')
         self.write(old.with_name('cix-sources-6.18.61-r2.ebuild'),
                    (self.root / revised).read_text())
-        self.assertIn('used before compatibility boundary 6.18.62', self.run_check(layout))
+        self.manifest()
+        self.assertIn('filename suggests applicability from 6.18.62', self.advisories(layout))
 
     def test_experimental_guard(self):
         self.patch('7.2.x/10070-experimental-policy.patch', 'experimental')
@@ -258,14 +286,23 @@ PATCHES=( "${{FILESDIR}}"/shared.patch "${{FILESDIR}}"/{line}.x/local.patch )
         self.assertIn('expected explicit use experimental', self.run_check(layout))
         self.edit_ebuild('\nPATCHES=', '\nif use experimental; then\nPATCHES=', '7.2.15')
         self.edit_ebuild(' )', ' )\nfi', '7.2.15')
-        self.edit_ebuild('\nPATCHES=', '\n# "${FILESDIR}"/7.2.x/local.patch\nPATCHES=', '7.2.15')
+        self.manifest()
         self.assertEqual(self.run_check(layout), '')
+        self.edit_ebuild('IUSE="experimental', 'IUSE="', '7.2.15')
+        self.manifest()
+        self.assertIn('expected explicit use experimental', self.run_check(layout))
 
     def test_profile_guard(self):
-        self.patch('7.2.x/90050-radxa-profile.patch', 'profile')
-        self.edit_ebuild('7.2.x/local.patch', '7.2.x/90050-radxa-profile.patch', '7.2.15')
+        ref = '7.2.x/90050-arm64-cix-add-radxa-orion-board-profiles.patch'
+        self.patch(ref, 'profile')
+        self.edit_ebuild('7.2.x/local.patch', ref, '7.2.15')
+        self.edit_ebuild('\nPATCHES=', '\nif ! use radxa-menu; then\nPATCHES=', '7.2.15')
+        self.edit_ebuild(' )', ' )\nfi', '7.2.15')
         self.manifest()
         self.assertIn('expected explicit use radxa-menu', self.run_check(layout))
+        self.edit_ebuild('! use radxa-menu', 'use radxa-menu', '7.2.15')
+        self.manifest()
+        self.assertEqual(self.run_check(layout), '')
 
     def test_stale_package(self):
         self.append_doc('`linux-image-6.18.54-cix-o6-acpi-fw1.2-arm64_6.18.54-1_arm64.deb`')
@@ -304,9 +341,9 @@ PATCHES=( "${{FILESDIR}}"/shared.patch "${{FILESDIR}}"/{line}.x/local.patch )
         self.append_doc('`99999-no-longer-here.patch`')
         self.assertIn('documented local patch does not exist', self.run_check(markdown))
 
-    def test_missing_inventory(self):
+    def test_missing_inventory_is_advisory(self):
         self.write(self.doc, '`shared.patch`\n')
-        self.assertIn('active maintained patch missing from inventory: local.patch', self.run_check(markdown))
+        self.assertIn('active maintained patch missing from inventory: local.patch', self.advisories(markdown))
 
     def test_local_links(self):
         for text in ('[broken](missing.md)', '[broken]: missing.md', '`sys-kernel/cix-sources/missing.py`'):

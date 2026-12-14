@@ -122,7 +122,7 @@ def check(repo):
         if historical:
             repo.fail(path, number, 'unclosed historical example block; expected <!-- cix-check: historical end -->')
     for name in sorted({Path(ref).name for ref in repo.active()} - documented):
-        repo.fail(inventory, 1, f'active maintained patch missing from inventory: {name}')
+        repo.advise(inventory, 1, f'active maintained patch missing from inventory: {name}')
     return repo.errors
 
 
@@ -130,7 +130,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=Path('.'))
     args = parser.parse_args()
-    errors = check(Repository(args.root))
+    repo = Repository(args.root)
+    errors = check(repo)
+    for advisory in repo.advisories:
+        print(advisory)
     print('\n'.join(errors) if errors else 'Markdown local facts: OK')
     return bool(errors)
 

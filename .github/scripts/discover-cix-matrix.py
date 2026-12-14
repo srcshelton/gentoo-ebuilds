@@ -11,43 +11,9 @@ from pathlib import Path
 from cix_repo import MAINTAINED_LINES, UBUNTU_CONFIG_SEED_BY_LINE, release_ebuilds
 
 
-NPU_ABI_BY_LINE = {
-    "6.18": "separate",
-    "7.3": "separate",
-}
-UAPI_PREIMAGE_BOUNDARY_BY_LINE = {
-    "6.18": "0001-mailbox-cix-add-audited-acpi-support.patch",
-    "7.3": "0001-mailbox-cix-add-audited-acpi-support.patch",
-}
-UBUNTU_CONFIG_ARTIFACT_BY_SEED = {
-    "6.17": "cix-ubuntu-config-6.17",
-    "7.0": "cix-ubuntu-config-7.0",
-}
-
-BOARD_PROFILES = (
-    {
-        "board_profile": "o6-acpi",
-        "board_package_base": "o6-acpi",
-    },
-    {
-        "board_profile": "o6n-acpi",
-        "board_package_base": "o6n-acpi",
-    },
-)
-FIRMWARE_PROFILES = (
-    {
-        "firmware": "1.2",
-        "firmware_package": "fw1.2",
-        "acpi_table_upgrade": "dsdt",
-        "acpi_initramfs_profile": "initramfs-dsdt",
-    },
-    {
-        "firmware": "1.3",
-        "firmware_package": "fw1.3",
-        "acpi_table_upgrade": "ssdt",
-        "acpi_initramfs_profile": "initramfs",
-    },
-)
+# Both maintained stacks expose the separate NPU backends. The source
+# validator verifies the ABI and stops UAPI replay at this exact patch.
+UAPI_PREIMAGE_BOUNDARY = "0001-mailbox-cix-add-audited-acpi-support.patch"
 CONFIG_FLAVOURS = (
     {
         "config_flavour": "generic",
@@ -82,17 +48,10 @@ def select_ebuilds(package_dir: Path) -> list[dict[str, object]]:
     ebuilds = release_ebuilds(package_dir)
     selected = []
     for line in MAINTAINED_LINES:
-        if line not in NPU_ABI_BY_LINE:
-            raise SystemExit(f"Linux {line} has no declared NPU ABI")
-        if line not in UAPI_PREIMAGE_BOUNDARY_BY_LINE:
-            raise SystemExit(f"Linux {line} has no declared UAPI preimage boundary")
         if line not in UBUNTU_CONFIG_SEED_BY_LINE:
             raise SystemExit(f"Linux {line} has no declared Ubuntu configuration seed")
 
         seed = UBUNTU_CONFIG_SEED_BY_LINE[line]
-        if seed not in UBUNTU_CONFIG_ARTIFACT_BY_SEED:
-            raise SystemExit(f"Ubuntu configuration seed {seed} for Linux {line} has no artifact mapping")
-
         (major, minor, patch, revision), ebuild = ebuilds[line]
         pv = f"{major}.{minor}.{patch}"
         selected.append({
@@ -103,10 +62,10 @@ def select_ebuilds(package_dir: Path) -> list[dict[str, object]]:
             "deb_revision": revision + 1,
             "deb_version": f"{pv}-{revision + 1}",
             "ebuild": ebuild.as_posix(),
-            "npu_abi": NPU_ABI_BY_LINE[line],
-            "uapi_preimage_boundary": UAPI_PREIMAGE_BOUNDARY_BY_LINE[line],
+            "npu_abi": "separate",
+            "uapi_preimage_boundary": UAPI_PREIMAGE_BOUNDARY,
             "ubuntu_config_seed": seed,
-            "ubuntu_config_artifact": UBUNTU_CONFIG_ARTIFACT_BY_SEED[seed],
+            "ubuntu_config_artifact": f"cix-ubuntu-config-{seed}",
         })
     return selected
 
@@ -116,31 +75,24 @@ def expand_build_matrix(
 ) -> dict[str, object]:
     include = []
     for kernel in selected:
-        for board in BOARD_PROFILES:
-            for firmware in FIRMWARE_PROFILES:
+        tables = Path(kernel["ebuild"]).parent / "files/acpi-table-upgrade"
+        for board in ("o6", "o6n"):
+            for firmware in ("1.2", "1.3"):
+                profile = tables / board / firmware
+                if not (profile / "ssdt").is_dir():
+                    raise SystemExit(f"missing Orion ACPI profile: {profile}")
+                # Same availability test as _cix_acpi_has_dsdt_profile.
+                full = (profile / "dsdt").is_dir()
                 for flavour in CONFIG_FLAVOURS:
                     entry = dict(kernel)
                     entry.update(
-                        {
-                            "board_profile": board["board_profile"],
-                            "board_package": (
-                                f"{board['board_package_base']}-"
-                                f"{firmware['firmware_package']}-"
-                                f"{flavour['config_package']}"
-                            ),
-                        }
+                        board_profile=f"{board}-acpi",
+                        board_package=f"{board}-acpi-fw{firmware}-{flavour['config_package']}",
+                        firmware=firmware,
+                        firmware_package=f"fw{firmware}",
+                        acpi_table_upgrade="dsdt" if full else "ssdt",
+                        acpi_initramfs_profile="initramfs-dsdt" if full else "initramfs",
                     )
-                    entry.update(firmware)
-                    if (
-                        board["board_profile"] == "o6-acpi"
-                        and firmware["firmware"] == "1.3"
-                    ):
-                        entry.update(
-                            {
-                                "acpi_table_upgrade": "dsdt",
-                                "acpi_initramfs_profile": "initramfs-dsdt",
-                            }
-                        )
                     entry.update(flavour)
                     include.append(entry)
     if o6_ssdt_qualification:

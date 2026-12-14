@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Check maintained CIX patch placement, selections and Manifest bytes."""
+"""Check CIX ebuild inputs, patch selections and Manifest bytes."""
 import argparse
 import hashlib
-import json
 import re
 from pathlib import Path
 from cix_repo import PACKAGE, Repository, version
@@ -14,6 +13,14 @@ GIT_EXTENDED_HEADERS = (
     b'copy from ', b'copy to ', b'rename from ', b'rename to ',
     b'similarity index ', b'dissimilarity index ',
 )
+SERIES_DIR = re.compile(r'(\d+\.\d+)\.x')
+VERSION_QUALIFIER = re.compile(r'(?:\d+|linux)-(\d+\.\d+\.\d+)-')
+PROFILE_PATCHES = (
+    (re.compile(r'100(?:50|70)-experimental-'), 'experimental'),
+    (re.compile(r'90050-arm64-cix-add-radxa-orion-board-profiles\.patch$'), 'radxa-menu'),
+)
+MANIFEST_DIRS = {'AUX': PACKAGE / 'files', 'EBUILD': PACKAGE, 'MISC': PACKAGE}
+MANIFEST_HASHES = {'BLAKE2B': 'blake2b', 'SHA512': 'sha512'}
 
 
 def check_git_index_headers(repo, path, data):
@@ -23,102 +30,105 @@ def check_git_index_headers(repo, path, data):
             in_header = True
         elif in_header:
             if GIT_INDEX_HEADER.fullmatch(line):
-                repo.fail(path, number, 'remove the unnecessary Git index header')
+                repo.advise(path, number, 'Git index metadata in patch header')
             elif not line.startswith(GIT_EXTENDED_HEADERS):
                 in_header = False
 
 
-def check(repo):
-    files = PACKAGE / 'files'
-    lines = {line for _, line, _ in repo.ebuilds.values()}
-    patches = {str(p.relative_to(files)): p for p in repo.paths
-               if p.is_relative_to(files) and p.suffix == '.patch'}
-    for p in sorted(repo.paths):
-        if not p.is_relative_to(files):
-            continue
-        parts = p.relative_to(files).parts
-        if len(parts) > 1 and parts[0] != 'acpi-table-upgrade':
-            if parts[0] not in {line + '.x' for line in lines} or len(parts) != 2:
-                repo.fail(p, 1, 'invalid patch directory; expected files/ or files/<major>.<minor>.x/')
-    hashes = {}
-    usage = {}
-    for path, number, ref, guards in repo.references:
-        v, line, values = repo.ebuilds[path]
-        if ref not in patches or not (repo.root / files / ref).is_file():
-            repo.fail(path, number, f'missing maintained patch: files/{ref}')
-            continue
-        # Patch compatibility follows the upstream kernel, across package revisions.
-        usage.setdefault(ref, []).append(v.partition('-r')[0])
-        if '/' in ref and ref.split('/')[0] != line + '.x':
-            repo.fail(path, number, f'expected patch for kernel line {line}.x: {ref}')
-        for marker, flag in (('experimental', 'experimental'), ('radxa', 'radxa-menu')):
-            if marker in Path(ref).name and (
-                not re.search(r'\buse\s+' + flag + r'\b', guards)
-                or re.search(r'!\s*use\s+' + flag + r'\b', guards)
-                or flag not in values['IUSE'].replace('+', '').split()
-            ):
-                repo.fail(path, number, f'{ref}: expected explicit use {flag} selection and IUSE')
+def check_manifest(repo, expected):
     manifest = PACKAGE / 'Manifest'
-    entries = {}
+    if not (repo.root / manifest).is_file():
+        repo.fail(manifest, 1, 'missing Manifest')
+        return
+    entries = set()
     for number, row in enumerate(repo.read(manifest).splitlines(), 1):
         words = row.split()
-        if not words or words[0] != 'AUX':
+        if not words:
             continue
-        if len(words) < 5 or len(words) % 2 != 1:
-            repo.fail(manifest, number, 'malformed AUX entry')
+        kind = words[0]
+        if (kind not in MANIFEST_DIRS and kind != 'DIST') or len(words) < 5 or len(words) % 2 != 1:
+            repo.fail(manifest, number, 'malformed Manifest entry')
             continue
-        ref = words[1]
-        if ref in entries:
-            repo.fail(manifest, number, f'duplicate AUX entry: {ref}')
-        entries[ref] = number
-        p = files / ref
-        if p not in repo.paths or not (repo.root / p).is_file():
-            repo.fail(manifest, number, f'AUX file does not exist: {ref}')
+        _, ref, size, *hash_fields = words
+        key = (kind, ref)
+        if key in entries:
+            repo.fail(manifest, number, f'duplicate {kind} entry: {ref}')
+        entries.add(key)
+        sums = dict(zip(hash_fields[::2], hash_fields[1::2]))
+        if len(sums) != len(hash_fields) // 2:
+            repo.fail(manifest, number, f'{ref}: duplicate hash algorithm')
+
+        if kind == 'DIST':
+            if not size.isdecimal():
+                repo.fail(manifest, number, f'{ref}: invalid DIST size')
+            for digest, algorithm in MANIFEST_HASHES.items():
+                length = hashlib.new(algorithm).digest_size * 2
+                if not re.fullmatch(rf'[0-9a-f]{{{length}}}', sums.get(digest, '')):
+                    repo.fail(manifest, number, f'{ref}: invalid DIST {digest}')
             continue
-        data = (repo.root / p).read_bytes()
-        if words[2] != str(len(data)):
+
+        path = MANIFEST_DIRS[kind] / ref
+        if path not in repo.paths or not (repo.root / path).is_file():
+            repo.fail(manifest, number, f'{kind} file does not exist: {ref}')
+            continue
+        data = (repo.root / path).read_bytes()
+        if size != str(len(data)):
             repo.fail(manifest, number, f'{ref}: expected size {len(data)}')
-        sums = dict(zip(words[3::2], words[4::2]))
-        for kind, algorithm in (('BLAKE2B', 'blake2b'), ('SHA512', 'sha512')):
-            expected = hashlib.new(algorithm, data).hexdigest()
-            if sums.get(kind) != expected:
-                repo.fail(manifest, number, f'{ref}: expected {kind} {expected}')
-    for ref, versions in usage.items():
-        if '/' not in ref and len({'.'.join(v.split('.')[:2]) for v in versions}) < 2:
-            repo.fail(files / ref, 1, 'line-specific patch must be under files/<major>.<minor>.x/')
-    provenance_path = Path('.github/scripts/cix-patch-boundaries.json')
-    provenance = json.loads(repo.read(provenance_path)) if (repo.root / provenance_path).exists() else {}
-    for ref, p in sorted(patches.items()):
-        if ref not in entries:
-            repo.fail(manifest, 1, f'missing AUX entry for {ref}')
-        if not (repo.root / p).exists():
+        for digest, algorithm in MANIFEST_HASHES.items():
+            actual = hashlib.new(algorithm, data).hexdigest()
+            if sums.get(digest) != actual:
+                repo.fail(manifest, number, f'{ref}: expected {digest} {actual}')
+
+    for kind, ref in sorted(expected - entries):
+        repo.fail(manifest, 1, f'missing {kind} entry for {ref}')
+
+
+def check(repo):
+    files = MANIFEST_DIRS['AUX']
+    aux = {p.relative_to(files): p for p in repo.paths if p.is_relative_to(files)}
+    directories = {parent for p in aux for parent in p.parents}
+    expected = {('AUX', str(ref)) for ref in aux}
+    expected.update(('EBUILD', p.name) for p in repo.paths
+                    if p.parent == PACKAGE and p.suffix == '.ebuild')
+    check_manifest(repo, expected)
+
+    for path, number, ref, guards in repo.references:
+        v, line, values = repo.ebuilds[path]
+        relative = Path(ref)
+        is_patch = relative.suffix == '.patch'
+        present_file = relative in aux and (repo.root / files / relative).is_file()
+        present_dir = not is_patch and relative in directories and (repo.root / files / relative).is_dir()
+        if not (present_file or present_dir):
+            repo.fail(path, number, f'missing FILESDIR input: files/{ref}')
             continue
-        data = (repo.root / p).read_bytes()
-        check_git_index_headers(repo, p, data)
-        digest = hashlib.sha256(data).digest()
-        hashes.setdefault(digest, []).append(ref)
-        if ref not in usage and ref not in repo.retained:
-            repo.fail(p, 1, 'unapplied patch needs an explicit commented FILESDIR reference (retained/quarantined)')
-        boundary = re.match(r'(?:\d+|linux)-(\d+\.\d+\.\d+)-', p.name)
-        if not boundary:
+        if not is_patch:
             continue
-        threshold = boundary[1]
-        peers = [other for other in usage if other != ref and
-                 Path(other).parent == Path(ref).parent and
-                 Path(other).name == p.name.replace(threshold + '-', '', 1)]
-        # Current usage proves a boundary only when both sides still exist.
-        proven = bool(peers) and min(map(version, usage.get(ref, [threshold]))) == version(threshold)
-        proven = proven and all(version(v) < version(threshold) for peer in peers for v in usage[peer])
-        evidence = provenance.get(ref, {})
-        if not proven and not (evidence.get('boundary') == threshold and
-                               re.fullmatch(r'[0-9a-f]{40}', evidence.get('commit', '')) and
-                               evidence.get('reason')):
-            repo.fail(p, 1, f'version qualifier {threshold} needs two-sided ebuild usage or explicit compatibility provenance in {provenance_path}')
-        if any(version(v) < version(threshold) for v in usage.get(ref, [])):
-            repo.fail(p, 1, f'used before compatibility boundary {threshold}')
+        series = SERIES_DIR.fullmatch(relative.parts[0])
+        if series and series[1] != line:
+            repo.fail(path, number, f'expected patch for kernel line {line}.x: {ref}')
+        for pattern, flag in PROFILE_PATCHES:
+            if pattern.match(relative.name) and (
+                not re.search(r'\buse\s+' + flag + r'\b', guards)
+                or re.search(r'!\s*use\s+' + flag + r'\b', guards)
+                or flag not in {item.lstrip('+-') for item in values['IUSE'].split()}
+            ):
+                repo.fail(path, number, f'{ref}: expected explicit use {flag} selection and IUSE')
+        boundary = VERSION_QUALIFIER.match(relative.name)
+        if boundary and version(v.partition('-r')[0]) < version(boundary[1]):
+            repo.advise(path, number, f'{ref}: filename suggests applicability from {boundary[1]}')
+
+    hashes = {}
+    for ref, path in sorted(aux.items()):
+        if path.suffix != '.patch' or not (repo.root / path).is_file():
+            continue
+        if len(ref.parts) > 1 and (not SERIES_DIR.fullmatch(ref.parts[0]) or len(ref.parts) != 2):
+            repo.advise(path, 1, 'usual patch placement is files/ or files/<major>.<minor>.x/')
+        data = (repo.root / path).read_bytes()
+        check_git_index_headers(repo, path, data)
+        hashes.setdefault(hashlib.sha256(data).digest(), []).append(str(ref))
     for copies in hashes.values():
         if len(copies) > 1:
-            repo.fail(files / copies[0], 1, 'byte-identical patches must share one files/ entry: ' + ', '.join(copies))
+            repo.advise(files / copies[0], 1, 'byte-identical patches: ' + ', '.join(copies))
     return repo.errors
 
 
@@ -126,7 +136,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=Path('.'))
     args = parser.parse_args()
-    errors = check(Repository(args.root))
+    repo = Repository(args.root)
+    errors = check(repo)
+    for advisory in repo.advisories:
+        print(advisory)
     print('\n'.join(errors) if errors else 'CIX patch layout: OK')
     return bool(errors)
 

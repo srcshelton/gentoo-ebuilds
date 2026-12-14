@@ -67,7 +67,7 @@ def validate_ubuntu_seed(root: Path, seed: str) -> None:
 
 
 def compact_gentoo_metadata(entries: object) -> list[dict[str, str]]:
-    """Keep latest relevant ebuilds, retaining retirement evidence if none remain."""
+    """Keep one ebuild per relevant Linux base, with a witness if all are absent."""
     if not isinstance(entries, list):
         raise ValueError("Gentoo source metadata: expected a list")
 
@@ -87,17 +87,16 @@ def compact_gentoo_metadata(entries: object) -> list[dict[str, str]]:
         if entry.get("type", "file") != "file":
             raise ValueError("Gentoo source metadata: ebuild is not a file")
         major, minor, patch, revision = match.groups()
-        line = f"{major}.{minor}"
-        version = (int(patch), int(revision or 0))
-        if line not in latest or version > latest[line][0]:
-            latest[line] = (version, name)
+        base = (int(major), int(minor), int(patch))
+        candidate = (int(revision or 0), name)
+        if base not in latest or candidate > latest[base]:
+            latest[base] = candidate
     if not latest:
         raise ValueError("Gentoo source metadata: no versioned source ebuilds")
-    relevant = RELEVANT_GENTOO_LINES & latest.keys()
+    relevant = [base for base in sorted(latest) if f"{base[0]}.{base[1]}" in RELEVANT_GENTOO_LINES]
     # A nonempty witness distinguishes genuine retirement from a broken response
     # and remains valid when a retained compact snapshot is validated again.
-    lines = relevant or {max(latest, key=lambda line: tuple(map(int, line.split("."))))}
-    return [{"name": latest[line][1]} for line in sorted(lines)]
+    return [{"name": latest[base][1]} for base in relevant or [max(latest)]]
 
 
 def compact_acpica_metadata(release: object) -> dict[str, object]:
