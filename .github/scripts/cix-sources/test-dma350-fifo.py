@@ -377,7 +377,124 @@ def exercise(path):
                         '-o','model','model.c'],cwd=d,check=True)
         subprocess.run(['./model'],cwd=d,check=True,timeout=30)
 
+def exercise_params(path):
+    # Only count writes to shared clock/frame controls. The peer's direction
+    # may still program its own resolution and rate fields.
+    model = r"""
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+typedef uint32_t u32;
+typedef uint8_t u8;
+struct clk { int id; };
+struct snd_soc_dai { int id; };
+struct snd_pcm_substream { unsigned int stream; };
+struct snd_pcm_hw_params { unsigned int rate; };
+struct cdns_i2s_mc_priv {
+    int params_lock;
+    struct clk *clk_i2s, *clks[2];
+    unsigned long active_dma, failed_dma;
+    unsigned int configured, rate, frame_slots, frame_width;
+    int pin_rx_mask_adjust, pin_tx_mask_adjust, pin_rx_mask, pin_tx_mask;
+    bool is_tdm_mode;
+    struct { int slots, slot_width; } tdm_config;
+    struct { int data_width; } *devtype_data;
+    MASTER_FIELD
+    struct device *dev;
+};
+static struct cdns_i2s_mc_priv state;
+static int shared;
+static struct clk *parent;
+static int clk_set_parent(struct clk *child, struct clk *p)
+{
+    parent = p;
+    shared++;
+    return 0;
+}
+#define clk_get_parent(c) parent
+#define clk_is_match(a,b) ((a)==(b))
+#define clk_get_rate(c) 98304000u
+#define snd_soc_dai_get_drvdata(dai) (&state)
+#define guard(kind) (void)
+#define READ_ONCE(x) (x)
+#define test_bit(b,p) (*(p) & BIT(b))
+#define BIT(x) (1u << (x))
+#define params_rate(p) ((p)->rate)
+#define params_channels(p) 2
+#define params_width(p) 16
+#define SNDRV_PCM_STREAM_PLAYBACK 0
+#define AUDIO_CLK0 0
+#define AUDIO_CLK2 1
+#define dev_dbg(...) ((void)0)
+#define dev_err(...) ((void)0)
+#define dev_err_probe(d,e,...) (e)
+#define DIV_ROUND_CLOSEST(a,b) (((a)+(b)/2)/(b))
+#define hweight8(x) __builtin_popcount(x)
+#define cdns_i2s_mc_adjust_pin_config(...) assert(0)
+enum { I2S_CTRL_CHN_WIDTH_8, I2S_CTRL_CHN_WIDTH_12, I2S_CTRL_CHN_WIDTH_16, I2S_CTRL_CHN_WIDTH_18,
+       I2S_CTRL_CHN_WIDTH_20, I2S_CTRL_CHN_WIDTH_24, I2S_CTRL_CHN_WIDTH_28, I2S_CTRL_CHN_WIDTH_32 };
+enum { I2S_CTRL, I2S_SRATE, I2S_SRES, I2S_SRES_FDR, I2S_SRR };
+static int reg_write(int r)
+{
+    if (r==I2S_CTRL || r==I2S_SRATE) shared++;
+    return 0;
+}
+#define regmap_update_bits(m,r,...) reg_write(r)
+#define regmap_write(m,r,...) reg_write(r)
+"""
+    cases = r"""
+int main(void)
+{
+    struct clk clocks[2];
+    typeof(*state.devtype_data) data = {32};
+    state.devtype_data = &data;
+    state.pin_tx_mask = state.pin_rx_mask = 1;
+    state.clks[0] = &clocks[0];
+    state.clks[1] = &clocks[1];
+    struct snd_soc_dai dai = {0};
+    struct snd_pcm_substream tx = {0}, rx = {1};
+    struct snd_pcm_hw_params params = {48000};
+    assert(!cdns_i2s_mc_hw_params(&tx,&params,&dai));
+    int first = shared;
+    assert(first && state.configured==1);
+    params.rate = 44100;
+    assert(cdns_i2s_mc_hw_params(&rx,&params,&dai)==-EBUSY);
+    params.rate = 48000;
+    state.active_dma = 1;
+    assert(!cdns_i2s_mc_hw_params(&rx,&params,&dai));
+    assert(state.configured==3 && shared==first);
+    assert(!cdns_i2s_mc_hw_free(&rx,&dai));
+    state.failed_dma = 1;
+    assert(!cdns_i2s_mc_hw_free(&tx,&dai));
+    assert(cdns_i2s_mc_hw_params(&rx,&params,&dai)==-EBUSY);
+    assert(!state.configured && shared==first);
+    state.failed_dma = state.active_dma = 0;
+    assert(!cdns_i2s_mc_hw_params(&rx,&params,&dai));
+    assert(shared>first);
+}
+"""
+    for kind in ('mc', 'sc'):
+        code = (path / f'sound/soc/cix/cdns_i2s_{kind}.c').read_text()
+        assert 'dev_pm_domain_detach(&pdev->dev, false);' in code
+        field = 'bool is_master_mode[2];' if kind == 'mc' else 'bool is_master_mode;'
+        prefix = f'cdns_i2s_{kind}'
+        params = function(code, prefix + '_hw_params')
+        free = function(code, prefix + '_hw_free')
+        assert 'guard(mutex)' in params and 'guard(mutex)' in free
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp, 'params.c')
+            exe = Path(tmp, 'params')
+            src.write_text('\n'.join((model.replace('MASTER_FIELD', field).replace('cdns_i2s_mc', prefix),
+                                      params, free, cases.replace('cdns_i2s_mc', prefix))))
+            subprocess.run(['cc', '-std=gnu11', '-O1', '-Werror', '-fsanitize=address,undefined',
+                            str(src), '-o', str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
+    print("PASS MC and SC shared-clock ownership across duplex setup, failed stop and retry")
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         raise SystemExit("expected prepared kernel source path")
     exercise(Path(sys.argv[1]))
+    exercise_params(Path(sys.argv[1]))

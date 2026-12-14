@@ -113,3 +113,65 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["cc", "-std=gnu11", "-Werror", "-O1", "-fsanitize=address,undefined",
                     str(src), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
+
+# Exercise the provider-independent guard. The freezer can forget a wakeup
+# signal before device prepare, and .remove can race a later device walk.
+if "d350_detach(" in source:
+    def function(name):
+        first = source.index("static int " + name + "(")
+        return source[first:source.index("\n}", first) + 2]
+
+    assert source.index("ret = d350_register_guard();") < source.index("ret = dma_async_device_register(")
+    assert ".prepare = d350_check_quarantine," in source
+    assert "LATE_SYSTEM_SLEEP_PM_OPS(d350_check_quarantine," in source
+    assert source.index("list_add(&dmac->quarantine,") < source.index("pm_system_wakeup();")
+    assert "dev_pm_domain_detach(&pdev->dev, false);" in source
+    pm = r"""
+#include <errno.h>
+#include <stdbool.h>
+#include <assert.h>
+#include <stddef.h>
+struct device { int val; };
+struct notifier_block;
+static bool lost;
+#define guard(type) (void)
+static int d350_quarantine_lock;
+#define list_empty(list) (!lost)
+#define notifier_from_errno(e) (e)
+enum {PM_SUSPEND_PREPARE, PM_RESTORE_PREPARE, PM_HIBERNATION_PREPARE, NOTIFY_DONE=0};
+"""
+    test = r"""
+int main(void)
+{
+    for (int action = 0; action < 3; action++) {
+        /* Publish a failed detach at each boundary, or never (4). */
+        for (int at = 0; at <= 4; at++) {
+            bool abort = false;
+            lost = false;
+            for (int phase = 0; phase < 4; phase++) {
+                if (phase == at)
+                    lost = abort = true;
+                if (!phase && d350_pm_notify(NULL, action, NULL))
+                    break;
+                if (phase == 1)
+                    abort = false; /* pm_wakeup_clear(0) */
+                if ((phase == 1 || phase == 2) && d350_check_quarantine(NULL)) {
+                    abort = true;
+                    break;
+                }
+            }
+            assert(abort == (at != 4));
+            assert(d350_pm_notify(NULL, action, NULL) == (lost ? -EBUSY : 0));
+        }
+    }
+}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp, "sleep.c")
+        exe = Path(tmp, "sleep")
+        src.write_text("\n".join([pm, function("d350_check_quarantine"),
+                                  function("d350_pm_notify"), test]))
+        subprocess.run(["cc", "-std=gnu11", "-Werror", "-O1", "-fsanitize=address,undefined",
+                        str(src), "-o", str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)
+    print("PASS persisted detach veto across notifier, freezer, device prepare and late sleep")
