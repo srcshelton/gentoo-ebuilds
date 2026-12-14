@@ -1801,7 +1801,9 @@ elif [[ ${kernel_line} == 7.2 || ${kernel_line} == 7.3 ]]; then
 	make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
 		LLVM="${context_analysis_llvm}" -j1 prepare modules_prepare
 	context_analysis_log=${build_dir}/context-analysis.log
-	make -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
+	# Keep an include stack from one compiler from splitting a diagnostic
+	# from another. The check below attributes each warning by source path.
+	make --output-sync=target -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
 		LLVM="${context_analysis_llvm}" \
 		-j"${jobs}" "${context_analysis_args[@]}" \
 		drivers/clk/clk-scmi.o \
