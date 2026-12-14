@@ -872,6 +872,7 @@ if [[ ${kernel_line} == 7.2 || ${kernel_line} == 7.3 ]]; then
 	# SOF uses the native ACPI path when firmware provides the doorbells and
 	# excludes XAF. Exercise modular and built-in owners and check the full
 	# archive selection when the source preparation included one.
+	declare -A sof_native_config=()
 	sof_acpi_modes=(off)
 	if [[ -s ${fw12_full_list} ]]; then
 		sof_acpi_modes+=(dsdt)
@@ -929,6 +930,7 @@ if [[ ${kernel_line} == 7.2 || ${kernel_line} == 7.3 ]]; then
 				require_config "${build_dir}/.config" "CONFIG_INITRAMFS_SOURCE=\"${fw12_full_list}\""
 			else
 				reject_enabled_config "${build_dir}/.config" ACPI_TABLE_UPGRADE
+				sof_native_config[$preference]=${build_dir}/.config
 			fi
 		done
 	done
@@ -1433,7 +1435,7 @@ if [[ ${kernel_line} == 7.2 || ${kernel_line} == 7.3 ]]; then
 			toolchain=()
 		fi
 		for preference in module builtin; do
-			config_source=${build_root}/hifi5-sof-kconfig-o6-acpi-${preference}/.config
+			config_source=${sof_native_config[$preference]:?missing validated SOF configuration}
 			build_dir=${build_root}/hifi5-sof-strict-${compiler}-${preference}
 			rm -rf -- "${build_dir}"
 			mkdir -p -- "${build_dir}"
