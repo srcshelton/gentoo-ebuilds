@@ -1,0 +1,141 @@
+net: r8169: enable only memory and release interrupt vectors explicitly
+
+The in-tree alternative uses the first memory BAR. Keep its managed
+mapping, but pair the memory-only enable and IRQ vector allocation
+with explicit devres actions. Check inherited port decoding again
+on resume and after a timeout-triggered bus reset.
+
+diff --git a/drivers/net/ethernet/realtek/r8169_main.c b/drivers/net/ethernet/realtek/r8169_main.c
+index 5f3b546..03cb296 100644
+--- a/drivers/net/ethernet/realtek/r8169_main.c
++++ b/drivers/net/ethernet/realtek/r8169_main.c
+@@ -4880,6 +4880,26 @@ out:
+ 	return IRQ_HANDLED;
+ }
+ 
++/* pci_enable_device_mem() leaves firmware-enabled I/O decoding intact. */
++static int rtl8169_check_mmio(struct pci_dev *pdev)
++{
++	u16 cmd;
++
++	if (pci_read_config_word(pdev, PCI_COMMAND, &cmd) || PCI_POSSIBLE_ERROR(cmd))
++		return -EIO;
++	if (cmd & PCI_COMMAND_IO) {
++		if (pci_write_config_word(pdev, PCI_COMMAND, cmd & ~PCI_COMMAND_IO))
++			return -EIO;
++		if (pci_read_config_word(pdev, PCI_COMMAND, &cmd))
++			return -EIO;
++	}
++
++	if ((cmd & (PCI_COMMAND_MEMORY | PCI_COMMAND_IO)) != PCI_COMMAND_MEMORY)
++		return -EIO;
++
++	return 0;
++}
++
+ static void rtl_task(struct work_struct *work)
+ {
+ 	struct rtl8169_private *tp =
+@@ -4890,8 +4910,10 @@ static void rtl_task(struct work_struct *work)
+ 		/* if chip isn't accessible, reset bus to revive it */
+ 		if (RTL_R32(tp, TxConfig) == ~0) {
+ 			ret = pci_reset_bus(tp->pci_dev);
++			if (!ret)
++				ret = rtl8169_check_mmio(tp->pci_dev);
+ 			if (ret < 0) {
+-				netdev_err(tp->dev, "Can't reset secondary PCI bus, detach NIC\n");
++				netdev_err(tp->dev, "Can't restore PCI device after timeout, detach NIC\n");
+ 				netif_device_detach(tp->dev);
+ 				return;
+ 			}
+@@ -5192,10 +5214,17 @@ static void rtl8169_net_suspend(struct rtl8169_private *tp)
+ 		rtl8169_down(tp);
+ }
+ 
+-static int rtl8169_runtime_resume(struct device *dev)
++static int rtl8169_resume_common(struct device *dev, bool system_sleep)
+ {
+ 	struct rtl8169_private *tp = dev_get_drvdata(dev);
+ 
++	if (rtl8169_check_mmio(tp->pci_dev))
++		return -EIO;
++
++	/* Some chip versions may truncate packets without this initialization */
++	if (system_sleep)
++		rtl_init_rxcfg(tp);
++
+ 	rtl_rar_set(tp, tp->dev->dev_addr);
+ 	__rtl8169_set_wol(tp, tp->saved_wolopts);
+ 
+@@ -5207,6 +5236,11 @@ static int rtl8169_runtime_resume(struct device *dev)
+ 	return 0;
+ }
+ 
++static int rtl8169_runtime_resume(struct device *dev)
++{
++	return rtl8169_resume_common(dev, false);
++}
++
+ static int rtl8169_suspend(struct device *device)
+ {
+ 	struct rtl8169_private *tp = dev_get_drvdata(device);
+@@ -5227,10 +5261,7 @@ static int rtl8169_resume(struct device *device)
+ 	if (!device_may_wakeup(tp_to_dev(tp)))
+ 		clk_prepare_enable(tp->clk);
+ 
+-	/* Some chip versions may truncate packets without this initialization */
+-	rtl_init_rxcfg(tp);
+-
+-	return rtl8169_runtime_resume(device);
++	return rtl8169_resume_common(device, true);
+ }
+ 
+ static int rtl8169_runtime_suspend(struct device *device)
+@@ -5614,6 +5645,16 @@ static bool rtl_aspm_is_safe(struct rtl8169_private *tp)
+ 	return false;
+ }
+ 
++static void rtl_pci_disable(void *data)
++{
++	pci_disable_device(data);
++}
++
++static void rtl_free_irq_vectors(void *data)
++{
++	pci_free_irq_vectors(data);
++}
++
+ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
+ {
+ 	const struct rtl_chip_info *chip;
+@@ -5645,10 +5686,17 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
+ 		return dev_err_probe(&pdev->dev, PTR_ERR(tp->clk), "failed to get ether_clk\n");
+ 
+ 	/* enable device (incl. PCI PM wakeup and hotplug setup) */
+-	rc = pcim_enable_device(pdev);
++	rc = pci_enable_device_mem(pdev);
+ 	if (rc < 0)
+ 		return dev_err_probe(&pdev->dev, rc, "enable failure\n");
+ 
++	rc = devm_add_action_or_reset(&pdev->dev, rtl_pci_disable, pdev);
++	if (rc)
++		return rc;
++	rc = rtl8169_check_mmio(pdev);
++	if (rc)
++		return dev_err_probe(&pdev->dev, rc, "PCI decode check failed\n");
++
+ 	if (pcim_set_mwi(pdev) < 0)
+ 		dev_info(&pdev->dev, "Mem-Wr-Inval unavailable\n");
+ 
+@@ -5722,6 +5770,11 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
+ 	if (rc < 0)
+ 		return dev_err_probe(&pdev->dev, rc, "Can't allocate interrupt\n");
+ 
++	/* Without pcim_enable_device(), MSI teardown is our responsibility. */
++	rc = devm_add_action_or_reset(&pdev->dev, rtl_free_irq_vectors, pdev);
++	if (rc)
++		return rc;
++
+ 	tp->irq = pci_irq_vector(pdev, 0);
+ 
+ 	INIT_WORK(&tp->wk.work, rtl_task);

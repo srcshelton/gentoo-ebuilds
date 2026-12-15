@@ -568,7 +568,7 @@ src_prepare() {
 		"${FILESDIR}"/7.3.x/80010-7.3.8-rtw89-disable-hw-rfkill-polling-on-orion-o6.patch
 		"${FILESDIR}"/80015-bluetooth-btrtl-return-register-read-error.patch
 		"${FILESDIR}"/80020-rtw89-check-acpi-dsm-before-evaluating.patch
-		"${FILESDIR}"/80021-rtw89-use-only-mmio.patch
+		"${FILESDIR}"/7.3.x/80021-rtw89-use-only-mmio.patch
 		"${FILESDIR}"/7.3.x/80025-cadence-macb-add-sky1-firmware-matches.patch
 		"${FILESDIR}"/80030-net-realtek-import-r8126-driver.patch
 		# CIX-QUESTIONED-PATCH: comment this entry to omit the CPU-affinity policy.
@@ -577,6 +577,7 @@ src_prepare() {
 		"${FILESDIR}"/80033-net-realtek-r8126-remove-unused-tail-pointer-reader.patch
 		"${FILESDIR}"/80035-net-realtek-r8126-demote-routine-reset-message.patch
 		"${FILESDIR}"/80036-r8126-use-only-mmio.patch
+		"${FILESDIR}"/7.3.x/80037-r8169-use-only-mmio.patch
 		"${FILESDIR}"/7.3.x/80070-pci-disable-aspm-for-sky1-smmu-faulting-endpoints.patch
 		"${FILESDIR}"/7.3.x/80080-iommu-arm-smmu-v3-fix-duplicate-stream-cleanup.patch
 		"${FILESDIR}"/7.3.x/90040-hwmon-cix-add-safe-acpi-fan-control.patch

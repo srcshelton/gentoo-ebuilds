@@ -1,0 +1,243 @@
+wifi: rtw89: claim the register BAR and restore PCI state before SER
+
+Enable memory only, clear inherited port decoding and validate BAR 2
+in bus space on probe and resume. Save PCI state after IRQ setup.
+After a slot reset restore it and check decoding, bus mastering and
+MSI before handing the device back to driver recovery.
+
+diff --git a/drivers/net/wireless/realtek/rtw89/pci.c b/drivers/net/wireless/realtek/rtw89/pci.c
+index 364278a..375a0ca 100644
+--- a/drivers/net/wireless/realtek/rtw89/pci.c
++++ b/drivers/net/wireless/realtek/rtw89/pci.c
+@@ -3264,18 +3264,79 @@ static int rtw89_pci_ops_mac_post_init_ax(struct rtw89_dev *rtwdev)
+ 	return 0;
+ }
+ 
++#define RTW89_PCI_BAR 2
++
++/* Compare against the PCI bus address, not the CPU resource address. */
++static int rtw89_pci_check_bar(struct pci_dev *pdev)
++{
++	struct resource *res = pci_resource_n(pdev, RTW89_PCI_BAR);
++	u64 addr;
++	u32 lo, hi;
++
++	if (!res->parent || resource_type(res) != IORESOURCE_MEM ||
++	    (res->flags & (IORESOURCE_UNSET | IORESOURCE_DISABLED)) ||
++	    !pci_resource_len(pdev, RTW89_PCI_BAR))
++		return -ENODEV;
++
++	if (pci_read_config_dword(pdev, PCI_BASE_ADDRESS_2, &lo) ||
++	    (lo & PCI_BASE_ADDRESS_SPACE_IO))
++		return -EIO;
++
++	addr = lo & PCI_BASE_ADDRESS_MEM_MASK;
++	if (res->flags & IORESOURCE_MEM_64) {
++		if ((lo & PCI_BASE_ADDRESS_MEM_TYPE_MASK) != PCI_BASE_ADDRESS_MEM_TYPE_64 ||
++		    pci_read_config_dword(pdev, PCI_BASE_ADDRESS_3, &hi))
++			return -EIO;
++		addr |= (u64)hi << 32;
++	} else if (lo & PCI_BASE_ADDRESS_MEM_TYPE_MASK) {
++		return -EIO;
++	}
++
++	return addr == pci_bus_address(pdev, RTW89_PCI_BAR) ? 0 : -EIO;
++}
++
++/* pci_enable_device_mem() leaves firmware-enabled I/O decoding intact. */
++int rtw89_pci_check_mmio(struct pci_dev *pdev)
++{
++	u16 cmd;
++
++	if (pci_read_config_word(pdev, PCI_COMMAND, &cmd) || PCI_POSSIBLE_ERROR(cmd))
++		return -EIO;
++	if (cmd & PCI_COMMAND_IO) {
++		if (pci_write_config_word(pdev, PCI_COMMAND, cmd & ~PCI_COMMAND_IO))
++			return -EIO;
++		if (pci_read_config_word(pdev, PCI_COMMAND, &cmd))
++			return -EIO;
++	}
++
++	if ((cmd & (PCI_COMMAND_MEMORY | PCI_COMMAND_IO)) != PCI_COMMAND_MEMORY)
++		return -EIO;
++
++	return rtw89_pci_check_bar(pdev);
++}
++
+ static int rtw89_pci_claim_device(struct rtw89_dev *rtwdev,
+ 				  struct pci_dev *pdev)
+ {
+ 	struct rtw89_pci *rtwpci = (struct rtw89_pci *)rtwdev->priv;
+ 	int ret;
+ 
+-	ret = pci_enable_device(pdev);
++	if (!(pci_resource_flags(pdev, RTW89_PCI_BAR) & IORESOURCE_MEM) ||
++	    !pci_resource_len(pdev, RTW89_PCI_BAR))
++		return -ENODEV;
++
++	ret = pci_enable_device_mem(pdev);
+ 	if (ret) {
+ 		rtw89_err(rtwdev, "failed to enable pci device\n");
+ 		return ret;
+ 	}
+ 
++	ret = rtw89_pci_check_mmio(pdev);
++	if (ret) {
++		pci_disable_device(pdev);
++		return ret;
++	}
++
+ 	pci_set_master(pdev);
+ 	pci_set_drvdata(pdev, rtwdev->hw);
+ 
+@@ -3354,13 +3415,11 @@ static int rtw89_pci_setup_mapping(struct rtw89_dev *rtwdev,
+ 				   struct pci_dev *pdev)
+ {
+ 	struct rtw89_pci *rtwpci = (struct rtw89_pci *)rtwdev->priv;
+-	unsigned long resource_len;
+-	u8 bar_id = 2;
+ 	int ret;
+ 
+-	ret = pci_request_regions(pdev, KBUILD_MODNAME);
++	ret = pci_request_region(pdev, RTW89_PCI_BAR, KBUILD_MODNAME);
+ 	if (ret) {
+-		rtw89_err(rtwdev, "failed to request pci regions\n");
++		rtw89_err(rtwdev, "failed to request MMIO BAR\n");
+ 		goto err;
+ 	}
+ 
+@@ -3379,23 +3438,22 @@ static int rtw89_pci_setup_mapping(struct rtw89_dev *rtwdev,
+ 		if (ret) {
+ 			rtw89_err(rtwdev,
+ 				  "failed to set dma and consistent mask to 32/36-bit\n");
+-			goto err_release_regions;
++			goto err_release_region;
+ 		}
+ 	}
+ try_dac_done:
+ 
+-	resource_len = pci_resource_len(pdev, bar_id);
+-	rtwpci->mmap = pci_iomap(pdev, bar_id, resource_len);
++	rtwpci->mmap = pci_iomap(pdev, RTW89_PCI_BAR, 0);
+ 	if (!rtwpci->mmap) {
+-		rtw89_err(rtwdev, "failed to map pci io\n");
++		rtw89_err(rtwdev, "failed to map MMIO BAR\n");
+ 		ret = -EIO;
+-		goto err_release_regions;
++		goto err_release_region;
+ 	}
+ 
+ 	return 0;
+ 
+-err_release_regions:
+-	pci_release_regions(pdev);
++err_release_region:
++	pci_release_region(pdev, RTW89_PCI_BAR);
+ err:
+ 	return ret;
+ }
+@@ -3407,7 +3465,7 @@ static void rtw89_pci_clear_mapping(struct rtw89_dev *rtwdev,
+ 
+ 	if (rtwpci->mmap) {
+ 		pci_iounmap(pdev, rtwpci->mmap);
+-		pci_release_regions(pdev);
++		pci_release_region(pdev, RTW89_PCI_BAR);
+ 	}
+ }
+ 
+@@ -4604,6 +4662,11 @@ static int __maybe_unused rtw89_pci_resume(struct device *dev)
+ 	struct ieee80211_hw *hw = dev_get_drvdata(dev);
+ 	struct rtw89_dev *rtwdev = hw->priv;
+ 	enum rtw89_core_chip_id chip_id = rtwdev->chip->chip_id;
++	int ret;
++
++	ret = rtw89_pci_check_mmio(to_pci_dev(dev));
++	if (ret)
++		return ret;
+ 
+ 	rtw89_write32_set(rtwdev, R_AX_RSV_CTRL, B_AX_WLOCK_1C_BIT6);
+ 	rtw89_write32_clr(rtwdev, R_AX_RSV_CTRL, B_AX_R_DIS_PRST);
+@@ -4640,12 +4703,42 @@ static pci_ers_result_t rtw89_pci_io_error_detected(struct pci_dev *pdev,
+ 	return PCI_ERS_RESULT_NEED_RESET;
+ }
+ 
++/* The core's pre-probe snapshot predates memory-only decoding and MSI. */
++static int rtw89_pci_save_state(struct pci_dev *pdev)
++{
++	u16 cmd, msi;
++
++	if (pci_read_config_word(pdev, PCI_COMMAND, &cmd) ||
++	    (cmd & (PCI_COMMAND_IO | PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER)) !=
++	    (PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER))
++		return -EIO;
++
++	/* The driver allocates a single MSI vector or falls back to INTx. */
++	if (pdev->msi_enabled &&
++	    (pci_read_config_word(pdev, pdev->msi_cap + PCI_MSI_FLAGS, &msi) ||
++	     PCI_POSSIBLE_ERROR(msi) || !(msi & PCI_MSI_FLAGS_ENABLE)))
++		return -EIO;
++
++	return pci_save_state(pdev);
++}
++
+ static pci_ers_result_t rtw89_pci_io_slot_reset(struct pci_dev *pdev)
+ {
+ 	struct ieee80211_hw *hw = pci_get_drvdata(pdev);
+ 	struct rtw89_dev *rtwdev = hw->priv;
+ 
+-	rtw89_ser_notify(rtwdev, MAC_AX_ERR_ASSERTION);
++	/* AER can reset the link without restoring the endpoint. The probe
++	 * enable reference is still held. Restore BARs, command and MSI before
++	 * allowing SER to touch the device, then refresh the next reset image.
++	 */
++	pci_restore_state(pdev);
++	if (rtw89_pci_check_mmio(pdev) || rtw89_pci_cfg_dac(rtwdev, false))
++		return PCI_ERS_RESULT_DISCONNECT;
++
++	pci_set_master(pdev);
++	if (rtw89_pci_save_state(pdev) ||
++	    rtw89_ser_notify(rtwdev, MAC_AX_ERR_ASSERTION))
++		return PCI_ERS_RESULT_DISCONNECT;
+ 
+ 	return PCI_ERS_RESULT_RECOVERED;
+ }
+@@ -4815,6 +4908,12 @@ int rtw89_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+ 		goto err_deinit_napi;
+ 	}
+ 
++	ret = rtw89_pci_save_state(pdev);
++	if (ret) {
++		rtw89_err(rtwdev, "failed to save PCI state\n");
++		goto err_free_irq;
++	}
++
+ 	ret = rtw89_core_register(rtwdev);
+ 	if (ret) {
+ 		rtw89_err(rtwdev, "failed to register core\n");
+diff --git a/drivers/net/wireless/realtek/rtw89/pci.h b/drivers/net/wireless/realtek/rtw89/pci.h
+index 09fca0e..68d5594 100644
+--- a/drivers/net/wireless/realtek/rtw89/pci.h
++++ b/drivers/net/wireless/realtek/rtw89/pci.h
+@@ -1738,6 +1738,7 @@ struct pci_device_id;
+ int rtw89_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id);
+ void rtw89_pci_remove(struct pci_dev *pdev);
+ void rtw89_pci_shutdown(struct pci_dev *pdev);
++int rtw89_pci_check_mmio(struct pci_dev *pdev);
+ void rtw89_pci_basic_cfg(struct rtw89_dev *rtwdev, bool resume);
+ void rtw89_pci_ops_reset(struct rtw89_dev *rtwdev);
+ int rtw89_pci_ltr_set(struct rtw89_dev *rtwdev, bool en);
+diff --git a/drivers/net/wireless/realtek/rtw89/pci_be.c b/drivers/net/wireless/realtek/rtw89/pci_be.c
+index e459087..6d6a5f7 100644
+--- a/drivers/net/wireless/realtek/rtw89/pci_be.c
++++ b/drivers/net/wireless/realtek/rtw89/pci_be.c
+@@ -643,6 +643,10 @@ static int __maybe_unused rtw89_pci_resume_be(struct device *dev)
+ 	u32 polling;
+ 	int ret;
+ 
++	ret = rtw89_pci_check_mmio(to_pci_dev(dev));
++	if (ret)
++		return ret;
++
+ 	rtw89_write32_set(rtwdev, R_BE_RSV_CTRL, B_BE_WLOCK_1C_BIT6);
+ 	rtw89_write32_clr(rtwdev, R_BE_RSV_CTRL, B_BE_R_DIS_PRST);
+ 	rtw89_write32_clr(rtwdev, R_BE_RSV_CTRL, B_BE_WLOCK_1C_BIT6);
