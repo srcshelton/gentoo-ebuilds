@@ -600,7 +600,7 @@ jobs:
             python3 .github/scripts/cix-sources/test-orion-acpi-firmware-veto.py "${source_dir}"
           fi
 
-          if grep -Fq '90221-arm64-preserve-orion-hifi5-aperture-compatibly.patch' "${KERNEL_EBUILD}"; then
+          if grep -Fq -- '-arm64-preserve-orion-hifi5-aperture-compatibly.patch' "${KERNEL_EBUILD}"; then
             cc -std=gnu11 -Wall -Wextra -Werror -I"${source_dir}/include" \
               .github/scripts/cix-sources/test-orion-hifi5-policy.c -o "${work_root}/test-orion-hifi5"
             "${work_root}/test-orion-hifi5"
@@ -978,7 +978,7 @@ jobs:
             --require-npu-abi "${NPU_ABI}"
             --apply
           )
-          if grep -Fq '/90221-arm64-preserve-orion-hifi5-' "${KERNEL_EBUILD}"; then
+          if grep -Fq -- '-arm64-preserve-orion-hifi5-aperture-compatibly.patch' "${KERNEL_EBUILD}"; then
             kconfig_update_args+=(--enable-hifi5-dsp xaf)
           fi
           if [[ -n "${acpi_table_upgrade_initramfs_source}" ]]; then
@@ -1090,7 +1090,7 @@ jobs:
             require_config 'CONFIG_ACPI_CIX_ORION_PACKAGED_UPGRADE=y'
           fi
 
-          if grep -Fq '/90221-arm64-preserve-orion-hifi5-' "${KERNEL_EBUILD}"; then
+          if grep -Fq -- '-arm64-preserve-orion-hifi5-aperture-compatibly.patch' "${KERNEL_EBUILD}"; then
             require_config 'CONFIG_CIX_DSP_RPROC=m'
             if [[ ${KERNEL_LINE} == 7.3 ]]; then
               require_config 'CONFIG_CIX_HIFI5_FIRMWARE_XAF=y'
@@ -1200,7 +1200,7 @@ jobs:
             package_root="$(mktemp -d "${RUNNER_TEMP}/linux-image-deb.XXXXXX")"
             dpkg-deb -R "${image_deb}" "${package_root}"
 
-            if grep -Fq '/90221-arm64-preserve-orion-hifi5-' "${KERNEL_EBUILD}"; then
+            if grep -Fq -- '-arm64-preserve-orion-hifi5-aperture-compatibly.patch' "${KERNEL_EBUILD}"; then
               if ! find "${package_root}" -type f -path '*/lib/modules/*/kernel/drivers/remoteproc/cix_dsp_rproc.ko*' -print -quit | grep -q .; then
                 echo "::error::Missing XAF remoteproc module in ${image_deb}" >&2
                 exit 1

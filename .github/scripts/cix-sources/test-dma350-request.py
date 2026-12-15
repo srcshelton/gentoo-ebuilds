@@ -48,6 +48,26 @@ static int dma_chan_get(struct dma_chan *chan) {
     c->resources_allocated=true; chan->client_count++; return 0;
 }
 """
+    # Exercise the driver's actual selector and ID table, including a
+    # non-CIX ACPI device bound through its compatible property.
+    ids = s.index("static const struct acpi_device_id d350_acpi_match[]")
+    selector = s.split("dmac->dma.managed_stop_required =", 1)[1].split(";", 1)[0]
+    src += r"""
+#include <string.h>
+struct acpi_device_id { char id[16]; int data; };
+struct driver { const struct acpi_device_id *acpi_match_table; };
+struct device { struct driver *driver; const char *id; };
+static const char *machine;
+#define of_machine_is_compatible(name) (!strcmp(machine, name))
+static bool acpi_match_device(const struct acpi_device_id *ids, struct device *dev)
+{
+    for (; *ids->id; ids++)
+        if (!strcmp(dev->id, ids->id)) return true;
+    return false;
+}
+"""
+    src += s[ids:s.index("};", ids) + 2]
+    src += "\nstatic bool managed(struct device *dev) { return " + selector + "; }\n"
     src+='\n'.join([get,function(s,'d350_get_slave_channel'),function(s,'d350_request_valid'),function(s,'d350_claim'),function(s,'d350_acpi_xlate')])
     src+="""
 static struct d350 d={.nchan=2,.nreq=32,.dma.managed_stop_required=true};
@@ -56,6 +76,14 @@ static struct acpi_dma_spec spec={.chan_id=255,.slave_id=0};
 static void *claim(void *unused) { return d350_acpi_xlate(&spec,&ctrl); }
 int main(void) {
 
+    struct driver driver={d350_acpi_match};
+    struct device controller={&driver, "CIXH1006"};
+    machine="";
+    assert(managed(&controller));
+    controller.id="CIXHA014"; assert(managed(&controller));
+    controller.id="PRP0001"; assert(!managed(&controller));
+    controller.id=""; assert(!managed(&controller));
+    machine="cix,sky1"; assert(managed(&controller));
     struct dma_device dev={};
 
     for(unsigned i=0;i<2;i++){ d.channels[i].initialized=true;d.channels[i].has_trig=true;d.channels[i].vc.chan.device=&dev; }
@@ -64,6 +92,17 @@ int main(void) {
     ctrl.end_request_line=31; ctrl.dev=0;
     assert(claim(NULL)==ERR_PTR(-ENODEV));
     ctrl.dev=1; ctrl.base_request_line=32; ctrl.end_request_line=63;
+    /* CSRT translation subtracts the controller base before xlate. */
+    for(int request=42;request<=50;request+=2) {
+        spec.slave_id=request-ctrl.base_request_line;
+        struct dma_chan *tx=claim(NULL);
+        assert(tx && tx==&d.channels[0].vc.chan);
+        assert(to_d350_chan(tx)->req_line==(unsigned)spec.slave_id);
+        tx->client_count--;
+        to_d350_chan(tx)->resources_allocated=false;
+        clear_bit_unlock(spec.slave_id,d.requests);
+    }
+    spec.slave_id=0;
     spec.chan_id=2; assert(!claim(NULL) && !d.requests[0]); spec.chan_id=255;
     pthread_t t[32]; void *result; unsigned won=0;
     struct dma_chan *old=NULL;

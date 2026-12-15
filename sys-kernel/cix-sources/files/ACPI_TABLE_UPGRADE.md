@@ -154,7 +154,7 @@ The Linux 7.3 full firmware-1.2 profile also supplies the MPAM table.
 For example, for O6 firmware 1.3 with the standard 4 KiB page size:
 
 ```sh
-sudo apt install ./linux-image-6.18.67-cix-o6-acpi-fw1.3-arm64_6.18.67-1_arm64.deb
+sudo apt install ./linux-image-6.18.68-cix-o6-acpi-fw1.3-arm64_6.18.68-1_arm64.deb
 ```
 
 Keep the distribution kernel available. For filenames, downloads and
@@ -169,7 +169,7 @@ region. In that case the kernel leaves the affected remoteproc, SOF and DSP DMA
 heap disabled. This applies independently of the selected ACPI profile and
 leaves ordinary HDA and display audio on their own driver paths.
 
-On Linux 6.18.67 and 7.3.8, the kernel EFI stub checks the firmware memory map
+On Linux 6.18.68 and 7.3.9, the kernel EFI stub checks the firmware memory map
 and preserves a recognised reservation. For an eligible Orion legacy boot
 it can claim the 34 MiB aperture at `0xcde00000–0xcfffffff` before kernel
 relocation. The firmware 1.3 layout has a 50 MiB aperture at
@@ -271,7 +271,7 @@ consumer description.
 
 ## Boot-time controls
 
-On Linux 6.18.67 and 7.3.8 with the Orion EFI veto support, firmware can
+On Linux 6.18.68 and 7.3.9 with the Orion EFI veto support, firmware can
 ask Linux to keep the native ACPI tables by suppressing the whole packaged
 built-in profile. This applies to both full and SSDT-only profiles, including
 O6N firmware 1.3. The built-in loader returns before scanning the archive.
@@ -345,7 +345,7 @@ leading slash. Linux logs every excluded file. `O6TZSNS.aml` contains the
 supplemental O6 SoC/board sensors; `O6ECTZ.aml` contains the separate EC
 critical trip, so the two thermal changes can be isolated independently.
 
-On Linux 6.18.67 and 7.3.8, `S1XHCSCT.aml` requires the matching Orion
+On Linux 6.18.68 and 7.3.9, `S1XHCSCT.aml` requires the matching Orion
 built-in full-profile guard, the verified executable AML in that archive,
 and the replacement DSDT selected by ACPICA. Excluding `DSDT.aml` or
 building with a different executable table set skips the xHCI overlay.
