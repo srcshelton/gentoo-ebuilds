@@ -596,6 +596,10 @@ jobs:
               "${source_dir}/drivers/dma/arm-dma350.c"
           fi
 
+          if grep -Eq '/(80021-rtw89-|80036-r8126-)' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-realtek-mmio.py "${source_dir}"
+          fi
+
           if grep -Fq '/30129a-' "${KERNEL_EBUILD}"; then
             python3 .github/scripts/cix-sources/test-sky1-thermal.py "${source_dir}"
           fi

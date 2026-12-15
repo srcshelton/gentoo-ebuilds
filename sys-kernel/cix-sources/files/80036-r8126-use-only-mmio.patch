@@ -1,0 +1,270 @@
+net: r8126: avoid legacy port dependencies at probe and recovery
+
+The retained driver accesses registers via BAR 2. Request that mapping
+alone, enable only memory resources and clear inherited I/O decoding.
+Do not save or repair BAR 0 in the vendor ESD path. Check the command
+after PCI state restoration and keep failed resumes detached without
+dropping the driver's enable reference twice.
+
+diff --git a/drivers/net/ethernet/realtek/r8126/r8126.h b/drivers/net/ethernet/realtek/r8126/r8126.h
+index 5544577..8df7995 100644
+--- a/drivers/net/ethernet/realtek/r8126/r8126.h
++++ b/drivers/net/ethernet/realtek/r8126/r8126.h
+@@ -710,6 +710,7 @@ static inline u32 rtl8126_ethtool_adv_to_mmd_eee_adv_cap2_t(u32 adv)
+ #define Rx_Close_Multiple (1 << 21)
+ #define Rx_Fetch_Number_8 (1 << 30)
+ 
++#define R8126_MMIO_BAR      2
+ #define R8126_REGS_SIZE     (256)
+ #define R8126_MAC_REGS_SIZE     (256)
+ #define R8126_PHY_REGS_SIZE     (16*2)
+@@ -2149,8 +2150,6 @@ struct ring_info {
+ struct pci_resource {
+         u8  cmd;
+         u8  cls;
+-        u16 io_base_h;
+-        u16 io_base_l;
+         u16 mem_base_h;
+         u16 mem_base_l;
+         u8  ilr;
+diff --git a/drivers/net/ethernet/realtek/r8126/r8126_n.c b/drivers/net/ethernet/realtek/r8126/r8126_n.c
+index 7e33f3a..52c7aef 100644
+--- a/drivers/net/ethernet/realtek/r8126/r8126_n.c
++++ b/drivers/net/ethernet/realtek/r8126/r8126_n.c
+@@ -8964,9 +8964,11 @@ rtl8126_release_board(struct pci_dev *pdev,
+         rtl8126_phy_power_down(dev);
+ 
+         iounmap(ioaddr);
+-        pci_release_regions(pdev);
++        pci_release_region(pdev, R8126_MMIO_BAR);
+         pci_clear_mwi(pdev);
+-        pci_disable_device(pdev);
++        /* A failed resume leaves the suspend-time disable in effect. */
++        if (!test_bit(R8126_FLAG_SUSPEND, tp->task_flags))
++                pci_disable_device(pdev);
+         free_netdev(dev);
+ }
+ 
+@@ -9880,6 +9882,26 @@ rtl8126_init_module_params(struct rtl8126_private *tp)
+         tp->eee.eee_enabled = eee_enable;
+ }
+ 
++/* pci_enable_device_mem() leaves firmware-enabled I/O decoding intact. */
++static int rtl8126_check_mmio(struct pci_dev *pdev)
++{
++        u16 cmd;
++
++        if (pci_read_config_word(pdev, PCI_COMMAND, &cmd) || PCI_POSSIBLE_ERROR(cmd))
++                return -EIO;
++        if (cmd & PCI_COMMAND_IO) {
++                if (pci_write_config_word(pdev, PCI_COMMAND, cmd & ~PCI_COMMAND_IO))
++                        return -EIO;
++                if (pci_read_config_word(pdev, PCI_COMMAND, &cmd))
++                        return -EIO;
++        }
++
++        if ((cmd & (PCI_COMMAND_MEMORY | PCI_COMMAND_IO)) != PCI_COMMAND_MEMORY)
++                return -EIO;
++
++        return 0;
++}
++
+ static int __devinit
+ rtl8126_init_board(struct pci_dev *pdev,
+                    struct net_device **dev_out,
+@@ -9920,7 +9942,7 @@ rtl8126_init_board(struct pci_dev *pdev,
+ #endif
+ 
+         /* enable device (incl. PCI PM wakeup and hotplug setup) */
+-        rc = pci_enable_device(pdev);
++        rc = pci_enable_device_mem(pdev);
+         if (rc < 0) {
+ #if LINUX_VERSION_CODE > KERNEL_VERSION(2,6,0)
+                 if (netif_msg_probe(tp))
+@@ -9929,6 +9951,12 @@ rtl8126_init_board(struct pci_dev *pdev,
+                 goto err_out_free_dev;
+         }
+ 
++        rc = rtl8126_check_mmio(pdev);
++        if (rc) {
++                pci_disable_device(pdev);
++                goto err_out_free_dev;
++        }
++
+         if (pci_set_mwi(pdev) < 0) {
+ #if LINUX_VERSION_CODE > KERNEL_VERSION(2,6,0)
+                 if (netif_msg_drv(&debug))
+@@ -9952,17 +9980,17 @@ rtl8126_init_board(struct pci_dev *pdev,
+ 
+         }
+ 
+-        /* make sure PCI base addr 1 is MMIO */
+-        if (!(pci_resource_flags(pdev, 2) & IORESOURCE_MEM)) {
++        /* Only BAR 2 carries the register mapping. */
++        if (!(pci_resource_flags(pdev, R8126_MMIO_BAR) & IORESOURCE_MEM)) {
+ #if LINUX_VERSION_CODE > KERNEL_VERSION(2,6,0)
+                 if (netif_msg_probe(tp))
+-                        dev_err(&pdev->dev, "region #1 not an MMIO resource, aborting\n");
++                        dev_err(&pdev->dev, "region #2 not an MMIO resource, aborting\n");
+ #endif //LINUX_VERSION_CODE > KERNEL_VERSION(2,6,0)
+                 rc = -ENODEV;
+                 goto err_out_mwi;
+         }
+         /* check for weird/broken PCI region reporting */
+-        if (pci_resource_len(pdev, 2) < R8126_REGS_SIZE) {
++        if (pci_resource_len(pdev, R8126_MMIO_BAR) < R8126_REGS_SIZE) {
+ #if LINUX_VERSION_CODE > KERNEL_VERSION(2,6,0)
+                 if (netif_msg_probe(tp))
+                         dev_err(&pdev->dev, "Invalid PCI region size(s), aborting\n");
+@@ -9971,11 +9999,11 @@ rtl8126_init_board(struct pci_dev *pdev,
+                 goto err_out_mwi;
+         }
+ 
+-        rc = pci_request_regions(pdev, MODULENAME);
++        rc = pci_request_region(pdev, R8126_MMIO_BAR, MODULENAME);
+         if (rc < 0) {
+ #if LINUX_VERSION_CODE > KERNEL_VERSION(2,6,0)
+                 if (netif_msg_probe(tp))
+-                        dev_err(&pdev->dev, "could not request regions.\n");
++                        dev_err(&pdev->dev, "could not request MMIO BAR.\n");
+ #endif //LINUX_VERSION_CODE > KERNEL_VERSION(2,6,0)
+                 goto err_out_mwi;
+         }
+@@ -9997,7 +10025,7 @@ rtl8126_init_board(struct pci_dev *pdev,
+         }
+ 
+         /* ioremap MMIO region */
+-        ioaddr = ioremap(pci_resource_start(pdev, 2), pci_resource_len(pdev, 2));
++        ioaddr = ioremap(pci_resource_start(pdev, R8126_MMIO_BAR), pci_resource_len(pdev, R8126_MMIO_BAR));
+         if (ioaddr == NULL) {
+ #if LINUX_VERSION_CODE > KERNEL_VERSION(2,6,0)
+                 if (netif_msg_probe(tp))
+@@ -10038,7 +10066,7 @@ out:
+         return rc;
+ 
+ err_out_free_res:
+-        pci_release_regions(pdev);
++        pci_release_region(pdev, R8126_MMIO_BAR);
+ err_out_mwi:
+         pci_clear_mwi(pdev);
+         pci_disable_device(pdev);
+@@ -10056,7 +10084,6 @@ rtl8126_esd_checker(struct rtl8126_private *tp)
+         struct net_device *dev = tp->dev;
+         struct pci_dev *pdev = tp->pci_dev;
+         u8 cmd;
+-        u16 io_base_l;
+         u16 mem_base_l;
+         u16 mem_base_h;
+         u8 ilr;
+@@ -10073,24 +10100,15 @@ rtl8126_esd_checker(struct rtl8126_private *tp)
+ 
+         tp->esd_flag = 0;
+ 
+-        pci_read_config_byte(pdev, PCI_COMMAND, &cmd);
++        if (!tp->pci_cfg_is_read ||
++            pci_read_config_byte(pdev, PCI_COMMAND, &cmd) || cmd == 0xff)
++                goto exit;
+         if (cmd != tp->pci_cfg_space.cmd) {
+-                printk(KERN_ERR "%s: cmd = 0x%02x, should be 0x%02x \n.", dev->name, cmd, tp->pci_cfg_space.cmd);
+-                pci_write_config_byte(pdev, PCI_COMMAND, tp->pci_cfg_space.cmd);
+-                tp->esd_flag |= BIT_0;
+-
+-                pci_read_config_byte(pdev, PCI_COMMAND, &cmd);
+-                if (cmd == 0xff) {
+-                        printk(KERN_ERR "%s: pci link is down \n.", dev->name);
++                if (pci_write_config_byte(pdev, PCI_COMMAND, tp->pci_cfg_space.cmd) ||
++                    pci_read_config_byte(pdev, PCI_COMMAND, &cmd) ||
++                    cmd != tp->pci_cfg_space.cmd)
+                         goto exit;
+-                }
+-        }
+-
+-        pci_read_config_word(pdev, PCI_BASE_ADDRESS_0, &io_base_l);
+-        if (io_base_l != tp->pci_cfg_space.io_base_l) {
+-                printk(KERN_ERR "%s: io_base_l = 0x%04x, should be 0x%04x \n.", dev->name, io_base_l, tp->pci_cfg_space.io_base_l);
+-                pci_write_config_word(pdev, PCI_BASE_ADDRESS_0, tp->pci_cfg_space.io_base_l);
+-                tp->esd_flag |= BIT_1;
++                tp->esd_flag |= BIT_0;
+         }
+ 
+         pci_read_config_word(pdev, PCI_BASE_ADDRESS_2, &mem_base_l);
+@@ -11248,6 +11266,9 @@ int rtl8126_open(struct net_device *dev)
+         struct rtl8126_private *tp = netdev_priv(dev);
+         int retval;
+ 
++        if (test_bit(R8126_FLAG_SUSPEND, tp->task_flags))
++                return -EIO;
++
+         retval = -ENOMEM;
+ 
+         rtl8126_set_rxbufsize(tp, dev);
+@@ -11716,10 +11737,11 @@ rtl8126_hw_config(struct net_device *dev)
+ 
+         rtl8126_disable_rxdvgate(dev);
+ 
+-        if (!tp->pci_cfg_is_read) {
+-                pci_read_config_byte(pdev, PCI_COMMAND, &tp->pci_cfg_space.cmd);
+-                pci_read_config_word(pdev, PCI_BASE_ADDRESS_0, &tp->pci_cfg_space.io_base_l);
+-                pci_read_config_word(pdev, PCI_BASE_ADDRESS_0 + 2, &tp->pci_cfg_space.io_base_h);
++        if (!tp->pci_cfg_is_read &&
++            !pci_read_config_byte(pdev, PCI_COMMAND, &tp->pci_cfg_space.cmd) &&
++            tp->pci_cfg_space.cmd != 0xff) {
++                /* Never restore legacy port decoding during ESD recovery. */
++                tp->pci_cfg_space.cmd &= ~PCI_COMMAND_IO;
+                 pci_read_config_word(pdev, PCI_BASE_ADDRESS_2, &tp->pci_cfg_space.mem_base_l);
+                 pci_read_config_word(pdev, PCI_BASE_ADDRESS_2 + 2, &tp->pci_cfg_space.mem_base_h);
+                 pci_read_config_word(pdev, PCI_BASE_ADDRESS_3, &tp->pci_cfg_space.resv_0x1c_l);
+@@ -14202,7 +14224,11 @@ rtl8126_suspend(struct pci_dev *pdev, pm_message_t state)
+ #endif
+         rtnl_lock();
+ 
+-        set_bit(R8126_FLAG_SUSPEND, tp->task_flags);
++        if (test_and_set_bit(R8126_FLAG_SUSPEND, tp->task_flags)) {
++                rtnl_unlock();
++                /* Already disabled after a failed resume. */
++                return 0;
++        }
+ 
+         if (!netif_running(dev))
+                 goto out;
+@@ -14285,22 +14311,26 @@ rtl8126_resume(struct device *device)
+         u32 pci_pm_state = PCI_D0;
+ #endif
+         unsigned long flags;
+-        u32 err;
++        int err;
+ 
+         rtnl_lock();
+ 
+-        clear_bit(R8126_FLAG_SUSPEND, tp->task_flags);
+-
+-        err = pci_enable_device(pdev);
++        err = pci_enable_device_mem(pdev);
+         if (err) {
+                 dev_err(&pdev->dev, "Cannot enable PCI device from suspend\n");
+-                goto out_unlock;
++                goto out_failed;
+         }
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,10)
+         pci_restore_state(pdev, &pci_pm_state);
+ #else
+         pci_restore_state(pdev);
+ #endif
++        err = rtl8126_check_mmio(pdev);
++        if (err) {
++                pci_disable_device(pdev);
++                goto out_failed;
++        }
++        clear_bit(R8126_FLAG_SUSPEND, tp->task_flags);
+         pci_enable_wake(pdev, PCI_D0, 0);
+ 
+         /* restore last modified mac address */
+@@ -14341,7 +14371,7 @@ rtl8126_resume(struct device *device)
+         //mod_timer(&tp->link_timer, jiffies + RTL8126_LINK_TIMEOUT);
+ out_unlock:
+         netif_device_attach(dev);
+-
++out_failed:
+         rtnl_unlock();
+ 
+         return err;
