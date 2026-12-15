@@ -19,6 +19,9 @@ headers = [re.search(r"cmd\[0\] = ([^;]+);", function(name)).group(1)
            for name in ("d350_prep_memcpy", "d350_prep_memset")]
 constants = set(re.findall(r"\b(?:CH|LINK)_[A-Z_0-9]+", "\n".join([starts, *headers])))
 constants.update(("CH_INTREN_DONE", "CH_INTREN_ERR"))
+if "invalid_done = !d350_finite_done(" in source:
+    constants.update(("CH_STAT_DONE", "CH_STAT_INTR_DONE", "CH_STAT_ERR", "CH_STATUS"))
+    starts = function("d350_finite_done") + "\n" + starts
 defines = [re.search(r"^#define " + name + r"\s+[^\n]+", source, re.M).group()
            for name in sorted(constants)]
 
@@ -114,6 +117,35 @@ int main(void)
     return 0;
 }
 """
+if "invalid_done = !d350_finite_done(" in source:
+    mmio += r"""
+static u32 idle_cmd, next_link, latched;
+static u32 readl(unsigned char *addr)
+{
+    if (addr == registers + CH_CMD) return idle_cmd;
+    if (addr == registers + CH_LINKADDR) return next_link;
+    assert(addr == registers + CH_STATUS);
+    return latched;
+}
+"""
+    cases = cases.replace("    return 0;", r"""
+    chan.desc = &desc;
+    u32 event = CH_STAT_DONE | CH_STAT_INTR_DONE;
+    latched = event;
+    assert(d350_finite_done(&chan, event));
+    assert(!d350_finite_done(&chan, CH_STAT_INTR_DONE));
+    idle_cmd = CH_CMD_ENABLE;
+    assert(!d350_finite_done(&chan, event));
+    idle_cmd = 0;
+    next_link = 64;
+    assert(!d350_finite_done(&chan, event));
+    next_link = 0;
+    latched |= CH_STAT_ERR;
+    assert(!d350_finite_done(&chan, event));
+    latched = event;
+    desc.cyclic = true;
+    assert(!d350_finite_done(&chan, event));
+    return 0;""")
 with tempfile.TemporaryDirectory() as directory:
     src = Path(directory, "test.c")
     exe = Path(directory, "test")

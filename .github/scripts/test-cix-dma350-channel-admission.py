@@ -17,6 +17,9 @@ functions = [function(name) for name in (
     'd350_can_prepare', 'd350_pause', 'd350_resume', 'd350_slave_params',
     'd350_device_config',
 )]
+finite = 'static bool d350_mem_range(' in source
+if finite:
+    functions.append(function('d350_mem_range'))
 for name in ('d350_prep_memcpy', 'd350_prep_memset', 'd350_prep_slave_sg', 'd350_prep_dma_cyclic'):
     before, allocation, _ = function(name).partition('\tdesc = kzalloc')
     assert allocation, name
@@ -48,7 +51,8 @@ enum { DMA_IN_PROGRESS, DMA_PAUSED, DMA_ERROR };
 struct dma_slave_config { phys_addr_t src_addr, dst_addr; enum dma_slave_buswidth src_addr_width, dst_addr_width; bool client_managed_stop; };
 struct d350 { unsigned nreq; struct {unsigned src_addr_widths, dst_addr_widths; bool managed_stop_required;} dma; bool managed_stop_required, reserved_mem; };
 struct dma_chan { struct d350 *device; };
-struct d350_chan { struct {struct dma_chan chan; int lock;} vc; bool quiesce_failed, initialized, has_trig; unsigned req_line, tsz; int status; unsigned *base; struct dma_slave_config slave_cfg; };
+struct d350_chan { struct {struct dma_chan chan; int lock;} vc; bool quiesce_failed, initialized, has_trig, has_wrap, mem_active;
+    struct { dma_addr_t addr; } mem[2]; size_t mem_size; unsigned req_line, tsz; int status; unsigned *base; struct dma_slave_config slave_cfg; };
 #define to_d350_chan(chan) ((struct d350_chan *)(chan))
 #define device_iommu_mapped(dev) ((dev) != NULL)
 #define get_dma_ops(dev) 0
@@ -63,6 +67,9 @@ static int d350_validate_dma_range(struct d350 *d, dma_addr_t addr, size_t bytes
 struct dma_async_tx_descriptor { int unused; }; static struct dma_async_tx_descriptor sentinel;
 struct device; struct d350_desc; struct scatterlist { int unused; };
 '''.replace('struct d350 { unsigned nreq;', 'struct d350 { struct device *dev; unsigned nreq;')
+
+if finite:
+    preamble += '#define MANAGED_FINITE 1\n'
 
 main = r'''
 static void attempts(struct dma_chan *chan, bool admitted)
@@ -109,6 +116,28 @@ int main(void)
     controller.reserved_mem = false;
     assert(!d350_device_config(&active.vc.chan,&config));
     assert(d350_prep_dma_cyclic(&active.vc.chan,0x4000,1024,256,DMA_MEM_TO_DEV,0));
+#ifdef MANAGED_FINITE
+    struct dma_chan *c = &peer.vc.chan;
+    peer.req_line = U32_MAX;
+    peer.mem[0].addr = 0x30000000;
+    peer.mem[1].addr = 0x30008000;
+    peer.mem_size = 4096;
+    assert(d350_device_config(c, &config) == -EOPNOTSUPP);
+    assert(!d350_prep_memcpy(c,0x30008000,0x30000000,4096,0));
+    peer.mem_active = true;
+    assert(d350_prep_memcpy(c,0x30008010,0x30000010,4080,0));
+    assert(!d350_prep_memcpy(c,0x30008010,0x30000010,4081,0));
+    assert(!d350_prep_memcpy(c,0x30008000,0x30008000,1,0));
+    assert(!d350_prep_memcpy(c,0x30000000,0x30008000,1,0));
+    assert(!d350_prep_memset(c,0x30008000,0xa5,4096,0));
+    peer.has_wrap = true;
+    assert(d350_prep_memset(c,0x30008000,0xa5,4096,0));
+    assert(!d350_prep_memset(c,0x30008000,0xa5,4097,0));
+    assert(!d350_prep_memset(c,0x30007fff,0xa5,1,0));
+    peer.quiesce_failed = true;
+    assert(!d350_prep_memcpy(c,0x30008000,0x30000000,1,0));
+    assert(!d350_prep_memset(c,0x30008000,0xa5,1,0));
+#endif
     active.has_trig=false;
     assert(!d350_prep_dma_cyclic(&active.vc.chan,0x4000,1024,256,DMA_MEM_TO_DEV,0));
     assert(!active.vc.lock);

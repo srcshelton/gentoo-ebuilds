@@ -325,6 +325,7 @@ separate copies exist. The 6.18.68 and 7.3.9 ebuilds use versioned context refre
 | DisplayPort HPD and DRM client resume | `70205-drm-cix-skip-idle-link-maintenance-and-resume-clients.patch` | On 6.18.68 and 7.3.9, HPD attention still reaches MST when no stream is active. Trilin checks stream ownership before and after reading link status so it cannot retrain once the last stream has stopped. When Linlon discards its saved state, it resumes the DRM clients before hotplug. |
 | DMA350 status and stop | `30216-dmaengine-arm-dma350-report-submitted-cookies.patch`<br>`30217-dmaengine-arm-dma350-serialize-stop-and-interrupts.patch`<br>`30218-dmaengine-arm-dma350-preserve-terminal-errors.patch`<br>`30219-dmaengine-arm-dma350-recognize-finite-transfer-completion.patch`<br>`30220-dmaengine-arm-dma350-reject-work-on-quarantined-channels.patch`<br>`30221-dmaengine-arm-dma350-arm-interrupts-for-fresh-direct-commands.patch`<br>`30222-dmaengine-arm-dma350-drain-callbacks-after-final-stop.patch` | Linux 6.18.68 and 7.3.9 report submitted and paused transfers, serialize interrupt acknowledgements with descriptor ownership and retain command links on stop failure. The driver captures the error cause before acknowledgement. Documented AXI bus, configuration and trigger-selection errors can confirm termination with the channel disabled. A completed finite transfer can also confirm termination when the channel is idle and its final command has no successor. A quarantined channel rejects new preparation, configuration, pause and resume requests. Each fresh direct copy or fill arms completion and error interrupts on its allocated channel, including after a reset that cleared its mask. Healthy channels remain available. Final release drains already-pending callbacks even when termination fails. On Sky1 the coordinated PCM path below limits which clients can request transfers. |
 | Sky1 cyclic audio | `73067-dmaengine-retain-unquiesced-sky1-pcm-payloads.patch`<br>`73068-asoc-cix-check-dma-before-directional-fifo-prepare.patch` | Firmware-routed cyclic PCM owns the original coherent pages through callback drain and confirmed termination. The multichannel driver resets only the selected FIFO at prepare. Uncoordinated copies, fills, UART and shared-buffer transfers are unavailable on these controllers. ACPI requires the AUDSS request range 32–63 in CSRT. This covers the five DisplayPort transmit requests (42, 44, 46, 48 and 50) when firmware enables their I²S devices. HDA uses separate DMA. Direct DMA is required. A controller detached without a confirmed stop remains quarantined, with sleep inhibited. This software containment has no physical double-timeout observation on O6. |
+| Sky1 private memory transfers | `73069-dmaengine-own-private-sky1-memory-transfers.patch` | 6.18.68 and 7.3.9 restore copy on FCH and AUDSS with direct DMA, plus fill on channels reporting Wrap. The provider owns both buffers through verification and retains them if a stop fails. Ordinary slave scatter/gather and UART DMA still need cooperating clients. |
 | Cadence HPA | `00304-pci-cadence-add-hpa-host-support.patch` | 6.18: retains the vendor HPA backport and stable Cadence probe error handling. |
 | SCMI lifetime | `0003-6.18.67-firmware-arm-scmi-add-audited-acpi-support.patch` | 6.18: preserves firmware-node ownership and mailbox transport lifetime fixes introduced with 6.18.57. |
 | 7.3.9 Realtek HDA | `0071-alsa-hda-realtek-split-orapi-6p-amp-verbs.patch` | ORAPI 6P programs its amp and stream IDs during PRE_PROBE. The COEF sequence remains on the codec init and resume path. |
@@ -357,6 +358,18 @@ separate copies exist. The 6.18.68 and 7.3.9 ebuilds use versioned context refre
 | Orion ACPI camera power | `72026-media-cix-reject-unavailable-declared-sensor-supplies.patch` | 6.18.68 and 7.3.9: reject a requested power sequence before its first side effect if a declared combined sensor supply is unavailable. The sensor can still register its media graph. Firmware retains control of the PCIe rails. |
 | ISP compatibility | `72030-media-cix-port-isp-to-linux-7.2.patch` | 7.2 and 7.3: updates the CIX ISP description-string helper for current kernel APIs. |
 | Quarantined MVX control | `71140-cix-mvx-add-rrc-dqp-session-controls.patch` | 7.2 only, **retained but not applied**: private RRC-DQP controls lack a qualified userspace ABI. |
+
+### Checking DMA memory transfers
+
+For optional diagnostics, build `CONFIG_DMATEST=m` and select the name of an idle
+channel from `/sys/class/dma`. Check its controller first. Channel numbering can
+differ from hardware numbering. Wildcard tests leave Sky1 channels alone.
+Set `iterations`, `timeout` (1–10000 ms), `threads_per_chan=1`, `polled=0` and
+`dmatest=0` (copy) or `dmatest=1` (fill) **before** selecting `channel`.
+Then set `run=1`. Use a finite iteration count for a bounded diagnostic.
+Review the kernel summary for data errors, then stop the test to release the
+channel. An unresolved stop retains its allocation and prevents sleep. Do not
+force removal or treat a timeout as proof that the buffers are safe to reuse.
 
 ## Switching NPU drivers
 
