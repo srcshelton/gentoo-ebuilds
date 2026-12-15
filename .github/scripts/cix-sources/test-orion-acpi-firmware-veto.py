@@ -120,6 +120,12 @@ static const char *acpi_table_upgrade_exclude;
 static unsigned long orion_replacement_dsdt;
 
 #define ACPI_SIG_DSDT "DSDT"
+#define ACPI_SIG_PPTT "PPTT"
+#define ACPI_SIG_MADT "APIC"
+#define ACPI_NAMESEG_SIZE 4
+static unsigned long orion_replacement_pptt;
+#define orion_packaged() (CONFIG_ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD && CONFIG_ACPI_CIX_ORION_PACKAGED_UPGRADE)
+#define orion_filter_topology(count, ...) (count)
 #define ACPI_COMPARE_NAMESEG(a, b) (memcmp(a, b, 4) == 0)
 #define orion_hash_payload(...) (payload_hashes++)
 #define orion_verify_payload() (payload_checks++, true)
@@ -309,7 +315,84 @@ def main(tree):
             print(f"{tree.name}: {profile} passed", flush=True)
 
 
+def check_loader(tree):
+    """Exercise both override and append against the actual generated archives."""
+    acpi = (tree / "drivers/acpi/tables.c").read_text()
+    start = acpi.index("static u64 acpi_tables_addr;")
+    end = acpi.index("\n#else", acpi.index("static void __init acpi_table_initrd_scan(void)", start))
+    signatures = [line for path in sorted((tree / "include/acpi").glob("actbl*.h"))
+                  for line in path.read_text().splitlines() if line.startswith("#define ACPI_SIG_")]
+    with tempfile.TemporaryDirectory(prefix="orion-acpi-loader-") as scratch:
+        tmp = Path(scratch)
+        native = (tree / "drivers/acpi/cix-orion-acpi-guard.c").read_text()
+        (tmp / "loader.h").write_text("\n".join([*signatures, acpi[start:end],
+                                                  function(native, "orion_madt_matches"), ""]))
+        binary = tmp / "loader"
+        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-Werror",
+                        "-Wno-trigraphs", "-Wno-deprecated-declarations", "-I", tmp,
+                        Path(__file__).with_name("test-orion-acpi-loader.c"), "-lcrypto", "-o", binary],
+                       check=True)
+        count = 0
+        for profile, (board, family) in enumerate((("o6", "1.2"), ("o6", "1.3"),
+                                                   ("o6n", "1.2"), ("o6n", "1.3")), 1):
+            root = tree / "cix-acpi-table-upgrade" / board / family
+            for full in (False, True):
+                base = root / ("initramfs-dsdt" if full else "initramfs") / "kernel/firmware/acpi"
+                files = sorted(base.glob("*.aml"))
+                paired = "ACPI_SIG_MPAM" in acpi[start:acpi.index("#define ACPI_HEADER_SIZE", start)]
+                if not (base / "PPTT.aml").is_file() or (base / "MPAM.aml").is_file() != paired:
+                    raise ValueError(f"missing or incompatible CPU tables under {base}")
+
+                def run(*flags, tables=files, builtin=True, equal=False, accept=True, reject=False,
+                        xhci=full, therm=board == "o6", exclude="-", offer=True, mpam=paired):
+                    nonlocal count
+                    env = {k: v for k, v in os.environ.items() if not k.startswith("TEST_")}
+                    for enabled, name in ((offer, "OFFER"), (mpam, "MPAM")):
+                        if enabled:
+                            env["TEST_" + name] = "1"
+                    env.update({"TEST_" + k: "1" for k in flags})
+                    options = (profile if full and builtin else 0, builtin, equal, accept, reject, xhci, therm)
+                    subprocess.run([binary, *map(str, map(int, options)), exclude, *tables],
+                                   env=env, check=True)
+                    count += 1
+
+                run()
+                run(tables=files[::-1])
+                for flag in ("DECLINE", "CONFLICT"):
+                    run(flag, mpam=False)
+                for flag in ("BAD_NATIVE", "EQUAL", "NO_OVERRIDE"):
+                    run(flag, offer=False, mpam=False)
+                run(exclude="PPTT.aml", offer=False, mpam=False)
+                run(exclude="MPAM.aml", mpam=False)
+                blocked = dict(offer=False, mpam=False, xhci=False, therm=False)
+                run(exclude="off", **blocked)
+                run(reject=True, **blocked)
+                run("LOCKDOWN", **blocked)
+                run("VETO", **blocked)
+                run("VETO", "NO_OVERRIDE", "APPEND", builtin=False, xhci=False, offer=False)
+                for name in (["PPTT.aml", "MPAM.aml"] if paired else ["PPTT.aml"]):
+                    original = base / name
+                    altered = bytearray(original.read_bytes())
+                    altered[-1] ^= 1
+                    altered[9] = (altered[9] - sum(altered)) % 256
+                    (tmp / name).write_bytes(altered)
+                    run(tables=[*files, original], offer=name != "PPTT.aml", mpam=False)
+                    run(tables=[tmp / name if p == original else p for p in files],
+                        offer=name != "PPTT.aml", mpam=False)
+                if full:
+                    for name in ("DSDT.aml", "/kernel/firmware/acpi/DSDT.aml", "S1XHCSCT.aml"):
+                        run(exclude=name, xhci=False)
+                    run(equal=True, xhci=False)
+                    run(accept=False, xhci=False)
+                    run(tables=[p for p in files if p.name != "DSDT.aml"], xhci=False)
+                    run(tables=files + [base / "S1XHCSCT.aml"], xhci=False)
+        print(f"{tree.name}: {count} packaged ACPI selection and recovery cases passed")
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit(f"Usage: {sys.argv[0]} PREPARED_KERNEL_TREE")
-    main(Path(sys.argv[1]))
+    if len(sys.argv) == 3 and sys.argv[1] == "--archives":
+        check_loader(Path(sys.argv[2]))
+    elif len(sys.argv) == 2:
+        main(Path(sys.argv[1]))
+    else:
+        raise SystemExit(f"Usage: {sys.argv[0]} [--archives] PREPARED_KERNEL_TREE")

@@ -134,7 +134,7 @@ def mounted_root(mounts, cmdline, expected, evidence):
     return device
 
 
-def embedded_aml(image):
+def embedded_aml(image, revisions):
     # Kernel gen_init_cpio produces newc, with each record aligned relative to its archive.
     header = re.compile(rb"070701[0-9A-Fa-f]{104}")
     position = 0
@@ -170,6 +170,7 @@ def embedded_aml(image):
                         or sum(data) & 255):
                     raise ValueError(f"invalid ACPI member {member!r}")
                 members[member] = digest(data)
+                revisions[member] = int.from_bytes(data[24:28], "little")
         position = max(offset, start + 1)
     if not payload:
         raise ValueError("could not recover an intact uncompressed built-in ACPI archive")
@@ -401,6 +402,22 @@ def collect_config(report, checks, running, installed, args):
     return config
 
 
+def expected_o6_aml(profile, revisions):
+    # Frozen and new images may use the same release. The board sensor
+    # table changed OEM revision when the SoC sensors were split out.
+    current = revisions.get("O6TZSNS.aml") == 3
+    expected = SSDT_ONLY.copy()
+    if current:
+        expected.add("S1TZSNS.aml")
+    if not profile[2]:
+        expected.update({"DSDT.aml", "ORIONO6.aml", "IORT.aml", "S1XHCSCT.aml"})
+    if current or not profile[2]:
+        expected.add("PPTT.aml")
+        if profile[1] == "7.3":
+            expected.add("MPAM.aml")
+    return expected
+
+
 def candidate_profile(args, report, checks, dmesg):
     checks["release"] = report["release"] == args.release
     checks["64k_pages"] = report["pagesize"] == 65536
@@ -411,7 +428,8 @@ def candidate_profile(args, report, checks, dmesg):
         with args.image.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
             report["image_sha256"] = digest(image)
             checks["expected_image"] = report["image_sha256"] == args.sha256.lower()
-            report["embedded_aml"] = embedded_aml(image)
+            revisions = {}
+            report["embedded_aml"] = embedded_aml(image, revisions)
             notes = Path("/sys/kernel/notes").read_bytes()
             start = image.find(notes)
             checks["live_kernel_notes_in_image"] = bool(notes) and start >= 0 and image.find(notes, start + 1) < 0
@@ -421,11 +439,7 @@ def candidate_profile(args, report, checks, dmesg):
         return
     overlay = report["embedded_aml"]
     if profile:
-        expected = SSDT_ONLY.copy()
-        if not profile[2]:
-            expected.update({"DSDT.aml", "ORIONO6.aml", "PPTT.aml", "IORT.aml", "S1XHCSCT.aml"})
-            if profile[1] == "7.3":
-                expected.add("MPAM.aml")
+        expected = expected_o6_aml(profile, revisions)
         checks["embedded_o6_profile"] = set(overlay) == expected
         if profile[2]:
             identities = [(table["signature"], table["oem"], table["table_id"], table["revision"])

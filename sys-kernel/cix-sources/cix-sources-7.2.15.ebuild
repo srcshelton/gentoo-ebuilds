@@ -637,7 +637,7 @@ _cix_acpi_has_dsdt_profile() {
 	local board="${1:-}"
 	local firmware="${2:-}"
 
-	[[ -d "${FILESDIR}/acpi-table-upgrade/${board}/${firmware}/dsdt" ]]
+	[[ -d "${T}/retained-acpi-sources/${board}/${firmware}/dsdt" ]]
 }
 
 _cix_acpi_write_initramfs_list() {
@@ -676,7 +676,8 @@ _cix_acpi_write_initramfs_list() {
 
 src_compile() {
 	if use acpi-table-upgrade; then
-		local acpi_src="${FILESDIR}/acpi-table-upgrade"
+		local acpi_src="${T}/retained-acpi-sources"
+		python3 "${FILESDIR}/acpi-table-upgrade-legacy/prepare.py" "${acpi_src}" || die
 		local dst="${T}/cix-acpi-table-upgrade"
 		local kernel_dir="/usr/src/linux-${CKV}-cix"
 		local board='' board_dst='' file='' firmware='' profile='' scope='' source_type=''
@@ -793,7 +794,7 @@ src_compile() {
 }
 
 src_install() {
-	local acpi_src="${FILESDIR}/acpi-table-upgrade"
+	local acpi_src="${T}/retained-acpi-sources"
 	local kernel_dir="/usr/src/linux-${CKV}-cix"
 	local board='' firmware='' policy_marker='' profile=''
 	local -a boards=( 'o6' 'o6n' )

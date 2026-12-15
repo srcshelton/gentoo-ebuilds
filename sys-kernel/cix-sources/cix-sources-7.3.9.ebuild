@@ -437,9 +437,12 @@ src_prepare() {
 		"${FILESDIR}"/7.3.x/30126b-acpi-honor-orion-firmware-veto.patch
 		"${FILESDIR}"/30126c-acpi-check-orion-supplemental-native-namespace.patch
 		"${FILESDIR}"/7.3.x/30126d-acpi-wire-orion-supplemental-admission.patch
+		"${FILESDIR}"/30126e-acpi-validate-orion-native-cpu-topology.patch
+		"${FILESDIR}"/7.3.x/30126f-acpi-enforce-orion-topology-selection.patch
 		"${FILESDIR}"/30127-acpi-thermal-filter-orion-o6-ectz-zero-readings.patch
 		"${FILESDIR}"/30128-acpi-thermal-retain-downstream-improvements.patch
 		"${FILESDIR}"/7.3.x/30129-7.3.8-thermal-cix-add-safe-ipa-support.patch
+		"${FILESDIR}"/7.3.x/30129a-acpi-thermal-reject-sky1-unavailable-sensors.patch
 		"${FILESDIR}"/30130-acpi-scope-cix-scmi-sta-quirk.patch
 		"${FILESDIR}"/7.3.x/30131-clk-scmi-protect-sky1-critical-roots.patch
 		"${FILESDIR}"/30195-firmware-arm-scmi-use-rational-perf-frequency-conversion.patch
@@ -649,6 +652,9 @@ _src_compile_asl() {
 		'orion-o6-reboot-reason')
 			prefix='O6RBRR'
 			;;
+		'sky1-thermal-sensors')
+			prefix='S1TZSNS'
+			;;
 		'orion-o6-thermal-sensors')
 			prefix='O6TZSNS'
 			;;
@@ -673,8 +679,8 @@ _src_compile_asl() {
 		'DSDT')
 			prefix='DSDT'
 			;;
-		'ORIONO6')
-			prefix='ORIONO6'
+		'ORIONO6'|'ORIONO6N')
+			prefix=$( basename "${file}" .asl ) || die
 			;;
 		*)
 			die "_src_compile_asl() called with unknown file '${file:-}'"
@@ -790,14 +796,20 @@ src_compile() {
 					done
 				done
 
+				# Both profiles offer independently guarded CPU topology.
+				for file in pptt/PPTT.asl mpam/MPAM.asl; do
+					_src_compile_asl "${acpi_src}/shared/shared/${file}" \
+						"${board_dst}/initramfs/kernel/firmware/acpi"
+				done
+
 				if use acpi-table-upgrade-dsdt && _cix_acpi_has_dsdt_profile "${board}" "${firmware}"; then
 					mkdir -p "${board_dst}/initramfs-dsdt/kernel/firmware/acpi" || die
 					cp "${board_dst}"/initramfs/kernel/firmware/acpi/*.aml \
-						"${board_dst}"/initramfs-dsdt/kernel/firmware/acpi
+						"${board_dst}"/initramfs-dsdt/kernel/firmware/acpi || die
 
-					# Whole-table replacements remain opt-in with the full profile.
+					# Keep board and IORT replacements exclusive to the full profile.
 					for scope in "${source_dirs[@]}"; do
-						for source_type in pptt dsdt ssdt-replacement ssdt-full; do
+						for source_type in dsdt ssdt-replacement ssdt-full; do
 							[[ -d "${scope}/${source_type}" ]] || continue
 							for file in "${scope}/${source_type}"/*.asl; do
 								[[ -e "${file:-}" ]] || continue
@@ -812,29 +824,6 @@ src_compile() {
 						fi
 					done
 					profiles+=( 'initramfs-dsdt' )
-
-					# MPAM.aml references the replacement
-					# PPTT's shared-cache identity, so
-					# include it only in that complete
-					# profile.
-					# It remains inert unless the kernel
-					# has ARM64 MPAM enabled.
-					if [[ -d "${acpi_src}/shared/${firmware}/mpam" ]]
-					then
-						for scope in "${source_dirs[@]}"
-						do
-							[[ -d "${scope}/mpam" ]] ||
-								continue
-							for file in "${scope}"/mpam/*.asl
-							do
-								[[ -e "${file:-}" ]] ||
-									continue
-								_src_compile_asl \
-									"${file}" \
-									"${board_dst}/initramfs-dsdt/kernel/firmware/acpi"
-							done
-						done
-					fi
 				fi
 
 				for profile in "${profiles[@]}"; do
@@ -966,7 +955,7 @@ pkg_postinst() {
 	if use acpi-table-upgrade; then
 		elog "Optional ACPI corrections can improve device detection and power management."
 		elog "Select a profile with the helper before building. This does not flash firmware."
-		elog "Choose the exact board and firmware family. O6N 1.3 uses SSDT-only."
+		elog "Choose the exact board and firmware family."
 		elog "For profile choices and instructions, see"
 		elog "  /usr/src/${linux_dir}/cix-acpi-table-upgrade/ACPI_TABLE_UPGRADE.md"
 		elog "To boot with native ACPI for recovery, add acpi_table_upgrade=off."

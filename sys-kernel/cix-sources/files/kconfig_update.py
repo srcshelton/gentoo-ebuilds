@@ -768,11 +768,6 @@ def acpi_table_upgrade_board(profile: str) -> str:
     return profile.split("-", 1)[0]
 
 
-def acpi_table_upgrade_has_dsdt_profile(profile: str, firmware: str) -> bool:
-    board = acpi_table_upgrade_board(profile)
-    return firmware == "1.2" or (board == "o6" and firmware == "1.3")
-
-
 def default_acpi_table_upgrade_initramfs_source(
     profile: str, upgrade: str, firmware: str
 ) -> str:
@@ -792,8 +787,6 @@ def uses_orion_packaged_acpi_archive(
     if profile not in ("o6-acpi", "o6n-acpi") or firmware not in ("1.2", "1.3"):
         return False
     if upgrade not in ACPI_TABLE_UPGRADE_CHOICES:
-        return False
-    if upgrade == "dsdt" and not acpi_table_upgrade_has_dsdt_profile(profile, firmware):
         return False
 
     packaged_source = default_acpi_table_upgrade_initramfs_source(profile, upgrade, firmware)
@@ -1091,8 +1084,9 @@ def parse_args() -> argparse.Namespace:
         "--acpi-table-upgrade",
         choices=("off", *ACPI_TABLE_UPGRADE_CHOICES),
         help=option_help(
-            "Use an SSDT-only overlay or the full DSDT and whole-table profile. "
-            "O6N firmware 1.3 supports SSDT-only. 'off' disables upgrades and "
+            "Choose supplemental corrections (ssdt) or full hardware descriptions "
+            "(dsdt). Recent profiles include guarded CPU topology in both. "
+            "'off' disables upgrades and "
             "clears a recognized Orion list from CONFIG_INITRAMFS_SOURCE.",
             "off in fragment mode; preserve for ACPI updates",
         ),
@@ -1114,7 +1108,7 @@ def parse_args() -> argparse.Namespace:
             "Configure arm64 MPAM and resctrl when the target kernel source "
             "provides the arm64 MPAM and ACPI driver integration. The running "
             "firmware must supply matching MPAM/PPTT "
-            "tables, natively or through an admitted firmware-1.2 full profile.",
+            "tables, natively or through an admitted profile that includes both.",
             "preserve in update mode; no MPAM settings in fragments",
         ),
     )
@@ -1262,14 +1256,6 @@ def parse_args() -> argparse.Namespace:
                         "specify the target '--firmware 1.2' or '--firmware 1.3'"
                     )
                 args.firmware = firmware
-            if args.acpi_table_upgrade == "dsdt" and not acpi_table_upgrade_has_dsdt_profile(
-                args.board_profile, args.firmware
-            ):
-                parser.error(
-                    "'--acpi-table-upgrade dsdt' is not available for "
-                    f"'--board-profile {args.board_profile} --firmware {args.firmware}'; "
-                    "use '--acpi-table-upgrade ssdt'"
-                )
         else:
             if args.firmware != "auto":
                 warn_ignored(parser, "'--firmware' requires a selected ssdt/dsdt upgrade")
@@ -3088,35 +3074,33 @@ def build_config_updates(
         else:
             raise ValueError(f"unknown ACPI table-upgrade mode: {acpi_table_upgrade}")
 
-        packaged_archive = False
-        if symbol_types.get(ORION_PACKAGED_UPGRADE_SYMBOL) == "bool":
-            packaged_archive = uses_orion_packaged_acpi_archive(
-                kernel_tree,
-                profile,
-                firmware,
-                acpi_table_upgrade,
-                acpi_table_upgrade_initramfs_source,
-            )
+        packaged_archive = uses_orion_packaged_acpi_archive(
+            kernel_tree, profile, firmware, acpi_table_upgrade,
+            acpi_table_upgrade_initramfs_source,
+        )
+        has_veto = symbol_types.get(ORION_PACKAGED_UPGRADE_SYMBOL) == "bool"
+        if has_veto:
             updates.append((ORION_PACKAGED_UPGRADE_SYMBOL, "y" if packaged_archive else "n"))
-
-        for board, family, guard in (
-            ("o6-acpi", "1.2", "ACPI_CIX_O6_FW12_UPGRADE_GUARD"),
-            ("o6-acpi", "1.3", "ACPI_CIX_O6_FW13_UPGRADE_GUARD"),
-            ("o6n-acpi", "1.2", "ACPI_CIX_O6N_FW12_UPGRADE_GUARD"),
-        ):
-            if symbol_types.get(guard) == "bool":
-                guarded_full = profile == board and firmware == family and acpi_table_upgrade == "dsdt"
-                updates.append((guard, "y" if guarded_full else "n"))
+        if packaged_archive and (profile, firmware, acpi_table_upgrade) == ("o6n-acpi", "1.3", "dsdt"):
+            # Never reuse a list copied to a legacy tree without its admission checks.
+            if not has_veto or symbol_types.get("ACPI_CIX_O6N_FW13_UPGRADE_GUARD") != "bool":
+                raise SystemExit(
+                    "error: this kernel lacks O6N 1.3 full-profile admission; "
+                    "use '--acpi-table-upgrade ssdt'"
+                )
 
         for board in ("o6", "o6n"):
             for family in ("1.2", "1.3"):
-                guard = f"ACPI_CIX_{board.upper()}_FW{family.replace('.', '')}_SUPPLEMENTAL_GUARD"
-                if symbol_types.get(guard) == "bool":
-                    selected = (
-                        packaged_archive and acpi_table_upgrade == "ssdt"
-                        and profile == f"{board}-acpi" and firmware == family
-                    )
-                    updates.append((guard, "y" if selected else "n"))
+                prefix = f"ACPI_CIX_{board.upper()}_FW{family.replace('.', '')}"
+                selected = profile == f"{board}-acpi" and firmware == family
+                for mode, suffix in (("dsdt", "UPGRADE"), ("ssdt", "SUPPLEMENTAL")):
+                    guard = f"{prefix}_{suffix}_GUARD"
+                    if symbol_types.get(guard) != "bool":
+                        continue
+                    active = selected and acpi_table_upgrade == mode
+                    if mode == "ssdt":
+                        active = active and has_veto and packaged_archive
+                    updates.append((guard, "y" if active else "n"))
 
     diagnostic_updates: dict[str, str] = {}
     preserve_diagnostics: set[str] = set()

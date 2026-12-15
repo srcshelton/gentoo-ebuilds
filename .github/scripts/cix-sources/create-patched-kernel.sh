@@ -484,9 +484,6 @@ if [[ $compile_acpi_tables == yes ]]; then
 	if [[ $acpi_table_profile == dsdt && " ${disabled_use} " == *" acpi-table-upgrade-dsdt "* ]]; then
 		fail "--compile-acpi-tables --acpi-table-profile dsdt conflicts with --disable-use acpi-table-upgrade-dsdt"
 	fi
-	if [[ $acpi_table_profile == dsdt && $board_profile == o6n-acpi && $firmware_profile == 1.3 ]]; then
-		fail "firmware 1.3 has no O6N DSDT profile; use --acpi-table-profile ssdt"
-	fi
 	if ! command -v iasl >/dev/null 2>&1; then
 		fail "--compile-acpi-tables requires ACPICA iasl >= ${iasl_min_version}; install the current ACPICA release when possible"
 	fi
@@ -586,15 +583,23 @@ if [[ $compile_acpi_tables == yes && -z $stop_before_patch ]]; then
 	fi
 	[[ -d ${T}/cix-acpi-table-upgrade ]] || fail "ACPI table compilation produced no cix-acpi-table-upgrade directory"
 
-	if [[ $acpi_table_profile == dsdt &&
+	# The fourth full guard and independent topology admission arrived
+	# together. Retained ebuilds still carry their original archive layout.
+	cpu_table_args=()
+	if grep -q '^config ACPI_CIX_O6N_FW13_UPGRADE_GUARD$' "${S}/drivers/acpi/Kconfig"; then
+		cpu_table_args+=(--all-profiles)
+		if [[ $acpi_table_profile == ssdt ]]; then
+			cpu_table_args+=(--supplemental-only)
+		fi
+	fi
+	if (( ${#cpu_table_args[@]} )) || [[ $acpi_table_profile == dsdt &&
 	      $(<"$ebuild") == *'/30126a-acpi-guard-orion-xhci-overlay.patch'* ]]; then
-		cpu_table_args=()
 		if [[ $(<"$ebuild") == *'/20070-resctrl-mpam-'* ]]; then
 			cpu_table_args+=(--mpam)
 		fi
 		python3 "${script_dir}/check-orion-xhci-archive.py" "${cpu_table_args[@]}" \
 			"${S}/drivers/acpi/tables.c" "${T}/cix-acpi-table-upgrade" ||
-			fail "Orion xHCI admission hashes do not match the full profiles"
+			fail "Orion ACPI profile admission checks failed"
 	fi
 
 	mkdir -p -- "${S}/cix-acpi-table-upgrade"

@@ -8,7 +8,7 @@ using its initramfs. Your regular bootloader and installed firmware are all
 that is required. [Linux ACPI table override documentation](https://docs.kernel.org/admin-guide/acpi/initrd_table_override.html).
 
 1. Identify the board and installed firmware. Match `o6` or `o6n` and
-   `1.2` or `1.3`. O6N firmware 1.3 uses SSDT-only.
+   `1.2` or `1.3`. O6N firmware 1.3 defaults to supplemental.
 2. On [Debian or Ubuntu](#using-pre-built-debian-or-ubuntu-packages), install
    the corresponding image with the profile already embedded. On
    [Gentoo](#using-the-gentoo-package), use the configuration helper to select
@@ -18,13 +18,12 @@ that is required. [Linux ACPI table override documentation](https://docs.kernel.
    native ACPI for one boot using [`acpi_table_upgrade=off`](#boot-time-controls).
    Check the boot log to see which tables Linux accepted.
 
-The stock full-profile baselines are **1.2.4** for `1.2` and **1.3.2** for
-`1.3`. The packaged 1.3 replacement DSDT was derived from 1.3.1. Stock 1.3.1
-and 1.3.2 have byte-identical DSDTs on each board and matching O6N board
-SSDTs. The O6 full board SSDT includes the shared RTS5453 interrupts from
-1.3.2. Stock 1.3.0 has a different DSDT and board resources. The supplemental
-profiles cover additional stock revisions when their native table checks
-pass. Table presence depends on the boot's actual firmware composition.
+Use the stock 1.2.4 or matching 1.3 profiles for full replacement. The O6N
+1.3 full profile uses projected stock 1.3.3 tables, also matching 1.3.1 and
+1.3.2 after the checked runtime fixups. It is available for explicit local
+selection and remains untested on O6N hardware. O6 uses its own DSDT and
+the board SSDT with shared RTS5453 interrupts. Stock 1.3.0 has different
+tables. The supplemental profile recognises more stock revisions.
 
 If custom firmware already provides board fixes or changes CPU numbering,
 start with native ACPI. The automatic checks below explain when a packaged
@@ -33,12 +32,14 @@ replacement tables require stock CPU numbering.
 
 ## Available profiles
 
-An SSDT-only profile adds narrowly scoped supplemental tables. A full profile
-contains the same SSDTs plus replacement tables such as DSDT, PPTT, the O6
-board SSDT, and optionally IORT. It also adds the Cadence xHCI overlay.
-Match the full profile to the board and firmware shown.
+On Linux 6.18.68 and 7.3.9, supplemental (`ssdt`) keeps the original DSDT
+and board SSDT. Full (`dsdt`) replaces both, corrects USB and display
+connections, and adds the xHCI stream-context correction. Neither changes
+the installed firmware. Both offer the same independently checked CPU cache
+topology. The retained 6.18.67, 7.2.15 and 7.3.8 packages keep their earlier
+tables, with PPTT only for full 1.2 and supplemental only on O6N 1.3.
 
-On Linux 7.2 and 7.3, the O6/O6N firmware-1.2 full profile also contains one
+Linux 7.3.9 also includes one
 `MPAM.aml` table describing the DSU-120 cache-allocation controller. Linux's
 [arm64 MPAM documentation](https://docs.kernel.org/arch/arm64/mpam.html)
 describes the architecture support and its use of the
@@ -47,27 +48,21 @@ The table is inert without the MPAM driver. Use `--mpam on` to request
 the driver and filesystem, then follow the [MPAM
 checks](#using-mpam).
 
-| Board and firmware | SSDT-only profile | Full profile | Profile embedded in GitHub `.deb` packages |
-| --- | --- | --- | --- |
-| O6, Radxa 1.2.4 | 11 AML files | 15 files on Linux 6.18; 16 on Linux 7.2 and 7.3; one additional file with IORT | Full, with both IORT transformations |
-| O6, Radxa 1.3.2 | 10 AML files | 13 files | Full |
-| O6N, Radxa 1.2.4 | 7 AML files | 10 files on Linux 6.18; 11 on Linux 7.2 and 7.3; one additional file with IORT | Full, with both IORT transformations |
-| O6N, Radxa 1.3.2 | 7 AML files | Not available | SSDT-only |
-
-The `arm64` and `arm64-64k` package variants use the same ACPI payload.
-Their difference is the kernel page-size/configuration flavour.
-
 ### Exact profile contents
 
-| Profile | AML files loaded from the built-in initramfs |
-| --- | --- |
-| O6 1.2 SSDT-only | `S1DMACLK.aml`, `S1AUD.aml`, `S1DMAR.aml`, `O6BPERF.aml`, `O6DSUP.aml`, `O6ECTZ.aml`, `O6GCRT.aml`, `O6RTS.aml`, `O6RBRR.aml`, `O6SCMI.aml`, `O6TZSNS.aml` |
-| O6 1.2 full | The eleven files above, plus `S1XHCSCT.aml`, `DSDT.aml`, `ORIONO6.aml`, `PPTT.aml`, optional `IORT.aml`, and on Linux 7.2 and 7.3 `MPAM.aml` |
-| O6 1.3 SSDT-only | `S1DMACLK.aml`, `S1AUD.aml`, `S1DMAR.aml`, `O6BPERF.aml`, `O6DSUP.aml`, `O6ECTZ.aml`, `O6RTS.aml`, `O6RBRR.aml`, `O6SCMI.aml`, `O6TZSNS.aml` |
-| O6 1.3 full | The ten files above, plus `S1XHCSCT.aml`, `DSDT.aml` and `ORIONO6.aml` |
-| O6N 1.2 SSDT-only | `S1DMACLK.aml`, `S1AUD.aml`, `S1DMAR.aml`, `O6NBPERF.aml`, `O6NDSUP.aml`, `O6NRBRR.aml`, `O6NSCMI.aml` |
-| O6N 1.2 full | The seven files above, plus `S1XHCSCT.aml`, `DSDT.aml`, `PPTT.aml`, optional `IORT.aml`, and on Linux 7.2 and 7.3 `MPAM.aml` |
-| O6N 1.3 SSDT-only | `S1DMACLK.aml`, `S1AUD.aml`, `S1DMAR.aml`, `O6NBPERF.aml`, `O6NDSUP.aml`, `O6NRBRR.aml`, `O6NSCMI.aml` |
+Every current profile offers `S1DMACLK.aml`, `S1AUD.aml`, `S1DMAR.aml`,
+`S1TZSNS.aml` and `PPTT.aml`. Linux 7.3.9 adds `MPAM.aml`. Both page
+sizes use the same tables. The following board-specific files are included
+in both modes.
+
+| Board | Additional supplemental files | Prebuilt default |
+| --- | --- | --- |
+| O6 | `O6BPERF.aml`, `O6DSUP.aml`, `O6ECTZ.aml`, `O6RTS.aml`, `O6RBRR.aml`, `O6SCMI.aml`, `O6TZSNS.aml`, plus `O6GCRT.aml` on 1.2 | Full |
+| O6N | `O6NBPERF.aml`, `O6NDSUP.aml`, `O6NRBRR.aml`, `O6NSCMI.aml` | Full on 1.2, supplemental on 1.3 |
+
+Full adds `DSDT.aml`, `S1XHCSCT.aml` and the matching `ORIONO6.aml` or
+`ORIONO6N.aml`. Only full 1.2 offers optional `IORT.aml`. Both native 1.3
+IORT selections remain unchanged.
 
 ## Changes supplied by the tables
 
@@ -94,14 +89,17 @@ generators are build tools and are not embedded in the kernel image.
 | `O6NRBRR.aml` | `o6n/1.2/ssdt/orion-o6n-reboot-reason.asl` or `o6n/1.3/ssdt/orion-o6n-reboot-reason.asl` | Every O6N profile | Exposes the equivalent firmware-family-specific reboot-reason device on O6N. |
 | `O6ECTZ.aml` | `o6/shared/ssdt/orion-o6-ectz-critical-trip.asl` | Every O6 profile | Adds an approximately 98 °C critical trip to the stock EC thermal zone. It is separate so it can be excluded independently. |
 | `O6GCRT.aml` | `o6/1.2/ssdt/orion-o6-gpu-average-critical-trip.asl` | O6 1.2 | Adds the approximately 98 °C critical trip which firmware 1.3 supplies natively to the existing GPU-average thermal zone. |
-| `O6TZSNS.aml` | `o6/shared/ssdt/orion-o6-thermal-sensors.asl` | Every O6 profile | Exposes VPU, GPU, DDR, interconnect, NPU, trace, and board NTC thermal zones with critical trips and failure-safe temperature reporting. Board-thermistor zero samples receive three bounded re-reads before being reported as unavailable. |
+| `S1TZSNS.aml` | `shared/shared/ssdt/sky1-thermal-sensors.asl` | Both boards, both firmware families | Adds nine SoC temperature zones with critical trips. A failed sensor read skips trip evaluation until a fresh sample arrives. O6N coverage is best-effort. |
+| `O6TZSNS.aml` | `o6/shared/ssdt/orion-o6-thermal-sensors.asl` | O6 only | Adds board channels TZN0 and TZN1. On an O6 running BIOS 1.2.4 these reported 38 °C and 37 °C. Their physical locations and correspondence to EC thermistors remain unverified. |
 | `DSDT.aml` | `o6/1.2/dsdt/DSDT.asl` | O6 1.2 full | Provides the generic Linux PCIe/USB device model, corrected resources and bus range, ramoops, GPU supply metadata, and audio, pinctrl, display, and backlight fixes. It retains the five exact PNP0C02 PCI ECAM reservations so the windows remain represented in the ACPI namespace; kernel patch `40046` recognises only the corresponding already-owned duplicate. Active display and Type-C graph links use standard endpoint path strings; graph properties are removed from disabled virtual-display nodes. DMA dimensions remain discoverable from build registers, the unused clock-policy hint and fixed DMA1/HDA pool tuples are omitted, and DMA1 uses `S1DMAR.aml`. The HiFi5 node publishes XAF FIFO mailbox channel 9 and SOF doorbell channel 8 as separate resources, allowing either compile-time owner without sharing a live DSP. |
 | `DSDT.aml` | `o6n/1.2/dsdt/DSDT.asl` | O6N 1.2 full | Provides the O6N-specific generic PCIe and USB device model, corrected PRC1 bus range, ramoops, GPU supply metadata, and audio, pinctrl, display, and backlight corrections without importing O6-only board overlays. It retains the combined PNP0C02 PCI ECAM reservation so the window remains represented in the ACPI namespace; kernel patch `40046` recognises only the corresponding already-owned duplicate. Active graph links use standard endpoint path strings and disabled virtual-display links are omitted. DMA dimensions remain discoverable from build registers, the unused clock-policy hint and fixed DMA1/HDA pool tuples are omitted, and DMA1 uses `S1DMAR.aml`. The HiFi5 node publishes XAF FIFO mailbox channel 9 and SOF doorbell channel 8 as separate resources, allowing either compile-time owner without sharing a live DSP. |
 | `DSDT.aml` | `o6/1.3/dsdt/DSDT.asl` | O6 1.3 full | Derived from the stock 1.3.1 DSDT, which is byte-identical in 1.3.2. It retains the I2S2 pin-group resource. Suppresses duplicate vendor PCIe devices, describes the five PCI ECAM windows without reserving their intervening holes, and adds the pinctrl, ramoops, eDP-backlight, and canonical active graph corrections. Kernel patch `40046` recognises only the corresponding already-owned duplicate. It removes disabled virtual-display links and omits optional external-pad routes from the internal DisplayPort I2S5--I2S9 codecs. Its GPU coherency declaration is retained in AML. The kernel applies the CIXH5000 DMA correction described below. Unused DMA dimensions, the clock-policy hint, and fixed DMA1/HDA pool tuples are removed; DMA1 uses `S1DMAR.aml`, while the firmware-owned 50 MiB audio HOB is unaffected. The HiFi5 node publishes XAF FIFO mailbox channel 9 and SOF doorbell channel 8 as separate resources. |
 | `ORIONO6.aml` | `o6/1.2/ssdt-replacement/ORIONO6.asl` | O6 1.2 full | Splits each USB over-current input from its VBUS-drive GPIO, publishes the dedicated `usb_drive_vbus0`, `usb_drive_vbus4`, and `usb_drive_vbus5` pin groups, with the regulators owning the output lines through their GPIO resources, and expresses the reciprocal Type-C graph links as standard endpoint paths. Camera reset, power-down, and eDP-enable lines remain GPIO-owned instead of also being claimed by overlapping pin groups; the required camera MCLK and eDP mux pads remain represented. Redundant pin-group consumers are removed from GPIO-only board controls. The firmware-exposed EC PWM fan-control interface is retained. |
 | `ORIONO6.aml` | `o6/1.3/ssdt-replacement/ORIONO6.asl` | O6 1.3 full | Applies the same USB over-current/VBUS-drive group split, camera/eDP GPIO ownership corrections, GPIO-only board-control cleanup and canonical Type-C graph links as the 1.2 profile. Both RTS5453 interrupt resources are shared in the replacement itself. It retains the firmware-1.3-specific board description and EC PWM fan interface with the fan-mode limitation below. |
-| `PPTT.aml` | `shared/1.2/pptt/PPTT.asl` | O6/O6N 1.2 full | Describes the private CPU caches and shared 12 MiB system cache, including an ID that lets Linux report cache sharing consistently. It does not invent an additional 2 MiB A520 L2. |
-| `MPAM.aml` | `shared/1.2/mpam/MPAM.asl` | O6/O6N 1.2 full profiles on Linux 7.2 or 7.3 | Describes the DSU-120 MPAM controller at `0x0f010000` and links it to PPTT Cache ID 1. The Linux 7.2 resctrl checks cover six two-way cache-allocation portions of the shared 12 MiB cache and an optional six-bit proportional-bandwidth stride via `mbw_prop`. The table omits the optional error interrupt and describes only the DSU-local controller. |
+| `DSDT.aml` | `o6n/1.3/dsdt/DSDT.asl` | O6N 1.3 full | Keeps DP02, the dedicated DP PHY and DPU2 route without the absent internal panel and backlight. |
+| `ORIONO6N.aml` | `o6n/1.2/ssdt-replacement/ORIONO6N.asl` and `o6n/1.3/ssdt-replacement/ORIONO6N.asl` | O6N full | Removes duplicate pin claims on GPIO outputs including VBUS, keeps overcurrent detection and corrects Type-C graph references. |
+| `PPTT.aml` | `shared/shared/pptt/PPTT.asl` | Every profile | Describes the private CPU caches and shared 12 MiB system cache, including an ID that lets Linux report cache sharing consistently. It does not invent an additional 2 MiB A520 L2. |
+| `MPAM.aml` | `shared/shared/mpam/MPAM.asl` | Every Linux 7.3.9 profile | Describes the DSU-120 MPAM controller at `0x0f010000` and links it to PPTT Cache ID 1. The Linux 7.2 resctrl checks cover six two-way cache-allocation portions of the shared 12 MiB cache and an optional six-bit proportional-bandwidth stride via `mbw_prop`. The table omits the optional error interrupt and describes only the DSU-local controller. |
 | `IORT.aml` | `o6/1.2/iort/IORT.dat` and `o6/1.2/iort/build_iort_upgrade.py` | O6 1.2 full, optional | Generates an upgraded 1.2 IORT. HTTU mode marks SMMUv3 coherent access and advertises hardware access/dirty-table updates; MSI mode supplies valid ITS mappings for the Sky1 PCIe and platform SMMUs. |
 | `IORT.aml` | `o6n/1.2/iort/IORT.dat` and `o6n/1.2/iort/build_iort_upgrade.py` | O6N 1.2 full, optional | Generates the equivalent O6N IORT upgrade. The retained O6 and O6N inputs currently produce the same transformations. |
 
@@ -149,7 +147,7 @@ built-in profiles use full for O6 firmware 1.2 and 1.3 and O6N firmware 1.2,
 and SSDT-only for O6N firmware 1.3. Both page sizes use the same tables. Linux
 boots with the selected profile automatically if the firmware passes the
 boot-time checks. The `fw1.2` full packages include both IORT transformations.
-The Linux 7.3 full firmware-1.2 profile also supplies the MPAM table.
+Linux 7.3.9 supplies MPAM in both modes.
 
 For example, for O6 firmware 1.3 with the standard 4 KiB page size:
 
@@ -217,7 +215,7 @@ configuration, choose one path relative to `/usr/src/linux/cix-acpi-table-upgrad
 | O6 1.2 | `o6/1.2/initramfs.list` | `o6/1.2/initramfs-dsdt.list` |
 | O6 1.3 | `o6/1.3/initramfs.list` | `o6/1.3/initramfs-dsdt.list` |
 | O6N 1.2 | `o6n/1.2/initramfs.list` | `o6n/1.2/initramfs-dsdt.list` |
-| O6N 1.3 | `o6n/1.3/initramfs.list` | Unavailable |
+| O6N 1.3 | `o6n/1.3/initramfs.list` | `o6n/1.3/initramfs-dsdt.list` |
 
 Unversioned board paths remain aliases for firmware 1.2. Top-level lists select
 O6 firmware 1.2. Use an explicit board/firmware path in new configurations and
@@ -297,7 +295,19 @@ defines `\_SB.CI70` and `\_SB.MMHB`. These definitions overlap O6DSUP and
 O6BPERF. The supplemental check skips both compositions when the GUID is
 absent, including an older fixes-enabled build that predates the GUID.
 
-Full profiles retain their additional topology and EFI NVS checks.
+Full profiles require the approved native PPTT and IORT, matching enabled
+MADT processor UIDs and affinities, no native MPAM and verified EFI NVS.
+On a supplemental profile, a cache-table or MADT mismatch or existing MPAM
+leaves otherwise compatible supplemental AML available. The CPU SSDT must
+still match because it belongs to the executable namespace. Only O6 1.2.4
+has a complete live reference. Other systems are checked at boot against
+the same all-core ordering, without rewriting processor IDs or CPPC.
+
+The loader never appends a second PPTT. It adds MPAM only after ACPICA
+has installed the verified replacement PPTT at its actual physical address.
+Excluding `PPTT.aml` also skips MPAM. Excluding `MPAM.aml` leaves PPTT
+available. Duplicate or altered payloads cannot satisfy the dependency.
+
 S1XHCSCT remains exclusive to a verified full composition for which ACPICA
 selected the matching replacement DSDT. The independent external-archive
 route and the manual one-boot controls below remain available.
@@ -341,9 +351,10 @@ acpi_table_upgrade.exclude=O6ECTZ.aml,O6TZSNS.aml
 ```
 
 An entry may be an AML basename or its initramfs path, with or without a
-leading slash. Linux logs every excluded file. `O6TZSNS.aml` contains the
-supplemental O6 SoC/board sensors; `O6ECTZ.aml` contains the separate EC
-critical trip, so the two thermal changes can be isolated independently.
+leading slash. Linux logs every excluded file. Exclude `S1TZSNS.aml` for
+the additional SoC sensors, `O6TZSNS.aml` for the O6 board sensors or
+`O6ECTZ.aml` for the O6 EC critical trip. Earlier O6 profiles combined the
+SoC and board sensors in `O6TZSNS.aml`.
 
 On Linux 6.18.68 and 7.3.9, `S1XHCSCT.aml` requires the matching Orion
 built-in full-profile guard, the verified executable AML in that archive,
@@ -384,8 +395,8 @@ later missing device.
 
 ### Using MPAM
 
-For the Orion DSU cache controls, select a firmware-1.2 full profile on
-Linux 7.2 or 7.3 and use `--mpam on` when configuring the kernel. For manual
+For the Orion DSU cache controls, use either profile on 7.3.9 or full
+firmware 1.2 on retained 7.x versions. Select `--mpam on` when configuring the kernel. For manual
 setup, enable `CONFIG_ARM64_MPAM` and `CONFIG_RESCTRL_FS`. On both retained 7.x
 kernels, Kconfig selects the MPAM driver and its ACPI support. Check the
 configuration of a pre-built kernel and the running interface before adopting
@@ -431,7 +442,10 @@ occupancy or bandwidth counters and leaves CI-700 and device DMA unmanaged.
 - Stock 1.2.4 and 1.3.2 already supply the corrected CPPC reference-performance
   values. The old `O6CPPC.aml` and `O6NCPPC.aml` fixups are no longer installed.
   The firmware-1.2 full DSDTs retain the corrected PRC1 bus range.
-- O6N firmware 1.3 has no supported DSDT replacement. It is SSDT-only.
+- Both O6N full profiles omit the absent eDP panel and backlight. O6 keeps
+  eDP and its Type-C partners. Full profiles distinguish USB controller
+  children and the debug device by unique IDs. Supplemental profiles keep
+  their firmware IDs. The reboot-reason device has its own ID in both modes.
 - Stock firmware 1.3.2 does not describe the PCIe SMMU in IORT. The 1.3
   profiles leave IORT unchanged and do not restore PCIe DMA isolation.
 - The full 1.2 DSDTs retain the vendor's five 16 GiB PCIe MMIO windows. The
@@ -457,7 +471,7 @@ occupancy or bandwidth counters and leaves CI-700 and device DMA unmanaged.
   cache-occupancy monitoring and bandwidth monitoring are outside this
   profile. The Linux 7.2 proportional-bandwidth interface required an
   explicit `mbw_prop` resctrl mount.
-- On Linux 6.18.66 and 7.3.7, kernel patch `90210` treats the ACPI
+- All four replacements set GPU `_CCA` to zero. Patch `90210` treats the ACPI
   `CIXH5000` GPU as DMA non-coherent before platform-device creation when
   MCFG identifies `CIXTEK` / `SKY1EDK2`. This applies with native and
   replacement ACPI tables. Panthor retains ACE-Lite bus signalling where
@@ -493,7 +507,7 @@ occupancy or bandwidth counters and leaves CI-700 and device DMA unmanaged.
 
 ## Public references and development information
 
-The full 1.2 package check compares the compiled O6 and O6N CPU tables
+The archive check compares the compiled O6 and O6N CPU tables in both modes
 and verifies the structures previously compared with the firmware. After a
 table change, rerun the pinned firmware test from the overlay root. Set
 `SOURCE` to the prepared kernel tree and `FIRMWARE` to a local Git repository
@@ -502,12 +516,16 @@ containing the firmware build and the source objects it references.
 ```sh
 python3 .github/scripts/cix-sources/check-orion-xhci-archive.py \
   "$SOURCE/drivers/acpi/tables.c" "$SOURCE/cix-acpi-table-upgrade" \
-  --firmware-repo "$FIRMWARE" --mpam
+  --all-profiles --firmware-repo "$FIRMWARE" --mpam
 ```
 
 Omit `--mpam` for 6.18. The test reads immutable objects using the firmware
 build pinned in the script. It checks the per-CPU cache paths and shared cache
 identity, plus the controller and cache reference when MPAM is supplied.
+For the firmware project's full profile comparator, add
+`--compare-revision <reviewed-40-character-commit>` with the comparator
+and its source objects available in the same repository. This runs the
+firmware-owned check separately from the kernel's executable AML hashes.
 Review any differences before updating the offline comparison.
 
 

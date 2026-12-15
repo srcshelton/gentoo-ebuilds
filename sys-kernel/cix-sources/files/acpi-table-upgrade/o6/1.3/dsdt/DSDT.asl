@@ -680,7 +680,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
         Device (DSTD)
         {
             Name (_HID, "PRP0001")  // _HID: Hardware ID
-            Name (_UID, Zero)  // _UID: Unique ID
+            Name (_UID, "DSTD")  // _UID: Unique ID
             Name (_STA, 0x0F)  // _STA: Status
             Name (_CRS, ResourceTemplate ()  // _CRS: Current Resource Settings
             {
@@ -13156,7 +13156,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Name (_HID, "CIXH5000")  // _HID: Hardware ID
             Name (_UID, Zero)  // _UID: Unique ID
             Name (_STA, 0x0F)  // _STA: Status
-            Name (_CCA, One)  // _CCA: Cache Coherency Attribute
+            Name (_CCA, Zero)  // _CCA: Cache Coherency Attribute
             Name (_CRS, ResourceTemplate ()  // _CRS: Current Resource Settings
             {
                 Memory32Fixed (ReadWrite,
@@ -17781,7 +17781,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Device (CUB0)
             {
                 Name (_HID, "CIXH2031")  // _HID: Hardware ID
-                Name (_UID, Zero)  // _UID: Unique ID
+                Name (_UID, 0x06)  // _UID: Unique ID
                 Name (_CCA, Zero)  // _CCA: Cache Coherency Attribute
                 Method (_STA, 0, NotSerialized)  // _STA: Status
                 {
@@ -18042,7 +18042,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Device (CUB1)
             {
                 Name (_HID, "CIXH2031")  // _HID: Hardware ID
-                Name (_UID, One)  // _UID: Unique ID
+                Name (_UID, 0x07)  // _UID: Unique ID
                 Name (_CCA, Zero)  // _CCA: Cache Coherency Attribute
                 Method (_STA, 0, NotSerialized)  // _STA: Status
                 {
@@ -18339,7 +18339,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Device (CUB2)
             {
                 Name (_HID, "CIXH2031")  // _HID: Hardware ID
-                Name (_UID, 0x02)  // _UID: Unique ID
+                Name (_UID, 0x08)  // _UID: Unique ID
                 Name (_CCA, Zero)  // _CCA: Cache Coherency Attribute
                 Method (_STA, 0, NotSerialized)  // _STA: Status
                 {
@@ -18616,7 +18616,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
             Device (CUB3)
             {
                 Name (_HID, "CIXH2031")  // _HID: Hardware ID
-                Name (_UID, 0x03)  // _UID: Unique ID
+                Name (_UID, 0x09)  // _UID: Unique ID
                 Name (_CCA, Zero)  // _CCA: Cache Coherency Attribute
                 Method (_STA, 0, NotSerialized)  // _STA: Status
                 {

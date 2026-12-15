@@ -69,7 +69,7 @@ class CommandLineTests(unittest.TestCase):
         veto = "ACPI_CIX_ORION_PACKAGED_UPGRADE"
         guards = tuple(
             f"ACPI_CIX_{profile}_UPGRADE_GUARD"
-            for profile in ("O6_FW12", "O6_FW13", "O6N_FW12")
+            for profile in ("O6_FW12", "O6_FW13", "O6N_FW12", "O6N_FW13")
         )
         supplemental = tuple(
             f"ACPI_CIX_{board}_FW{family}_SUPPLEMENTAL_GUARD"
@@ -85,7 +85,7 @@ class CommandLineTests(unittest.TestCase):
             for profile, firmware, mode, source, expected_veto, expected_guards in (
                 ("o6-acpi", "1.2", "dsdt", "o6/1.2/initramfs-dsdt.list", "y", guards[:1]),
                 ("o6-acpi", "1.3", "dsdt", "o6/1.3/initramfs-dsdt.list", "y", guards[1:2]),
-                ("o6n-acpi", "1.2", "dsdt", "o6n/1.2/initramfs-dsdt.list", "y", guards[2:]),
+                ("o6n-acpi", "1.2", "dsdt", "o6n/1.2/initramfs-dsdt.list", "y", guards[2:3]),
                 ("o6-acpi", "1.2", "ssdt", "o6/1.2/initramfs.list", "y", ()),
                 ("o6-acpi", "1.3", "ssdt", "o6/1.3/initramfs.list", "y", ()),
                 ("o6n-acpi", "1.2", "ssdt", "o6n/1.2/initramfs.list", "y", ()),
@@ -93,7 +93,8 @@ class CommandLineTests(unittest.TestCase):
                 ("o6-acpi", "1.2", "dsdt", "o6/1.2/initramfs.list", "n", guards[:1]),
                 ("o6-acpi", "1.2", "dsdt", "o6n/1.2/initramfs-dsdt.list", "n", guards[:1]),
                 ("o6-acpi", "1.2", "dsdt", "o6/1.3/initramfs-dsdt.list", "n", guards[:1]),
-                ("o6n-acpi", "1.3", "dsdt", "o6n/1.3/initramfs-dsdt.list", "n", ()),
+                ("o6n-acpi", "1.3", "dsdt", "o6n/1.3/initramfs-dsdt.list", "y", guards[3:]),
+                ("o6n-acpi", "1.3", "dsdt", "o6n/1.3/initramfs-dsdt.list", None, ()),
                 ("o6-acpi", "1.2", "dsdt", "initramfs-dsdt.list", "n", guards[:1]),
                 ("o6-acpi", "1.2", "dsdt", "/opt/custom/initramfs-dsdt.list", "n", guards[:1]),
                 ("o6-acpi", "1.2", "ssdt", "o6/1.2/initramfs.list /opt/custom.list", "n", ()),
@@ -102,7 +103,7 @@ class CommandLineTests(unittest.TestCase):
                 ("o6-acpi", "1.2", None, None, "n", ()),
                 ("o6-dt", "1.2", None, None, "n", ()),
             ):
-                symbols = (*guards, *supplemental, veto) if expected_veto is not None else guards
+                symbols = (*guards, *supplemental, veto) if expected_veto is not None else guards[:-1]
                 (tree / "Kconfig").write_text(
                     "".join(f"config {symbol}\n\tbool\n" for symbol in symbols)
                 )
@@ -117,7 +118,7 @@ class CommandLineTests(unittest.TestCase):
                         profile=profile, firmware=firmware, mode=mode,
                         source=initramfs, expected_veto=expected_veto,
                     ):
-                        updates, _ = KCONFIG.build_config_updates(
+                        options = dict(
                             kernel_tree=tree,
                             profile=profile,
                             firmware=firmware,
@@ -140,6 +141,11 @@ class CommandLineTests(unittest.TestCase):
                             enable_fault_injection=False,
                             hifi5_dsp=None,
                         )
+                        if expected_veto is None and profile == "o6n-acpi":
+                            with self.assertRaisesRegex(SystemExit, "lacks O6N 1.3"):
+                                KCONFIG.build_config_updates(**options)
+                            continue
+                        updates, _ = KCONFIG.build_config_updates(**options)
                         resolved = dict(updates)
                         self.assertEqual(resolved.get(veto), expected_veto)
                         if expected_veto == "y" and mode == "ssdt":
@@ -153,7 +159,7 @@ class CommandLineTests(unittest.TestCase):
                             expected_supp,
                         )
                         self.assertEqual(
-                            tuple(guard for guard in guards if resolved[guard] == "y"),
+                            tuple(guard for guard in guards if resolved.get(guard) == "y"),
                             expected_guards,
                         )
                         self.assertEqual(
@@ -191,9 +197,7 @@ class CommandLineTests(unittest.TestCase):
 
         explicit = [*argv[:-1], "dsdt", "--firmware", "1.3"]
         with patch.object(sys, "argv", explicit):
-            with redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit):
-                KCONFIG.parse_args()
-            self.assertIn("use '--acpi-table-upgrade ssdt'", stderr.getvalue())
+            self.assertEqual(KCONFIG.parse_args().acpi_table_upgrade, "dsdt")
 
     def test_installed_acpi_list_must_match_target_tree_and_profile(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -205,6 +209,11 @@ class CommandLineTests(unittest.TestCase):
             installed.parent.mkdir(parents=True)
             installed.write_text("# staged list\n")
             self.assertEqual(resolve(source, "o6n-acpi", "1.3", "ssdt", None), str(installed))
+            with self.assertRaisesRegex(SystemExit, "unavailable"):
+                resolve(source, "o6n-acpi", "1.3", "dsdt", None)
+            full = installed.with_name("initramfs-dsdt.list")
+            full.write_text("# staged full list\n")
+            self.assertEqual(resolve(source, "o6n-acpi", "1.3", "dsdt", None), str(full))
             self.assertEqual(
                 resolve(source, "o6-acpi", "1.2", "dsdt", "/opt/custom-aml.cpio"),
                 "/opt/custom-aml.cpio",

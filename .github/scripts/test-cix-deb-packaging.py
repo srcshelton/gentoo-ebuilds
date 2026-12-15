@@ -49,26 +49,42 @@ class PackageTests(unittest.TestCase):
             kernel, _, revision = version.partition("-r")
             source = ebuild.read_text()
             phases = []
-            for name in ("src_install", "pkg_postinst"):
+            for name in ("_cix_acpi_has_dsdt_profile", "src_install", "pkg_postinst"):
                 start = source.index(f"\n{name}() {{")
                 end = source.index("\n}\n", start) + 2
                 phases.append(source[start:end])
-            for acpi in ("no", "yes"):
+            for acpi in ("no", "supplemental", "full"):
                 with self.subTest(version=version, acpi=acpi):
                     fixture = self.work / f"{version}-{acpi}"
                     image = fixture / "image"
                     build = fixture / "build"
                     profiles = build / "cix-acpi-table-upgrade"
+                    legacy = "retained-acpi-sources" in source
                     for base in (profiles, *(profiles / board / suffix
                                              for board in ("o6", "o6n")
                                              for suffix in ("", "1.2", "1.3"))):
-                        aml = base / "initramfs/kernel/firmware/acpi"
-                        aml.mkdir(parents=True)
-                        (aml / "fixture.aml").touch()
-                        (base / "initramfs.list").write_text("fixture\n")
+                        variants = ["initramfs"]
+                        if acpi == "full" and not (legacy and base == profiles / "o6n/1.3"):
+                            variants.append("initramfs-dsdt")
+                        for variant in variants:
+                            aml = base / variant / "kernel/firmware/acpi"
+                            aml.mkdir(parents=True)
+                            (aml / "fixture.aml").touch()
+                            (base / f"{variant}.list").write_text("fixture\n")
+                    if acpi != "no" and legacy:
+                        retained = build / "retained-acpi-sources"
+                        subprocess.run(["python3", package / "files/acpi-table-upgrade-legacy/prepare.py",
+                                        retained], check=True)
+                        self.assertFalse((retained / "o6n/1.3/dsdt").exists())
+                        self.assertFalse((retained / "o6n/1.2/ssdt-replacement").exists())
+                        self.assertFalse((retained / "shared/shared/ssdt/sky1-thermal-sensors.asl").exists())
+                        self.assertTrue((retained / "shared/1.2/pptt/PPTT.asl").is_file())
                     script = r"""
                         die() { exit 1; }
-                        use() { [[ $1 == acpi-table-upgrade && $acpi == yes ]]; }
+                        use() {
+                            [[ $1 == acpi-table-upgrade && $acpi != no ||
+                               $1 == acpi-table-upgrade-dsdt && $acpi == full ]]
+                        }
                         elog() { printf '%s\n' "${1-}"; }
                         insinto() { destination=$ED$1; }
                         doins() { mkdir -p "$destination"; cp "$@" "$destination/"; }
@@ -87,10 +103,14 @@ class PackageTests(unittest.TestCase):
                     self.assertTrue((prefix / "Makefile").exists())
                     self.assertFalse((prefix / "orion-o6-efi").exists())
                     installed = prefix / "cix-acpi-table-upgrade"
-                    self.assertEqual(installed.exists(), acpi == "yes")
-                    if acpi == "yes":
+                    self.assertEqual(installed.exists(), acpi != "no")
+                    if acpi != "no":
                         self.assertIn("Optional ACPI corrections", result.stdout)
-                        self.assertEqual(len(list(installed.rglob("fixture.aml"))), 7)
+                        for pattern in ("fixture.aml", "initramfs*.list"):
+                            self.assertEqual(
+                                {p.relative_to(installed) for p in installed.rglob(pattern)},
+                                {p.relative_to(profiles) for p in profiles.rglob(pattern)},
+                            )
                     else:
                         self.assertNotIn("Optional ACPI corrections", result.stdout)
                     self.assertIn("kconfig_update.py --help", result.stdout)
@@ -138,14 +158,15 @@ class PackageTests(unittest.TestCase):
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("Missing XAF remoteproc module", failed.stderr)
 
-    def matrix(self, *, o6_ssdt_qualification=False):
+    def matrix(self, *, o6_ssdt_qualification=False, o6n_full_qualification=False):
         package = self.work / "ebuilds"
         package.mkdir()
         (package / "files").symlink_to(ROOT / "sys-kernel/cix-sources/files", target_is_directory=True)
         for version in ("6.18.54", "7.2.15", "7.3.7-r1"):
             (package / f"cix-sources-{version}.ebuild").touch()
         return MATRIX.expand_build_matrix(
-            MATRIX.select_ebuilds(package), o6_ssdt_qualification=o6_ssdt_qualification
+            MATRIX.select_ebuilds(package), o6_ssdt_qualification=o6_ssdt_qualification,
+            o6n_full_qualification=o6n_full_qualification,
         )
 
     def test_revision_mapping(self):
@@ -300,11 +321,21 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(ASSEMBLE.run("make", "-s", "-C", tree).strip(), f"/* common {pv} */")
 
     def test_qualification_artifacts_are_distinct(self):
-        matrix = self.matrix(o6_ssdt_qualification=True)
+        matrix = self.matrix(o6_ssdt_qualification=True, o6n_full_qualification=True)
+        variants = [r for r in matrix["include"] if r["board_profile"] == "o6n-acpi" and r["firmware"] == "1.3"]
+        self.assertEqual(len(variants), 6)
+        for row in variants:
+            full = row["board_package"].endswith("-full")
+            if full:
+                self.assertEqual(row["config_flavour"], "generic-64k")
+            self.assertEqual(row["acpi_table_upgrade"], "dsdt" if full else "ssdt")
+            self.assertEqual(row["acpi_initramfs_profile"], "initramfs-dsdt" if full else "initramfs")
         self.assemble(self.make_inputs(matrix), matrix)
         output = self.work / "output"
-        self.assertEqual(len(list(output.glob("*.deb"))), 40)
-        self.assertEqual(len(list(output.glob("linux-image-*.deb"))), 18)
+        self.assertEqual(len(list(output.glob("*.deb"))), 44)
+        self.assertEqual(len(list(output.glob("linux-image-*.deb"))), 20)
+        self.assertEqual(len(list(output.glob("linux-headers-*-full_*.deb"))), 2)
+        self.assertEqual(len(list(output.glob("linux-image-*-full_*.deb"))), 2)
         self.assertEqual(len(list(output.glob("linux-headers-*-ssdt_*.deb"))), 2)
         self.assertEqual(len(list(output.glob("linux-image-*-ssdt_*.deb"))), 2)
         self.assertFalse(any("7.2.15" in deb.name for deb in output.glob("*.deb")))

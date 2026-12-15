@@ -40,7 +40,9 @@ def parse_args() -> argparse.Namespace:
         help="also append compact matrix values to this GitHub output file",
     )
     parser.add_argument("--o6-ssdt-qualification", action="store_true",
-                        help="also build the firmware 1.2 O6 64 KiB SSDT-only qualification images")
+                        help="also build the firmware 1.2 O6 64 KiB supplemental qualification images")
+    parser.add_argument("--o6n-full-qualification", action="store_true",
+                        help="also validate firmware 1.3 O6N 64 KiB full-profile images")
     return parser.parse_args()
 
 
@@ -71,7 +73,8 @@ def select_ebuilds(package_dir: Path) -> list[dict[str, object]]:
 
 
 def expand_build_matrix(
-    selected: list[dict[str, object]], *, o6_ssdt_qualification: bool = False
+    selected: list[dict[str, object]], *, o6_ssdt_qualification: bool = False,
+    o6n_full_qualification: bool = False,
 ) -> dict[str, object]:
     include = []
     for kernel in selected:
@@ -81,8 +84,8 @@ def expand_build_matrix(
                 profile = tables / board / firmware
                 if not (profile / "ssdt").is_dir():
                     raise SystemExit(f"missing Orion ACPI profile: {profile}")
-                # Same availability test as _cix_acpi_has_dsdt_profile.
-                full = (profile / "dsdt").is_dir()
+                # Keep the prebuilt O6N 1.3 default supplemental during review.
+                full = (board, firmware) != ("o6n", "1.3") and (profile / "dsdt").is_dir()
                 for flavour in CONFIG_FLAVOURS:
                     entry = dict(kernel)
                     entry.update(
@@ -95,13 +98,22 @@ def expand_build_matrix(
                     )
                     entry.update(flavour)
                     include.append(entry)
-    if o6_ssdt_qualification:
-        candidates = [row for row in include if row["board_package"] == "o6-acpi-fw1.2-arm64-64k"]
+    for enabled, base, suffix, mode in (
+        (o6_ssdt_qualification, "o6-acpi-fw1.2-arm64-64k", "ssdt", "ssdt"),
+        (o6n_full_qualification, "o6n-acpi-fw1.3-arm64-64k", "full", "dsdt"),
+    ):
+        if not enabled:
+            continue
+        candidates = [row for row in include if row["board_package"] == base]
         if {row["line"] for row in candidates} != set(MAINTAINED_LINES):
-            raise SystemExit("O6 SSDT-only qualification requires one variant per maintained line")
+            raise SystemExit(f"{base} qualification requires one variant per maintained line")
         for row in candidates:
-            include.append(dict(row, board_package=row["board_package"] + "-ssdt",
-                                acpi_table_upgrade="ssdt", acpi_initramfs_profile="initramfs"))
+            if mode == "dsdt":
+                tables = Path(row["ebuild"]).parent / "files/acpi-table-upgrade"
+                if not (tables / "o6n/1.3/dsdt/DSDT.asl").is_file():
+                    raise SystemExit("O6N 1.3 full qualification requires its replacement DSDT")
+            include.append(dict(row, board_package=f"{base}-{suffix}", acpi_table_upgrade=mode,
+                                acpi_initramfs_profile="initramfs-dsdt" if mode == "dsdt" else "initramfs"))
     return {"include": include}
 
 
@@ -139,7 +151,10 @@ def main() -> None:
     args = parse_args()
     selected = select_ebuilds(args.package_dir)
     matrices = {
-        "build": expand_build_matrix(selected, o6_ssdt_qualification=args.o6_ssdt_qualification),
+        "build": expand_build_matrix(
+            selected, o6_ssdt_qualification=args.o6_ssdt_qualification,
+            o6n_full_qualification=args.o6n_full_qualification,
+        ),
         "validation": {"include": selected},
         "ubuntu_config": expand_ubuntu_config_matrix(selected),
     }

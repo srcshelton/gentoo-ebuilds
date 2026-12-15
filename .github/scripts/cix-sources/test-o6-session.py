@@ -559,6 +559,20 @@ class CollectorTest(unittest.TestCase):
         self.write("acpi/" + name, bytes(data))
         return bytes(data)
 
+    def test_sensor_split_preserves_frozen_profile(self):
+        for version in ("6.18.68", "7.3.9"):
+            for suffix in ("", "-ssdt"):
+                profile = collector.PROFILE.fullmatch(f"{version}-cix-o6-acpi-fw1.2-arm64-64k{suffix}")
+                for revision in (2, 3):
+                    expected = collector.expected_o6_aml(profile, {"O6TZSNS.aml": revision})
+                    topology = revision == 3 or not suffix
+                    self.assertIn("O6TZSNS.aml", expected)
+                    self.assertEqual("S1TZSNS.aml" in expected, revision == 3)
+                    self.assertEqual("PPTT.aml" in expected, topology)
+                    self.assertEqual("MPAM.aml" in expected, topology and version.startswith("7."))
+                    self.assertEqual("DSDT.aml" in expected, not suffix)
+                    self.assertEqual("IORT.aml" in expected, not suffix)
+
     def test_verified_ssdt_retains_firmware_bytes_independently_of_root(self):
         dsdt = self.acpi("DSDT", "DSDT", "CIXTEK", "SKY1EDK2")
         orion = self.acpi("SSDT1", "SSDT", "RADXA", "ORIONO6")

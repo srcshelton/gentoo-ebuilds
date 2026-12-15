@@ -61,7 +61,7 @@ jobs:
       - name: Build matrix
         id: matrix
         shell: bash
-        run: .github/scripts/discover-cix-matrix.py --o6-ssdt-qualification --github-output "${GITHUB_OUTPUT}"
+        run: .github/scripts/discover-cix-matrix.py --o6-ssdt-qualification --o6n-full-qualification --github-output "${GITHUB_OUTPUT}"
 
   preflight:
     name: Validate workflow helpers
@@ -596,6 +596,10 @@ jobs:
               "${source_dir}/drivers/dma/arm-dma350.c"
           fi
 
+          if grep -Fq '/30129a-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-sky1-thermal.py "${source_dir}"
+          fi
+
           if grep -Fq '/30126c-' "${KERNEL_EBUILD}"; then
             python3 .github/scripts/cix-sources/test-orion-acpi-firmware-veto.py "${source_dir}"
           fi
@@ -629,7 +633,7 @@ jobs:
             "${NPU_ABI}"
 
   build:
-    name: Build ${{ matrix.version }} ${{ matrix.board_profile }} ${{ matrix.config_flavour }} firmware ${{ matrix.firmware }} debs${{ endsWith(matrix.board_package, '-ssdt') && ' (SSDT-only)' || '' }}
+    name: Build ${{ matrix.version }} ${{ matrix.board_package }} debs
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 240
     needs:
@@ -862,6 +866,11 @@ jobs:
             "${KERNEL_EBUILD}" \
             "${source_dir}"
 
+          if [[ $BOARD_PROFILE == o6-acpi && $FIRMWARE_PROFILE == 1.2 &&
+                $KERNEL_CONFIG_FLAVOUR == generic ]] && grep -Fq '/30126f-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-orion-acpi-firmware-veto.py --archives "${source_dir}"
+          fi
+
           acpi_table_upgrade_initramfs_source=""
           if [[ "${BOARD_PROFILE}" == "o6-acpi" || "${BOARD_PROFILE}" == "o6n-acpi" ]]; then
             board="${BOARD_PROFILE%%-*}"
@@ -1055,32 +1064,25 @@ jobs:
               ;;
           esac
 
-          expected_guard=
-          case "${BOARD_PROFILE}/${FIRMWARE_PROFILE}/${ACPI_TABLE_UPGRADE_MODE}" in
-            o6-acpi/1.2/dsdt) expected_guard=ACPI_CIX_O6_FW12_UPGRADE_GUARD ;;
-            o6-acpi/1.3/dsdt) expected_guard=ACPI_CIX_O6_FW13_UPGRADE_GUARD ;;
-            o6n-acpi/1.2/dsdt) expected_guard=ACPI_CIX_O6N_FW12_UPGRADE_GUARD ;;
-            */dsdt) echo "::error::Unknown full ACPI profile" >&2; exit 1 ;;
+          guards=()
+          board=${BOARD_PROFILE%%-*}
+          for family in 12 13; do
+            for model in O6 O6N; do
+              guards+=("ACPI_CIX_${model}_FW${family}_UPGRADE_GUARD"
+                       "ACPI_CIX_${model}_FW${family}_SUPPLEMENTAL_GUARD")
+            done
+          done
+          case "${ACPI_TABLE_UPGRADE_MODE}" in
+            dsdt) kind=UPGRADE ;;
+            ssdt) kind=SUPPLEMENTAL ;;
+            *) echo "::error::Unknown packaged ACPI mode" >&2; exit 1 ;;
           esac
-          guards=(ACPI_CIX_O6_FW12_UPGRADE_GUARD ACPI_CIX_O6_FW13_UPGRADE_GUARD ACPI_CIX_O6N_FW12_UPGRADE_GUARD)
-          if grep -Fq '/30126c-' "${KERNEL_EBUILD}"; then
-            require_config 'CONFIG_ACPI_CIX_ORION_NATIVE_GUARD=y'
-            guards+=(ACPI_CIX_O6_FW12_SUPPLEMENTAL_GUARD ACPI_CIX_O6_FW13_SUPPLEMENTAL_GUARD
-                     ACPI_CIX_O6N_FW12_SUPPLEMENTAL_GUARD ACPI_CIX_O6N_FW13_SUPPLEMENTAL_GUARD)
-            if [[ ${ACPI_TABLE_UPGRADE_MODE} == ssdt ]]; then
-              case "${BOARD_PROFILE}/${FIRMWARE_PROFILE}" in
-                o6-acpi/1.2) expected_guard=ACPI_CIX_O6_FW12_SUPPLEMENTAL_GUARD ;;
-                o6-acpi/1.3) expected_guard=ACPI_CIX_O6_FW13_SUPPLEMENTAL_GUARD ;;
-                o6n-acpi/1.2) expected_guard=ACPI_CIX_O6N_FW12_SUPPLEMENTAL_GUARD ;;
-                o6n-acpi/1.3) expected_guard=ACPI_CIX_O6N_FW13_SUPPLEMENTAL_GUARD ;;
-                *) echo "::error::Unknown supplemental ACPI profile" >&2; exit 1 ;;
-              esac
-            fi
-          fi
+          expected_guard="ACPI_CIX_${board^^}_FW${FIRMWARE_PROFILE/./}_${kind}_GUARD"
+          require_config 'CONFIG_ACPI_CIX_ORION_NATIVE_GUARD=y'
+          require_config 'CONFIG_CRYPTO_LIB_SHA256=y'
+          require_config "CONFIG_${expected_guard}=y"
           for guard in "${guards[@]}"; do
-            if [[ "${guard}" == "${expected_guard}" ]]; then
-              require_config "CONFIG_${guard}=y"
-            else
+            if [[ "${guard}" != "${expected_guard}" ]]; then
               reject_enabled_config "${guard}"
             fi
           done
