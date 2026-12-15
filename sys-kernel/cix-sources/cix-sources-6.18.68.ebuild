@@ -466,6 +466,8 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/60062-usb-cdns3-preserve-role-switch-errors.patch
 		"${FILESDIR}"/6.18.x/60063-usb-cdns3-pass-resume-power-loss-snapshot.patch
 		"${FILESDIR}"/6.18.x/60064-usb-cdns3-avoid-recursive-runtime-resume.patch
+		"${FILESDIR}"/6.18.x/60065-usb-cdns3-sky1-keep-wrapper-powered-for-bound-child-at-shutdown.patch
+		"${FILESDIR}"/6.18.x/60067-usb-cdns3-borrow-sky1-dt-wrapper-data.patch
 		"${FILESDIR}"/70020-drm-cix-gate-virtual-encoder-build.patch
 		# CIX-QUESTIONED-PATCH: optional extra DPTX stream-clock policy.
 		"${FILESDIR}"/6.18.x/70030-drm-cix-dptx-make-extra-stream-clocks-optional.patch
@@ -491,6 +493,7 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/70203-drm-cix-propagate-dptx-connect-failures.patch
 		"${FILESDIR}"/6.18.x/70204-drm-cix-bound-display-adapter-register-access.patch
 		"${FILESDIR}"/6.18.x/70205-drm-cix-skip-idle-link-maintenance-and-resume-clients.patch
+		"${FILESDIR}"/6.18.x/70206-drm-cix-drain-hpd-and-recover-late-sst-sinks.patch
 		"${FILESDIR}"/6.18.x/70990-media-cix-import-and-integrate-mvx-vpu-driver.patch
 		"${FILESDIR}"/71050-cix-mvx-enable-jpeg-mjpeg-devices.patch
 		"${FILESDIR}"/71060-cix-mvx-port-sky1p-reset-sequencing.patch

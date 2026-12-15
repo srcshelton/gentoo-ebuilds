@@ -3,6 +3,7 @@
 """Run the selected wrapper callbacks and driver-core ordering with bounded mocks."""
 import argparse
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -11,7 +12,10 @@ from pathlib import Path
 parser = argparse.ArgumentParser()
 parser.add_argument("kernel_tree", type=Path)
 args = parser.parse_args()
-wrapper = (args.kernel_tree / "drivers/usb/cdns3/cdns3-sky1.c").read_text()
+directory = args.kernel_tree / "drivers/usb/cdns3"
+wrapper_path, = [path for path in (directory / "cdns3-sky1.c", directory / "cdnsp-sky1.c")
+                 if path.is_file()]
+wrapper = wrapper_path.read_text()
 core = (args.kernel_tree / "drivers/base/core.c").read_text()
 
 def function(source, signature):
@@ -185,3 +189,108 @@ with tempfile.TemporaryDirectory() as directory:
                         *flags, source, "-o", temp / "case"], check=True)
         subprocess.run([temp / "case"], check=True)
         print(f"{profile}: ordering, bound/contended child, recovered unbind and reset failure passed")
+
+
+def test_child_data(tree):
+    root = Path(tree) / "drivers/usb/cdns3"
+    name = "cdnsp" if (root / "cdnsp-sky1.c").exists() else "cdns3"
+    wrapper = (root / f"{name}-sky1.c").read_text()
+    header = (root / f"{name}-sky1.h").read_text()
+    core = (root / f"{name}-plat.c").read_text()
+    assert ".name = CDNSP_SKY1_DRIVER_NAME," in wrapper
+    assert "of_dev_auxdata" not in wrapper
+    assert wrapper.index("platform_set_drvdata(pdev, data);") < wrapper.index(
+        "of_platform_populate(dev->of_node, NULL, NULL, dev)")
+    assert wrapper.count("of_platform_depopulate(dev);") == 2
+    driver = re.search(r"^#define CDNSP_SKY1_DRIVER_NAME.*$", header, re.M)[0]
+    helper = re.search(r"static int cdnsp_sky1_get_of_pdata\(.*?\n\}", core, re.S)[0]
+    selection = re.search(r"cdns->pdata = dev_get_platdata\(dev\);.*?"
+                          r"ret = cdnsp_sky1_get_of_pdata\(cdns\);.*?\n\t\}", core, re.S)[0]
+    model = r"""
+#include <assert.h>
+#include <string.h>
+#define IS_ENABLED(sym) enabled
+#define OF_POPULATED 1
+#define EPROBE_DEFER 517
+#define dev_driver_string(d) ((d)->driver)
+#define dev_get_platdata(d) ((d)->platform_data)
+#define has_acpi_companion(d) ((d)->acpi)
+#define dev_err_probe(d, e, s) (e)
+#define of_device_is_compatible(n, id) (strcmp(n, id) == 0)
+#define of_node_check_flag(n, f) populated
+static int populated = 1, enabled = 1, reads, platform_bus_type;
+struct cdns3_platform_data { int active; };
+struct device {
+    struct device *parent;
+    const char *driver, *of_node;
+    int *bus, acpi;
+    void *platform_data, *driver_data;
+};
+struct cdnsp_sky1 { struct device *dev; struct cdns3_platform_data pdata; };
+struct cdns { struct device *dev; struct cdns3_platform_data *pdata; };
+static void *dev_get_drvdata(struct device *dev) { reads++; return dev->driver_data; }
+""" + driver + "\n" + helper + r"""
+static int probe(struct cdns *cdns)
+{
+    struct device *dev = cdns->dev;
+    int ret;
+""" + selection + r"""
+    return 0;
+}
+int main(void)
+{
+    struct device parent = { .driver = CDNSP_SKY1_DRIVER_NAME, .bus = &platform_bus_type,
+                             .of_node = "cix,sky1-usbssp" };
+    struct cdnsp_sky1 wrapper = { .dev = &parent };
+    struct device child = { .parent = &parent, .of_node = "cdns,usbssp" };
+    struct cdns core = { .dev = &child };
+    struct cdns3_platform_data separate;
+    parent.driver_data = &wrapper;
+    assert(probe(&core) == 0 && core.pdata == &wrapper.pdata);
+    assert(!child.platform_data && reads == 1);
+    parent.driver_data = NULL;
+    assert(probe(&core) == -EPROBE_DEFER && !core.pdata);
+    parent.driver_data = &wrapper;
+    wrapper.dev = &child;
+    assert(probe(&core) == -EPROBE_DEFER && !core.pdata);
+    wrapper.dev = &parent;
+    reads = 0;
+    child.acpi = 1;
+    assert(probe(&core) == -EPROBE_DEFER);
+    child.platform_data = &separate;
+    assert(probe(&core) == 0 && core.pdata == &separate);
+    child.acpi = 0;
+    assert(probe(&core) == 0 && core.pdata == &separate);
+    child.platform_data = NULL;
+    enabled = 0;
+    assert(probe(&core) == 0 && !core.pdata);
+    enabled = 1;
+    populated = 0;
+    assert(probe(&core) == 0 && !core.pdata);
+    populated = 1;
+    child.of_node = "cdns,usb3";
+    assert(probe(&core) == 0 && !core.pdata);
+    child.of_node = "cdns,usbssp";
+    parent.of_node = "other";
+    assert(probe(&core) == 0 && !core.pdata);
+    parent.of_node = "cix,sky1-usbssp";
+    parent.driver = "other";
+    assert(probe(&core) == 0 && !core.pdata);
+    parent.driver = CDNSP_SKY1_DRIVER_NAME;
+    parent.bus = NULL;
+    assert(probe(&core) == 0 && !core.pdata);
+    child.parent = NULL;
+    assert(probe(&core) == 0 && !core.pdata);
+    assert(!reads && !child.platform_data);
+}
+"""
+    with tempfile.TemporaryDirectory() as temp:
+        exe = Path(temp) / "check"
+        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra", "-Werror", "-x", "c",
+                        "-", "-o", exe], text=True, input=model, check=True)
+        subprocess.run([exe], check=True)
+    print(tree, "Sky1 child data selection passed")
+
+
+if "CDNSP_SKY1_DRIVER_NAME" in wrapper:
+    test_child_data(args.kernel_tree)

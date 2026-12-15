@@ -1,0 +1,354 @@
+Subject: drm/cix: drain HPD before teardown and recover late SST sinks
+
+Keep the embedded DRM objects alive through mode_config_cleanup. Propagate
+initialisation failures, publish boot HPD work after IRQ acquisition and
+stop its producers before unregistering clients and AUX.
+
+Resample HPD once after host resume. Bound missed SST discovery retries,
+revalidate the current route under the connector and session locks and
+notify KMS outside both. Leave link programming to a new atomic commit.
+Based on the failure cases described in cixtech/cix-linux-main#115.
+
+diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx.c b/drivers/gpu/drm/cix/dptx/trilin_dptx.c
+index be86e95..7223ffe 100644
+--- a/drivers/gpu/drm/cix/dptx/trilin_dptx.c
++++ b/drivers/gpu/drm/cix/dptx/trilin_dptx.c
+@@ -2600,8 +2600,6 @@ static int trilin_dp_host_init_from_bootloader(struct trilin_dp *dp)
+ 	drm_helper_probe_detect(&dp->connector.base, NULL, false);
+ 	/* probe_detect updates dp->status; reset so hpd_event_work sees a change */
+ 	dp->status = connector_status_unknown;
+-	schedule_delayed_work(&dp->hpd_event_work, msecs_to_jiffies(10));
+-	schedule_delayed_work(&dp->hpd_irq_work, msecs_to_jiffies(10));
+ 	return rc;
+ }
+ 
+@@ -2765,12 +2763,9 @@ int trilin_dp_deinit_config(struct trilin_dp *dp)
+ 	int rc = 0;
+ 
+ 	DP_DEBUG("enter\n");
+-	cancel_delayed_work_sync(&dp->hpd_irq_work);
+-	cancel_delayed_work_sync(&dp->hpd_event_work);
+-	disable_irq(dp->irq);
+-
+-	mutex_lock(&dp->session_lock);
++	trilin_drm_mst_encoder_cleanup(dp);
+ 	trilin_dp_aux_cleanup(dp);
++	mutex_lock(&dp->session_lock);
+ 	trilin_dp_host_deinit(dp);
+ 	dp->state &= ~(DPTX_STATE_CONFIGURED);
+ 	mutex_unlock(&dp->session_lock);
+@@ -2781,6 +2776,43 @@ int trilin_dp_deinit_config(struct trilin_dp *dp)
+ 
+ #define DP_HPD_MAX_TRIES 100
+ 
++/*
++ * A missed SST enable leaves no stream for the normal link check. Ask
++ * KMS for a fresh modeset once the sink responds, even if HPD stayed high.
++ * Take the connector lock before session_lock, as detect does. Recheck
++ * the current state under both locks rather than marking a new stream bad.
++ */
++static bool trilin_dp_retry_sst(struct trilin_dp *dp)
++{
++	struct drm_connector *connector = &dp->connector.base;
++	struct drm_device *drm = dp->drm;
++	bool notify = false;
++
++	drm_modeset_lock(&drm->mode_config.connection_mutex, NULL);
++	mutex_lock(&dp->session_lock);
++	if (!dp->sst_retries)
++		goto out;
++	if (dp->hpd_paused || dp->active_stream_cnt || dp->mst.mst_active ||
++	    !connector->state || !connector->state->crtc) {
++		dp->sst_retries = 0;
++	} else if (dp->status == connector_status_connected &&
++		   (dp->state & DPTX_STATE_CONNECTED)) {
++		dp->sst_retries = 0;
++		if (connector->state->link_status == DRM_MODE_LINK_STATUS_BAD)
++			goto out;
++		/* Same lock as drm_connector_set_link_status_property(). */
++		connector->state->link_status = DRM_MODE_LINK_STATUS_BAD;
++		notify = true;
++	} else if (--dp->sst_retries) {
++		queue_delayed_work(system_freezable_wq, &dp->hpd_event_work,
++				   msecs_to_jiffies(500));
++	}
++out:
++	mutex_unlock(&dp->session_lock);
++	drm_modeset_unlock(&drm->mode_config.connection_mutex);
++	return notify;
++}
++
+ /*hdp event handle plug in and out*/
+ static void trilin_dp_hpd_event_work_func(struct work_struct *work)
+ {
+@@ -2813,6 +2845,9 @@ static void trilin_dp_hpd_event_work_func(struct work_struct *work)
+ 	old_status = dp->status;
+ 	drm_helper_probe_detect(&dp->connector.base, NULL, false);
+ 
++	if (trilin_dp_retry_sst(dp))
++		drm_kms_helper_connector_hotplug_event(&dp->connector.base);
++
+ 	if(old_status == dp->status) {
+ 		DP_INFO("dp status is same : %d", dp->status);
+ 		return;
+@@ -2920,7 +2955,12 @@ int trilin_dp_pm_prepare(struct trilin_dp *dp)
+ 		drm_kms_helper_poll_disable(dpsub->drm);
+ 
+ 	mutex_lock(&dp->session_lock);
+-	DP_DEBUG("enter");
++	if (dp->hpd_paused) {
++		mutex_unlock(&dp->session_lock);
++		return 0;
++	}
++	dp->hpd_paused = true;
++	dp->sst_retries = 0;
+ 	trilin_dp_mst_suspend(dp);
+ 	mutex_unlock(&dp->session_lock);
+ 	/* Disable IRQ before draining work so the ISR cannot re-queue between
+@@ -2944,17 +2984,24 @@ int trilin_dp_pm_prepare(struct trilin_dp *dp)
+ int trilin_dp_pm_complete(struct trilin_dp *dp)
+ {
+ 	struct trilin_dpsub *dpsub = dp->dpsub;
++	int rc = 0;
+ 
+ 	mutex_lock(&dp->session_lock);
+ 	DP_DEBUG("enter");
+ 	if (!(dp->state & DPTX_STATE_SUSPENDED))
+ 		goto end;
+-	trilin_dp_host_init(dp);
++	rc = trilin_dp_host_init(dp);
++	if (rc)
++		goto end;
+ 
+ 	DP_DEBUG("init hpd: %d", trilin_dp_get_hpd_state(dp));
+ 	enable_irq(dp->irq);
+ 	trilin_dp_mst_resume(dp);
+ 	dp->state &= ~DPTX_STATE_SUSPENDED;
++	dp->hpd_paused = false;
++	/* A sink can change state while HPD interrupts are masked. */
++	queue_delayed_work(system_freezable_wq, &dp->hpd_event_work,
++			   msecs_to_jiffies(1000));
+ 
+ 	/* Re-enable polling after IRQ and MST are back; redundant if resume already
+ 	 * called drm_kms_helper_poll_enable() (idempotent).
+@@ -2963,7 +3010,7 @@ int trilin_dp_pm_complete(struct trilin_dp *dp)
+ 		drm_kms_helper_poll_enable(dpsub->drm);
+ end:
+ 	mutex_unlock(&dp->session_lock);
+-	return 0;
++	return rc;
+ }
+ 
+ int trilin_dp_pm_shutdown(struct trilin_dp *dp)
+@@ -3066,6 +3113,10 @@ int trilin_dp_prepare_recovery(struct trilin_dp *dp, u64 reset_seq)
+ 	int rc = 0;
+ 
+ 	mutex_lock(&dp->session_lock);
++	if (dp->hpd_paused) {
++		rc = -EHOSTDOWN;
++		goto out;
++	}
+ 	if (dp->dpu_reset_seq != reset_seq) {
+ 		if (dp->active_stream_cnt) {
+ 			rc = -EBUSY;
+@@ -3124,7 +3175,7 @@ int trilin_dp_prepare(struct trilin_dp *dp)
+ 	}
+ 
+ 	if (!trilin_dp_is_ready(dp)) {
+-		DP_DEBUG("[not ready]");
++		rc = -EAGAIN;
+ 		goto end;
+ 	}
+ 
+@@ -3145,7 +3196,7 @@ int trilin_dp_enable(struct trilin_dp *dp, struct trilin_dp_panel *dp_panel)
+ 	 * programming.
+ 	 */
+ 	if (!(dp->state & DPTX_STATE_INITIALIZED) || !(dp->state & DPTX_STATE_READY)) {
+-		DP_WARN("[host not ready]");
++		rc = -EAGAIN;
+ 		goto end;
+ 	}
+ 
+@@ -3288,14 +3339,23 @@ int trilin_dp_init_config(struct trilin_dp *dp)
+ 	if (rc < 0)
+ 		goto end2;
+ 
++	if (dp->enabled_by_gop) {
++		queue_delayed_work(system_freezable_wq, &dp->hpd_event_work,
++				   msecs_to_jiffies(10));
++		queue_delayed_work(system_freezable_wq, &dp->hpd_irq_work,
++				   msecs_to_jiffies(10));
++	}
++
+ 	DP_INFO("init hpd high is %d\n", trilin_dp_get_hpd_state(dp));
+ 	return rc;
+ end2:
++	/* No worker is published before successful IRQ registration. */
++	if (!dp->enabled_by_gop)
++		trilin_dp_host_deinit(dp);
+ 	trilin_dp_aux_cleanup(dp);
+ end1:
+ 	dp->state &= ~DPTX_STATE_CONFIGURED;
+-	cancel_delayed_work_sync(&dp->hpd_irq_work);
+-	cancel_delayed_work_sync(&dp->hpd_event_work);
++	mutex_destroy(&dp->session_lock);
+ 	return rc;
+ }
+ 
+@@ -3385,7 +3445,8 @@ int trilin_dp_probe(struct trilin_dpsub *dpsub, struct drm_device *drm)
+ 			fwnode_handle_put(fwnode_edp_panel);
+ 	}
+ 
+-	dp = devm_kzalloc(dpsub->dev, sizeof(*dp), GFP_KERNEL);
++	/* Embedded DRM objects survive component_unbind_all until KMS cleanup. */
++	dp = drmm_kzalloc(drm, sizeof(*dp), GFP_KERNEL);
+ 	if (!dp)
+ 		return -ENOMEM;
+ 
+@@ -3542,7 +3603,20 @@ int trilin_dp_probe(struct trilin_dpsub *dpsub, struct drm_device *drm)
+ void trilin_dp_remove(struct trilin_dpsub *dpsub)
+ {
+ 	struct trilin_dp *dp = dpsub->dp;
++	if (dp->state & DPTX_STATE_CONFIGURED) {
++		mutex_lock(&dp->session_lock);
++		dp->hpd_paused = true;
++		dp->sst_retries = 0;
++		mutex_unlock(&dp->session_lock);
++		/* Stop the producer before draining work that uses audio and AUX. */
++		devm_free_irq(dp->dev, dp->irq, dp);
++		cancel_delayed_work_sync(&dp->hpd_irq_work);
++		cancel_delayed_work_sync(&dp->hpd_event_work);
++	}
+ 	dptx_unregister_audio_device(dp);
++	dpsub->dp = NULL;
++	if (!(dp->state & DPTX_STATE_CONFIGURED))
++		return;
+ 	trilin_dp_deinit_config(dp);
+ 
+ 	/*set reserve memory*/
+diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx.h b/drivers/gpu/drm/cix/dptx/trilin_dptx.h
+index 2253d0e..f1d9f30 100644
+--- a/drivers/gpu/drm/cix/dptx/trilin_dptx.h
++++ b/drivers/gpu/drm/cix/dptx/trilin_dptx.h
+@@ -454,6 +454,9 @@ struct trilin_dp {
+ 	u32 delay_after_hpd;
+ 	u32 enabled_by_gop;
+ 	struct delayed_work hpd_event_work;
++	/* session_lock serializes SST recovery with PM and unbind. */
++	unsigned int sst_retries;
++	bool hpd_paused;
+ 	struct delayed_work hpd_irq_work;
+ 	enum drm_connector_status status;
+ 	bool enabled;
+diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx_cix.c b/drivers/gpu/drm/cix/dptx/trilin_dptx_cix.c
+index 74adf20..c895d31 100644
+--- a/drivers/gpu/drm/cix/dptx/trilin_dptx_cix.c
++++ b/drivers/gpu/drm/cix/dptx/trilin_dptx_cix.c
+@@ -166,12 +166,16 @@ static int trilin_dptx_cix_bind(struct device *comp, struct device *master,
+ 		return -ENODEV;
+ 
+ 	ret = trilin_dp_probe(dpsub, drm);
+-	if (ret)
++	if (ret) {
++		dpsub->dp = NULL;
+ 		return ret;
++	}
+ 
+ 	ret = trilin_dp_drm_init(dpsub);
+-	if (ret)
++	if (ret) {
++		trilin_dp_remove(dpsub);
+ 		return ret;
++	}
+ 
+ 	/*
+ 	 * consumer=cluster (master), supplier=dptx (comp): resume supplier first
+diff --git a/drivers/gpu/drm/cix/dptx/trilin_drm.c b/drivers/gpu/drm/cix/dptx/trilin_drm.c
+index f95a2d0..19628bb 100644
+--- a/drivers/gpu/drm/cix/dptx/trilin_drm.c
++++ b/drivers/gpu/drm/cix/dptx/trilin_drm.c
+@@ -695,6 +695,10 @@ static void trilin_dp_encoder_enable(struct drm_encoder *encoder,
+ 	struct drm_crtc *crtc = get_crtc_from_encoder(encoder, state);
+ 	int rc = 0;
+ 
++	mutex_lock(&dp->session_lock);
++	dp->sst_retries = 0;
++	mutex_unlock(&dp->session_lock);
++
+ 	if (!crtc || READ_ONCE(to_kdev(crtc->dev)->recovery_failed) ||
+ 	    !to_kcrtc(crtc)->prepared ||
+ 	    READ_ONCE(to_kcrtc(crtc)->master->mdev->reset_pending)) {
+@@ -726,6 +730,17 @@ static void trilin_dp_encoder_enable(struct drm_encoder *encoder,
+ 	/*link trainning*/
+ 	rc = trilin_dp_prepare_recovery(dp, to_kdev(crtc->dev)->reset_seq);
+ 	if (rc) {
++		/* Retry sink discovery only. Never retry a failed DPU reset. */
++		mutex_lock(&dp->session_lock);
++		if (!dp->hpd_paused && !dp->mst.mst_active &&
++		    !dp->active_stream_cnt && (dp->state & DPTX_STATE_INITIALIZED) &&
++		    dp->dpu_reset_seq == to_kdev(crtc->dev)->reset_seq &&
++		    !(dp->state & DPTX_STATE_CONNECTED)) {
++			dp->sst_retries = 4;
++			queue_delayed_work(system_freezable_wq, &dp->hpd_event_work,
++					   msecs_to_jiffies(500));
++		}
++		mutex_unlock(&dp->session_lock);
+ 		DP_ERR("DP display prepare failed, rc=%d\n", rc);
+ 		return;
+ 	}
+@@ -755,6 +770,10 @@ static void trilin_dp_encoder_disable(struct drm_encoder *encoder,
+ 	struct drm_crtc *crtc;
+ 	struct drm_crtc_state *new_crtc_state = NULL;
+ 
++	mutex_lock(&dp->session_lock);
++	dp->sst_retries = 0;
++	mutex_unlock(&dp->session_lock);
++
+ 	if (!(dp->state & DPTX_STATE_INITIALIZED)) {
+ 		DP_DEBUG("[not init]");
+ 		return;
+@@ -1404,8 +1423,10 @@ int trilin_dp_drm_init(struct trilin_dpsub *dpsub)
+ 	DRM_DEBUG_DRIVER("DP encoder possible_crtcs=0x%x (from %s)\n",
+ 			 encoder->possible_crtcs,
+ 			 possible_crtcs_source);
+-	drm_encoder_init(dp->drm, encoder, &trilin_dp_enc_funcs,
+-			 DRM_MODE_ENCODER_TMDS, NULL);
++	ret = drm_encoder_init(dp->drm, encoder, &trilin_dp_enc_funcs,
++			       DRM_MODE_ENCODER_TMDS, NULL);
++	if (ret)
++		return ret;
+ 
+ 	drm_encoder_helper_add(encoder, &trilin_dp_encoder_helper_funcs);
+ 
+@@ -1426,7 +1447,9 @@ int trilin_dp_drm_init(struct trilin_dpsub *dpsub)
+ 	drm_connector_register(connector);
+ 	drm_connector_attach_encoder(connector, encoder);
+ 
+-	trilin_drm_mst_encoder_init(dp, connector->base.id);
++	ret = trilin_drm_mst_encoder_init(dp, connector->base.id);
++	if (ret)
++		return ret;
+ 
+ 	//for sst
+ 	if (!IS_ERR_OR_NULL(dp->rcsu_iomem))
+@@ -1456,6 +1479,5 @@ int trilin_dp_drm_init(struct trilin_dpsub *dpsub)
+ 	drm_atomic_helper_connector_reset(connector);
+ 	trilin_dp_add_properties(dp, connector);
+ 	//dp hardware init now
+-	trilin_dp_init_config(dp);
+-	return 0;
++	return trilin_dp_init_config(dp);
+ }
+diff --git a/drivers/gpu/drm/cix/dptx/trilin_drm_mst.c b/drivers/gpu/drm/cix/dptx/trilin_drm_mst.c
+index 4c7271c..4feee50 100644
+--- a/drivers/gpu/drm/cix/dptx/trilin_drm_mst.c
++++ b/drivers/gpu/drm/cix/dptx/trilin_drm_mst.c
+@@ -956,7 +956,7 @@ int trilin_drm_mst_encoder_init(struct trilin_dp *dp, int conn_base_id)
+ 
+ void trilin_drm_mst_encoder_cleanup(struct trilin_dp *dp)
+ {
+-	if (!dp->mst_mgr->cbs)
++	if (!dp->mst_mgr || !dp->mst_mgr->cbs)
+ 		return;
+ 
+ 	drm_dp_mst_topology_mgr_destroy(dp->mst_mgr);

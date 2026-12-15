@@ -139,7 +139,7 @@ static int hw_ok(struct linlondp_dev *dev) { (void)dev; return 0; }
 #define DPTX_STATE_ENABLED BIT(0)
 #define DPTX_STATE_INITIALIZED BIT(1)
 struct trilin_dp { int session_lock, active_stream_cnt; u32 state;
-    bool enabled_by_gop; u64 dpu_reset_seq; };
+    bool enabled_by_gop, hpd_paused; u64 dpu_reset_seq; };
 static int tx_resets, tx_fail;
 static int reset_dp_and_reinit(struct trilin_dp *dp)
 { (void)dp; tx_resets++; return tx_fail; }
@@ -246,6 +246,12 @@ int main(void)
     assert(clocks[0].refs == 1 && !clocks[1].refs && !clocks[2].refs);
 #endif
     struct trilin_dp tx = { .state = DPTX_STATE_INITIALIZED };
+#ifdef CHECK_HPD_PAUSE
+    tx.hpd_paused = true;
+    assert(trilin_dp_prepare_recovery(&tx, 1) == -EHOSTDOWN);
+    assert(!tx_resets && !tx.dpu_reset_seq);
+    tx.hpd_paused = false;
+#endif
     assert(trilin_dp_prepare_recovery(&tx, 1) == 0);
     assert(tx_resets == 1 && tx.dpu_reset_seq == 1);
     tx.active_stream_cnt = 1;
@@ -456,6 +462,8 @@ def main():
     for filename, names in selected:
         source = (root / filename).read_text()
         functions += "\n".join(function(source, name) for name in names)
+    if "dp->hpd_paused" in functions:
+        functions = "#define CHECK_HPD_PAUSE\n" + functions
     args.work_dir.mkdir(parents=True, exist_ok=True)
     kms = (root / "linlon-dp/linlondp_kms.c").read_text()
     component = (root / "linlon-dp/hw/dp_component.c").read_text()

@@ -23,7 +23,18 @@ MOCKS = r"""
 struct mutex { bool locked; };
 struct work_struct { char unused; };
 struct delayed_work { struct work_struct work; };
+struct drm_connector_state { void *crtc; unsigned int link_status; };
+struct drm_connector { struct drm_connector_state *state; };
+struct trilin_dpsub { struct drm_device *drm; };
 struct trilin_dp {
+    struct trilin_dpsub *dpsub;
+    int irq;
+    struct { struct drm_connector base; } connector;
+    struct { bool mst_active; } mst;
+    struct drm_device *drm;
+    unsigned int sst_retries, status;
+    struct delayed_work hpd_event_work;
+    bool hpd_paused;
     struct delayed_work hpd_irq_work;
     struct mutex session_lock;
     unsigned int state, active_stream_cnt, link_request;
@@ -31,7 +42,7 @@ struct trilin_dp {
 struct drm_atomic_commit { char unused; };
 struct drm_device {
     struct {
-        struct mutex mutex;
+        struct mutex mutex, connection_mutex;
         struct drm_atomic_commit *suspend_state;
         bool poll_enabled;
     } mode_config;
@@ -126,6 +137,86 @@ static void drm_kms_helper_hotplug_event(struct drm_device *drm)
 }
 """
 
+RECOVERY = r"""
+#define DPTX_STATE_CONNECTED 4U
+#define DRM_MODE_LINK_STATUS_BAD 1U
+#define connector_status_connected 1U
+#define drm_modeset_lock(lock, ctx) mutex_lock(lock)
+#define drm_modeset_unlock(lock) mutex_unlock(lock)
+#define msecs_to_jiffies(ms) (ms)
+#define DPTX_STATE_SUSPENDED 8U
+#define HAVE_SST_RECOVERY
+static unsigned int queued, refreshes, irqs, mst;
+static int host_error;
+
+#define queue_delayed_work(wq, work, delay) record_queue(dp, work, delay)
+static void record_queue(struct trilin_dp *dp, struct delayed_work *work, int delay)
+{
+    assert(dp->session_lock.locked && !dp->hpd_paused && work == &dp->hpd_event_work);
+    if (delay == 500) {
+        assert(dp->drm->mode_config.connection_mutex.locked);
+        ++queued;
+    } else {
+        assert(delay == 1000 && irqs && mst && !(dp->state & DPTX_STATE_SUSPENDED));
+        ++refreshes;
+    }
+}
+
+static int trilin_dp_host_init(struct trilin_dp *dp)
+{
+    assert(dp->session_lock.locked && dp->hpd_paused);
+    return host_error;
+}
+static void enable_irq(int irq) { assert(irq == 42); ++irqs; }
+static void trilin_dp_mst_resume(struct trilin_dp *dp) { assert(irqs && dp->hpd_paused); ++mst; }
+"""
+
+RETRY_CASES = r"""
+static void test_recovery(void)
+{
+    struct drm_device drm = { 0 };
+    struct drm_connector_state conn = { .crtc = &drm };
+    struct trilin_dp dp = { .drm = &drm, .connector.base.state = &conn, .sst_retries = 4 };
+
+    dp.irq = 42;
+    dp.hpd_paused = true;
+    dp.state = DPTX_STATE_SUSPENDED;
+    host_error = -5;
+    assert(trilin_dp_pm_complete(&dp) == host_error);
+    assert(dp.hpd_paused && dp.state == DPTX_STATE_SUSPENDED && !irqs && !mst && !refreshes);
+    host_error = 0;
+    assert(!trilin_dp_pm_complete(&dp) && !dp.hpd_paused);
+    assert(!trilin_dp_pm_complete(&dp));
+    assert(irqs == 1 && mst == 1 && refreshes == 1);
+
+    for (int left = 3; left >= 0; --left) {
+        assert(!trilin_dp_retry_sst(&dp));
+        assert(dp.sst_retries == (unsigned int)left);
+    }
+    assert(queued == 3);
+    dp.status = connector_status_connected;
+    dp.state = DPTX_STATE_CONNECTED;
+    assert(!trilin_dp_retry_sst(&dp));
+    dp.sst_retries = 2;
+    assert(trilin_dp_retry_sst(&dp));
+    assert(conn.link_status == DRM_MODE_LINK_STATUS_BAD && !dp.sst_retries);
+    dp.sst_retries = 1;
+    assert(!trilin_dp_retry_sst(&dp));
+    conn.link_status = 0;
+    for (int i = 0; i < 5; i++) {
+        dp.sst_retries = 4;
+        dp.active_stream_cnt = i == 0;
+        dp.mst.mst_active = i == 1;
+        dp.hpd_paused = i == 2;
+        conn.crtc = i == 3 ? NULL : &drm;
+        dp.connector.base.state = i == 4 ? NULL : &conn;
+        assert(!trilin_dp_retry_sst(&dp));
+        assert(!dp.sst_retries && !conn.link_status && queued == 3);
+        assert(!dp.session_lock.locked && !drm.mode_config.connection_mutex.locked);
+    }
+}
+"""
+
 TEST = r"""
 int main(void)
 {
@@ -134,6 +225,9 @@ int main(void)
     struct drm_device drm = { 0 };
     struct device dev = { 0 };
 
+#ifdef HAVE_SST_RECOVERY
+    test_recovery();
+#endif
     hpd = false;
     trilin_dp_hpd_irq_work_func(&dp.hpd_irq_work.work);
     assert(!requests && !retrains && !attentions);
@@ -193,7 +287,19 @@ def run(tree, scratch):
     aliases = ""
     if "struct drm_atomic_state *state;" in functions[1]:
         aliases = "#define drm_atomic_state drm_atomic_commit\n#define drm_atomic_state_put drm_atomic_commit_put"
-    path.write_text("\n".join((MOCKS, aliases, *functions, TEST)))
+    dp = (cix / "dptx/trilin_dptx.c").read_text()
+    recovery = ()
+    if "static bool trilin_dp_retry_sst(" in dp:
+        retry = extract(dp, "static bool trilin_dp_retry_sst(")
+        removal = extract(dp, "void trilin_dp_remove(")
+        for work in ("hpd_event_work", "hpd_irq_work"):
+            assert (removal.index("devm_free_irq(") <
+                    removal.index(f"cancel_delayed_work_sync(&dp->{work})") <
+                    removal.index("dptx_unregister_audio_device(") <
+                    removal.index("trilin_dp_deinit_config("))
+        resume = extract(dp, "int trilin_dp_pm_complete(")
+        recovery = (RECOVERY, retry, resume, RETRY_CASES)
+    path.write_text("\n".join((MOCKS, aliases, *functions, *recovery, TEST)))
     binary = scratch / "test"
     subprocess.run(
         [os.environ.get("CC", "cc"), "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", path, "-o", binary],
