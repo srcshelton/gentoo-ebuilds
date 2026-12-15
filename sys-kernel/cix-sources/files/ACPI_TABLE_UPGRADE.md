@@ -458,11 +458,11 @@ occupancy or bandwidth counters and leaves CI-700 and device DMA unmanaged.
   every other reservation failure remains visible. It does not inspect a
   firmware version. Stock 1.3.2 uses the combined-window form; both full O6
   profiles use the five exact windows.
-- Native tables which omit PCI root I/O apertures and the O6 EC thermal
-  zone's valid trip remain firmware defects. The matching full profile supplies
-  the root-bridge resources and `O6ECTZ.aml` supplies the critical trip. The
-  kernel deliberately does not invent either board description when table
-  upgrades are disabled.
+- Most Orion network and storage devices use memory-mapped registers.
+  The O6 1.2 full profile also advertises PCI port I/O on the generic roots.
+  Linux can assign I/O BARs there, but firmware forwarding of port accesses
+  remains unverified. Do not rely on port-only devices on this basis.
+- On O6 the supplied EC thermal zone includes a valid critical trip.
 - The replacement PPTT models the A520 private L1 caches, A720 private L1/L2
   caches, and a single shared 12 MiB cache with ID 1. Instruction-cache
   entries leave write-policy validity clear. The CPU identifiers stay fixed.
