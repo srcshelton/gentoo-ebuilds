@@ -195,9 +195,9 @@ for profile choices and automatic boot-time compatibility checks.
   `--without-npu` to disable them. Pre-built kernels include both modules.
   Install userspace matching your NPU ABI before submitting jobs. See
   [NPU drivers and userspace](#switching-npu-drivers).
-- **Cache partitioning.** Use `--mpam on` with the O6/O6N firmware-1.2 full
-  profile on Linux 7.2 or 7.3. Before using cache or proportional bandwidth
-  controls, check the running controller and resctrl filesystem. See
+- **Cache partitioning.** Linux 7.3 packages include the resctrl interface.
+  For a custom kernel, use `--mpam on`. Check the running controller and
+  filesystem before applying a cache or bandwidth policy. See
   [using MPAM](ACPI_TABLE_UPGRADE.md#using-mpam).
 - **Thermal management.** All Orion hardware profiles enable the basic thermal
   stack. The active firmware or upgraded ACPI tables determine which zones
@@ -366,6 +366,10 @@ channel from `/sys/class/dma`. Check its controller first. Channel numbering can
 differ from hardware numbering. Wildcard tests leave Sky1 channels alone.
 Set `iterations`, `timeout` (1–10000 ms), `threads_per_chan=1`, `polled=0` and
 `dmatest=0` (copy) or `dmatest=1` (fill) **before** selecting `channel`.
+On 64 KiB kernels, an AUDSS test can fail to allocate a small buffer before
+any transfer starts. For a verified 4 KiB transfer, set `test_buf_size=131072`
+and `transfer_size=4096` before selecting the channel. The two-page buffer
+allows the allocator to try the contiguous memory pool.
 Then set `run=1`. Use a finite iteration count for a bounded diagnostic.
 Review the kernel summary for data errors, then stop the test to release the
 channel. An unresolved stop retains its allocation and prevents sleep. Do not
