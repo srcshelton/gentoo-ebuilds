@@ -1,0 +1,390 @@
+Subject: [PATCH 1/2] kho: backport scratch sizing, empty-area handling and ordered searches
+
+Apply Mike Rapoport's November bootmem sizing series to the older
+kho_scratch ABI. Base the port on liveupdate-7.5 as of d9ff51319ccb,
+using these rebased commits, in order:
+
+  961a46e3cbf7aad64d471d80ed062ea5cdd7c38b (caeb2173b834)
+  53505c3feab8937785267834acbe43e11c189fac (f117bbae706f)
+  731e4cb6b1ca68e23c4e46bc2c76b6bbeae0fb6d (1010dc3150fc)
+  d8a14772a9f8f4324fa0713a372af8349ddfa48e (ee4505fe8c44)
+  62761c7879d42f26251333fe18755f60f5c88d9c (5b27be339c42)
+
+Keep the receiving line's alignment, reserved-memory accounting helpers,
+command line and KHO protocol. Linux 6.18 has no separate HugeTLB tally
+and excludes deferred initialization. Linux 7.3 subtracts HugeTLB and
+retains the full buddy-order alignment. Do not publish empty slots.
+
+Link: https://lists.openwall.net/linux-kernel/2026/11/17/2018
+---
+diff --git a/Documentation/core-api/kho/concepts.rst b/Documentation/core-api/kho/concepts.rst
+index d626d1dbd67847c2496f100e05a1d2fbd3ffeb67..50ba67172af706b94d4a74be165842384e5c3953 100644
+--- a/Documentation/core-api/kho/concepts.rst
++++ b/Documentation/core-api/kho/concepts.rst
+@@ -35,19 +35,21 @@ contains no handed over memory. Kexec then places the target kernel and initrd
+ into that region. The new kernel exclusively uses this region for memory
+ allocations before during boot up to the initialization of the page allocator.
+ 
+-We guarantee that we always have such regions through the scratch regions: On
+-first boot KHO allocates several physically contiguous memory regions. Since
+-after kexec these regions will be used by early memory allocations, there is a
+-scratch region per NUMA node plus a scratch region to satisfy allocations
+-requests that do not require particular NUMA node assignment.
+-By default, size of the scratch region is calculated based on amount of memory
+-allocated during boot. The ``kho_scratch`` kernel command line option may be
+-used to explicitly define size of the scratch regions.
+-The scratch regions are declared as CMA when page allocator is initialized so
+-that their memory can be used during system lifetime. CMA gives us the
+-guarantee that no handover pages land in that region, because handover pages
+-must be at a static physical memory location and CMA enforces that only
+-movable pages can be located inside.
++On first boot KHO reserves contiguous scratch regions. Automatic sizing
++accounts for each early allocation once, before reserving scratch space:
++
++* low memory for allocations constrained by the architecture's DMA limit,
++* one region per memory node for remaining node-specific allocations,
++* a global region for the remaining unbound allocations.
++
++Empty regions are omitted. When the low limit covers all RAM a separate
++low region is unnecessary. Without NUMA the node covers all non-low
++allocations. Use ``kho_scratch`` to specify a positive percentage or
++explicit low, global and per-node sizes. Sizes round up to the required
++alignment. Allow space for the incoming kernel, initrd and early allocations.
++
++Scratch pageblocks use MIGRATE_CMA to keep them available for movable pages.
++They are not an ordinary device CMA pool.
+ 
+ After KHO kexec, we ignore the ``kho_scratch`` kernel command line option and
+ instead reuse the exact same region that was originally allocated. This allows
+diff --git a/kernel/liveupdate/kexec_handover.c b/kernel/liveupdate/kexec_handover.c
+index e10150a4c92c0090089396fafdce336ac1434baa..efd93e378f1476d7eed855388ca0e555d14acbbf 100644
+--- a/kernel/liveupdate/kexec_handover.c
++++ b/kernel/liveupdate/kexec_handover.c
+@@ -17,6 +17,7 @@
+ #include <linux/libfdt.h>
+ #include <linux/list.h>
+ #include <linux/memblock.h>
++#include <linux/sort.h>
+ #include <linux/notifier.h>
+ #include <linux/page-isolation.h>
+ #include <linux/vmalloc.h>
+@@ -492,6 +493,7 @@ static unsigned int scratch_scale __initdata = 200;
+ static phys_addr_t scratch_size_global __initdata;
+ static phys_addr_t scratch_size_pernode __initdata;
+ static phys_addr_t scratch_size_lowmem __initdata;
++static phys_addr_t scratch_size_node[MAX_NUMNODES] __initdata;
+ 
+ static int __init kho_parse_scratch_size(char *p)
+ {
+@@ -511,16 +513,22 @@ static int __init kho_parse_scratch_size(char *p)
+ 	if (p[len - 1] == '%') {
+ 		/* unsigned int max is 4,294,967,295, 10 chars */
+ 		char s_scale[11] = {};
+-		int ret = 0;
++		unsigned int scale;
++		int ret;
+ 
+ 		if (len > ARRAY_SIZE(s_scale))
+ 			return -EINVAL;
+ 
+ 		memcpy(s_scale, p, len - 1);
+-		ret = kstrtouint(s_scale, 10, &scratch_scale);
+-		if (!ret)
+-			pr_notice("scratch scale is %d%%\n", scratch_scale);
+-		return ret;
++		ret = kstrtouint(s_scale, 10, &scale);
++		if (ret)
++			return ret;
++		if (!scale)
++			return -EINVAL;
++
++		scratch_scale = scale;
++		pr_notice("scratch scale is %u%%\n", scratch_scale);
++		return 0;
+ 	}
+ 
+ 	/* parse ll[KMG],mm[KMG],nn[KMG] */
+@@ -561,47 +569,97 @@ static int __init kho_parse_scratch_size(char *p)
+ }
+ early_param("kho_scratch", kho_parse_scratch_size);
+ 
++static phys_addr_t __init reserved_mem_size(phys_addr_t limit, int nid)
++{
++	return memblock_reserved_kern_size(limit, nid);
++}
++
++static phys_addr_t __init scratch_scale_size(phys_addr_t size)
++{
++	return size * scratch_scale / 100;
++}
++
++/*
++ * The lowmem area covers allocations below ARCH_LOW_ADDRESS_LIMIT, per-node
++ * areas cover allocations above it on each node and the global area covers
++ * allocations that are not bound to any node.
++ *
++ * The reserved memory on a node and the total reserved memory include
++ * lowmem, so it is subtracted from both.
++ *
++ * If ARCH_LOW_ADDRESS_LIMIT covers all memory, any area can serve lowmem
++ * allocations and there is no lowmem area.
++ *
++ * All sizes must be calculated before any area is reserved, otherwise the
++ * areas reserved first will be accounted in the sizes of the others.
++ */
+ static void __init scratch_size_update(void)
+ {
+-	/*
+-	 * If fixed sizes are not provided via command line, calculate them
+-	 * now.
+-	 */
++	int nid;
++
+ 	if (scratch_scale) {
+-		phys_addr_t size;
++		phys_addr_t low_limit = ARCH_LOW_ADDRESS_LIMIT;
++		phys_addr_t lowmem, global, size;
++
++		if (low_limit >= memblock_end_of_DRAM() - 1)
++			low_limit = 0;
++
++		lowmem = reserved_mem_size(low_limit, NUMA_NO_NODE);
++		global = reserved_mem_size(MEMBLOCK_ALLOC_ANYWHERE, NUMA_NO_NODE);
++		global -= lowmem;
+ 
+-		size = memblock_reserved_kern_size(ARCH_LOW_ADDRESS_LIMIT,
+-						   NUMA_NO_NODE);
+-		size = size * scratch_scale / 100;
+-		scratch_size_lowmem = size;
++		for_each_node_state(nid, N_MEMORY) {
++			size = reserved_mem_size(MEMBLOCK_ALLOC_ANYWHERE, nid) -
++			       reserved_mem_size(low_limit, nid);
++			scratch_size_node[nid] = scratch_scale_size(size);
++			global -= size;
++		}
+ 
+-		size = memblock_reserved_kern_size(MEMBLOCK_ALLOC_ANYWHERE,
+-						   NUMA_NO_NODE);
+-		size = size * scratch_scale / 100 - scratch_size_lowmem;
+-		scratch_size_global = size;
++		scratch_size_lowmem = scratch_scale_size(lowmem);
++		scratch_size_global = scratch_scale_size(global);
++	} else {
++		for_each_node_state(nid, N_MEMORY)
++			scratch_size_node[nid] = scratch_size_pernode;
+ 	}
+ 
+ 	/*
+-	 * Scratch areas are released as MIGRATE_CMA. Round them up to the right
++	 * scratch areas are released as MIGRATE_CMA. Round them up to the right
+ 	 * size.
+ 	 */
+ 	scratch_size_lowmem = round_up(scratch_size_lowmem, CMA_MIN_ALIGNMENT_BYTES);
+ 	scratch_size_global = round_up(scratch_size_global, CMA_MIN_ALIGNMENT_BYTES);
++	for_each_node_state(nid, N_MEMORY) {
++		scratch_size_node[nid] = round_up(scratch_size_node[nid],
++						  CMA_MIN_ALIGNMENT_BYTES);
++	}
+ }
+ 
+-static phys_addr_t __init scratch_size_node(int nid)
++static int __init kho_scratch_cmp(const void *_a, const void *_b)
+ {
+-	phys_addr_t size;
++	const struct kho_scratch *a = _a;
++	const struct kho_scratch *b = _b;
+ 
+-	if (scratch_scale) {
+-		size = memblock_reserved_kern_size(MEMBLOCK_ALLOC_ANYWHERE,
+-						   nid);
+-		size = size * scratch_scale / 100;
+-	} else {
+-		size = scratch_size_pernode;
+-	}
++	return cmp_int(a->addr, b->addr);
++}
++
++static int __init kho_reserve_scratch_area(phys_addr_t size, phys_addr_t end,
++					   int nid)
++{
++	phys_addr_t addr;
++
++	if (!size)
++		return 0;
++
++	addr = memblock_alloc_range_nid(size, CMA_MIN_ALIGNMENT_BYTES, 0, end,
++					nid, numa_valid_node(nid));
++	if (!addr)
++		return -ENOMEM;
++
++	kho_scratch[kho_scratch_cnt].addr = addr;
++	kho_scratch[kho_scratch_cnt].size = size;
++	kho_scratch_cnt++;
+ 
+-	return round_up(size, CMA_MIN_ALIGNMENT_BYTES);
++	return 0;
+ }
+ 
+ /**
+@@ -615,8 +673,8 @@ static phys_addr_t __init scratch_size_node(int nid)
+  */
+ static void __init kho_reserve_scratch(void)
+ {
+-	phys_addr_t addr, size;
+-	int nid, i = 0;
++	int nid, max_nr_scratch;
++	phys_addr_t size;
+ 
+ 	if (!kho_enable)
+ 		return;
+@@ -624,62 +682,57 @@ static void __init kho_reserve_scratch(void)
+ 	scratch_size_update();
+ 
+ 	/* FIXME: deal with node hot-plug/remove */
+-	kho_scratch_cnt = nodes_weight(node_states[N_MEMORY]) + 2;
+-	size = kho_scratch_cnt * sizeof(*kho_scratch);
++	max_nr_scratch = nodes_weight(node_states[N_MEMORY]) + 2;
++	size = max_nr_scratch * sizeof(*kho_scratch);
+ 	kho_scratch = memblock_alloc(size, PAGE_SIZE);
+-	if (!kho_scratch)
++	if (!kho_scratch) {
++		pr_err("Failed to reserve scratch array\n");
+ 		goto err_disable_kho;
++	}
+ 
+ 	/*
+ 	 * reserve scratch area in low memory for lowmem allocations in the
+ 	 * next kernel
+ 	 */
+-	size = scratch_size_lowmem;
+-	addr = memblock_phys_alloc_range(size, CMA_MIN_ALIGNMENT_BYTES, 0,
+-					 ARCH_LOW_ADDRESS_LIMIT);
+-	if (!addr)
++	if (kho_reserve_scratch_area(scratch_size_lowmem, ARCH_LOW_ADDRESS_LIMIT,
++				     NUMA_NO_NODE)) {
++		pr_err("Failed to reserve lowmem scratch\n");
+ 		goto err_free_scratch_desc;
+-
+-	kho_scratch[i].addr = addr;
+-	kho_scratch[i].size = size;
+-	i++;
++	}
+ 
+ 	/* reserve large contiguous area for allocations without nid */
+-	size = scratch_size_global;
+-	addr = memblock_phys_alloc(size, CMA_MIN_ALIGNMENT_BYTES);
+-	if (!addr)
++	if (kho_reserve_scratch_area(scratch_size_global,
++				     MEMBLOCK_ALLOC_ACCESSIBLE, NUMA_NO_NODE)) {
++		pr_err("Failed to reserve global scratch\n");
+ 		goto err_free_scratch_areas;
+-
+-	kho_scratch[i].addr = addr;
+-	kho_scratch[i].size = size;
+-	i++;
++	}
+ 
+ 	/*
+ 	 * Loop over nodes that have both memory and are online. Skip
+ 	 * memoryless nodes, as we can not allocate scratch areas there.
+ 	 */
+ 	for_each_node_state(nid, N_MEMORY) {
+-		size = scratch_size_node(nid);
+-		addr = memblock_alloc_range_nid(size, CMA_MIN_ALIGNMENT_BYTES,
+-						0, MEMBLOCK_ALLOC_ACCESSIBLE,
+-						nid, true);
+-		if (!addr)
++		if (kho_reserve_scratch_area(scratch_size_node[nid],
++					     MEMBLOCK_ALLOC_ACCESSIBLE, nid)) {
++			pr_err("Failed to reserve nid %d scratch\n", nid);
+ 			goto err_free_scratch_areas;
+-
+-		kho_scratch[i].addr = addr;
+-		kho_scratch[i].size = size;
+-		i++;
++		}
+ 	}
+ 
++	sort(kho_scratch, kho_scratch_cnt, sizeof(*kho_scratch),
++	     kho_scratch_cmp, NULL);
++
+ 	return;
+ 
+ err_free_scratch_areas:
+-	for (i--; i >= 0; i--)
++	for (int i = 0; i < kho_scratch_cnt; i++)
+ 		memblock_phys_free(kho_scratch[i].addr, kho_scratch[i].size);
++	kho_scratch_cnt = 0;
+ err_free_scratch_desc:
+-	memblock_free(kho_scratch, kho_scratch_cnt * sizeof(*kho_scratch));
++	memblock_free(kho_scratch, max_nr_scratch * sizeof(*kho_scratch));
++	kho_scratch = NULL;
+ err_disable_kho:
+-	pr_warn("Failed to reserve scratch area, disabling kexec handover\n");
++	pr_warn("Failed to reserve scratch, disabling kexec handover\n");
+ 	kho_enable = false;
+ }
+ 
+@@ -1461,20 +1514,40 @@ int kho_fill_kimage(struct kimage *image)
+ 	return 0;
+ }
+ 
+-static int kho_walk_scratch(struct kexec_buf *kbuf,
+-			    int (*func)(struct resource *, void *))
++static int kho_scratch_walk_one(struct kexec_buf *kbuf,
++				const struct kho_scratch *area,
++				int (*func)(struct resource *, void *))
++{
++	struct resource res = {
++		.start = area->addr,
++		.end = area->addr + area->size - 1,
++	};
++
++	/* Try to fit the kbuf into our KHO scratch region */
++	return func(&res, kbuf);
++}
++
++static int kho_scratch_walk_top_down(struct kexec_buf *kbuf,
++				     int (*func)(struct resource *, void *))
+ {
+ 	int ret = 0;
+-	int i;
+ 
+-	for (i = 0; i < kho_scratch_cnt; i++) {
+-		struct resource res = {
+-			.start = kho_scratch[i].addr,
+-			.end = kho_scratch[i].addr + kho_scratch[i].size - 1,
+-		};
++	for (int i = kho_scratch_cnt - 1; i >= 0; i--) {
++		ret = kho_scratch_walk_one(kbuf, &kho_scratch[i], func);
++		if (ret)
++			break;
++	}
++
++	return ret;
++}
++
++static int kho_scratch_walk_bottom_up(struct kexec_buf *kbuf,
++				      int (*func)(struct resource *, void *))
++{
++	int ret = 0;
+ 
+-		/* Try to fit the kimage into our KHO scratch region */
+-		ret = func(&res, kbuf);
++	for (int i = 0; i < kho_scratch_cnt; i++) {
++		ret = kho_scratch_walk_one(kbuf, &kho_scratch[i], func);
+ 		if (ret)
+ 			break;
+ 	}
+@@ -1490,7 +1563,10 @@ int kho_locate_mem_hole(struct kexec_buf *kbuf,
+ 	if (!kho_enable || kbuf->image->type == KEXEC_TYPE_CRASH)
+ 		return 1;
+ 
+-	ret = kho_walk_scratch(kbuf, func);
++	if (kbuf->top_down)
++		ret = kho_scratch_walk_top_down(kbuf, func);
++	else
++		ret = kho_scratch_walk_bottom_up(kbuf, func);
+ 
+ 	return ret == 1 ? 0 : -EADDRNOTAVAIL;
+ }

@@ -70,6 +70,9 @@ PATCHES=(
 CIX_CORE_PATCHES=(
 	"${FILESDIR}"/6.18.x/10000-6.18.68-arm64-stub-fdt.patch
 	"${FILESDIR}"/6.18.x/10010-6.18.68-arm64-stub-fdt-enable-kexec-file.patch
+	"${FILESDIR}"/6.18.x/10011-kho-backport-scratch-sizing.patch
+	"${FILESDIR}"/6.18.x/10012-kho-exclusive-lowmem-limit.patch
+	"${FILESDIR}"/6.18.x/10013-memblock-fix-numa-test-expectations.patch
 	"${FILESDIR}"/10020-lld-timer-of-table-end-warning.patch
 	"${FILESDIR}"/6.18.x/10050-bpf-gate-struct-ops-on-kallsyms.patch
 	"${FILESDIR}"/6.18.x/10070-kconfig-separate-expert-and-debug-policy.patch
