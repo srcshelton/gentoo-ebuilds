@@ -5507,19 +5507,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                         0x0000,             // Translation Offset
                         0x0040,             // Length
                         ,, )
-                    DWordIO (ResourceProducer, MinFixed, MaxFixed, PosDecode, EntireRange,
-                        0x00000000,         // Granularity
-                        0x00000000,         // Range Minimum
-                        0x000FFFFF,         // Range Maximum
-                        0x60100000,         // Translation Offset
-                        0x00100000,         // Length
-                        ,, , TypeStatic, DenseTranslation)
                     DWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
                         0x00000000,         // Granularity
-                        0x60200000,         // Range Minimum
+                        0x60000000,         // Range Minimum
                         0x7FFFFFFF,         // Range Maximum
                         0x00000000,         // Translation Offset
-                        0x1FE00000,         // Length
+                        0x20000000,         // Length
                         ,, , AddressRangeMemory, TypeStatic)
                     QWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
                         0x0000000000000000, // Granularity
@@ -5635,19 +5628,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                         0x0000,             // Translation Offset
                         0x0020,             // Length
                         ,, )
-                    DWordIO (ResourceProducer, MinFixed, MaxFixed, PosDecode, EntireRange,
-                        0x00000000,         // Granularity
-                        0x00000000,         // Range Minimum
-                        0x000FFFFF,         // Range Maximum
-                        0x50100000,         // Translation Offset
-                        0x00100000,         // Length
-                        ,, , TypeStatic, DenseTranslation)
                     DWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
                         0x00000000,         // Granularity
-                        0x50200000,         // Range Minimum
+                        0x50000000,         // Range Minimum
                         0x5FFFFFFF,         // Range Maximum
                         0x00000000,         // Translation Offset
-                        0x0FE00000,         // Length
+                        0x10000000,         // Length
                         ,, , AddressRangeMemory, TypeStatic)
                     QWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
                         0x0000000000000000, // Granularity
@@ -5763,19 +5749,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                         0x0000,             // Translation Offset
                         0x0020,             // Length
                         ,, )
-                    DWordIO (ResourceProducer, MinFixed, MaxFixed, PosDecode, EntireRange,
-                        0x00000000,         // Granularity
-                        0x00000000,         // Range Minimum
-                        0x000FFFFF,         // Range Maximum
-                        0x40100000,         // Translation Offset
-                        0x00100000,         // Length
-                        ,, , TypeStatic, DenseTranslation)
                     DWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
                         0x00000000,         // Granularity
-                        0x40200000,         // Range Minimum
+                        0x40000000,         // Range Minimum
                         0x4FFFFFFF,         // Range Maximum
                         0x00000000,         // Translation Offset
-                        0x0FE00000,         // Length
+                        0x10000000,         // Length
                         ,, , AddressRangeMemory, TypeStatic)
                     QWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
                         0x0000000000000000, // Granularity
@@ -5891,19 +5870,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                         0x0000,             // Translation Offset
                         0x0020,             // Length
                         ,, )
-                    DWordIO (ResourceProducer, MinFixed, MaxFixed, PosDecode, EntireRange,
-                        0x00000000,         // Granularity
-                        0x00000000,         // Range Minimum
-                        0x000FFFFF,         // Range Maximum
-                        0x38100000,         // Translation Offset
-                        0x00100000,         // Length
-                        ,, , TypeStatic, DenseTranslation)
                     DWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
                         0x00000000,         // Granularity
-                        0x38200000,         // Range Minimum
+                        0x38000000,         // Range Minimum
                         0x3FFFFFFF,         // Range Maximum
                         0x00000000,         // Translation Offset
-                        0x07E00000,         // Length
+                        0x08000000,         // Length
                         ,, , AddressRangeMemory, TypeStatic)
                     QWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
                         0x0000000000000000, // Granularity
@@ -6019,19 +5991,12 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                         0x0000,             // Translation Offset
                         0x0020,             // Length
                         ,, )
-                    DWordIO (ResourceProducer, MinFixed, MaxFixed, PosDecode, EntireRange,
-                        0x00000000,         // Granularity
-                        0x00000000,         // Range Minimum
-                        0x000FFFFF,         // Range Maximum
-                        0x30100000,         // Translation Offset
-                        0x00100000,         // Length
-                        ,, , TypeStatic, DenseTranslation)
                     DWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
                         0x00000000,         // Granularity
-                        0x30200000,         // Range Minimum
+                        0x30000000,         // Range Minimum
                         0x37FFFFFF,         // Range Maximum
                         0x00000000,         // Translation Offset
-                        0x07E00000,         // Length
+                        0x08000000,         // Length
                         ,, , AddressRangeMemory, TypeStatic)
                     QWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite,
                         0x0000000000000000, // Granularity
