@@ -995,6 +995,11 @@ jobs:
             --require-npu-abi "${NPU_ABI}"
             --apply
           )
+          # The Ubuntu seed predates the split of resctrl from the MPAM driver.
+          # Building the filesystem leaves allocation policy to the administrator.
+          if [[ ${KERNEL_LINE} == 7.3 ]]; then
+            kconfig_update_args+=(--mpam on)
+          fi
           if grep -Fq -- '-arm64-preserve-orion-hifi5-aperture-compatibly.patch' "${KERNEL_EBUILD}"; then
             kconfig_update_args+=(--enable-hifi5-dsp xaf)
           fi
@@ -1094,6 +1099,14 @@ jobs:
               reject_enabled_config "${guard}"
             fi
           done
+
+          if [[ ${KERNEL_LINE} == 7.3 ]]; then
+            require_config 'CONFIG_ARM64_MPAM=y'
+            require_config 'CONFIG_ACPI_MPAM=y'
+            require_config 'CONFIG_ARM64_MPAM_DRIVER=y'
+            require_config 'CONFIG_RESCTRL_FS=y'
+            require_config 'CONFIG_ARM64_MPAM_RESCTRL_FS=y'
+          fi
 
           if grep -Fq '30126b-acpi-honor-orion-firmware-veto.patch' "${KERNEL_EBUILD}"; then
             require_config "CONFIG_INITRAMFS_SOURCE=\"${acpi_table_upgrade_initramfs_source}\""

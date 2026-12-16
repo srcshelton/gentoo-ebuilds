@@ -395,13 +395,14 @@ later missing device.
 
 ### Using MPAM
 
-For the Orion DSU cache controls, use either profile on 7.3.9 or full
-firmware 1.2 on retained 7.x versions. Select `--mpam on` when configuring the kernel. For manual
-setup, enable `CONFIG_ARM64_MPAM` and `CONFIG_RESCTRL_FS`. On both retained 7.x
-kernels, Kconfig selects the MPAM driver and its ACPI support. Check the
-configuration of a pre-built kernel and the running interface before adopting
-a policy. A supplied MPAM table describes hardware and needs the matching
-driver and filesystem configuration to expose controls.
+Use either ACPI profile on Linux 7.3.9 or the full firmware 1.2 profile on
+7.2.15. The 7.3 package build includes resctrl support. It leaves mounting
+the filesystem and choosing a policy to the administrator. Earlier builds
+can detect MPAM without registering resctrl. Check `grep -w resctrl /proc/filesystems`.
+
+For a custom kernel, use `--mpam on` or enable `CONFIG_ARM64_MPAM` and
+`CONFIG_RESCTRL_FS`. Kconfig selects the driver, ACPI support and
+`CONFIG_ARM64_MPAM_RESCTRL_FS` automatically.
 
 First confirm that the table,
 controller and resctrl interface agree before creating any resource group.
