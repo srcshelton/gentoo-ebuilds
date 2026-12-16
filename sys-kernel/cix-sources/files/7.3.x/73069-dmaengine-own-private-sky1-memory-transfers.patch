@@ -12,7 +12,7 @@ bounded wait. Unwind parked workers on module parameter failure. Preserve
 the ordinary DMA_PRIVATE policy and the streaming path of other devices.
 
 diff --git a/drivers/dma/arm-dma350.c b/drivers/dma/arm-dma350.c
-index 90c0bef..3a6685e 100644
+index 90c0bef..316ca5e 100644
 --- a/drivers/dma/arm-dma350.c
 +++ b/drivers/dma/arm-dma350.c
 @@ -22,6 +22,8 @@
@@ -113,7 +113,7 @@ index 90c0bef..3a6685e 100644
  		dev_err(dch->vc.chan.device->dev,
  			"DMA error on channel, errinfo=0x%08x\n", errinfo);
  
-@@ -1175,6 +1206,111 @@ static irqreturn_t d350_irq(int irq, void *data)
+@@ -1175,6 +1206,113 @@ static irqreturn_t d350_irq(int irq, void *data)
  	return IRQ_HANDLED;
  }
  
@@ -151,6 +151,7 @@ index 90c0bef..3a6685e 100644
 + */
 +static int d350_mem_begin(struct dma_chan *chan, size_t size,
 +			  struct dmaengine_mem_buf **pair)
++	__cond_acquires_shared(0, &to_d350(chan->device)->mem_access)
 +{
 +	struct d350_chan *dch = to_d350_chan(chan);
 +	struct d350 *dmac = to_d350(chan->device);
@@ -202,6 +203,7 @@ index 90c0bef..3a6685e 100644
 +}
 +
 +static void d350_mem_end(struct dma_chan *chan)
++	__releases_shared(&to_d350(chan->device)->mem_access)
 +{
 +	struct d350_chan *dch = to_d350_chan(chan);
 +	struct d350 *dmac = to_d350(chan->device);
@@ -225,7 +227,7 @@ index 90c0bef..3a6685e 100644
  static int d350_alloc_chan_resources(struct dma_chan *chan)
  {
  	struct d350_chan *dch = to_d350_chan(chan);
-@@ -1220,6 +1356,9 @@ static int d350_alloc_chan_resources(struct dma_chan *chan)
+@@ -1220,6 +1358,9 @@ static int d350_alloc_chan_resources(struct dma_chan *chan)
  		dev_dbg(chan->device->dev, "Enabled IRQ routing for channel %d\n",
  			dch->id);
  	}
@@ -235,7 +237,7 @@ index 90c0bef..3a6685e 100644
  	dch->resources_allocated = true;
  
  	return 0;
-@@ -1269,7 +1408,9 @@ static void d350_free_chan_resources(struct dma_chan *chan)
+@@ -1269,7 +1410,9 @@ static void d350_free_chan_resources(struct dma_chan *chan)
  	free_irq(dch->irq, dch);
  	vchan_free_chan_resources(&dch->vc);
  	dch->resources_allocated = false;
@@ -246,7 +248,7 @@ index 90c0bef..3a6685e 100644
  		clear_bit_unlock(dch->req_line, dmac->requests);
  }
  
-@@ -1332,7 +1473,8 @@ static int d350_device_config(struct dma_chan *chan,
+@@ -1332,7 +1475,8 @@ static int d350_device_config(struct dma_chan *chan,
  	if (chan->device->managed_stop_required) {
  		struct device *dev = chan->device->dev;
  
@@ -256,7 +258,7 @@ index 90c0bef..3a6685e 100644
  		    get_dma_ops(dev) || to_d350(chan->device)->reserved_mem)
  			return -EOPNOTSUPP;
  #ifdef CONFIG_DMA_DECLARE_COHERENT
-@@ -1719,6 +1861,7 @@ static int d350_probe(struct platform_device *pdev)
+@@ -1719,6 +1863,7 @@ static int d350_probe(struct platform_device *pdev)
  	void __iomem *base;
  	u64 addr_mask;
  	u32 reg;
@@ -264,7 +266,7 @@ index 90c0bef..3a6685e 100644
  	int ret, nchan, dw, aw, r, p, first_irq = 0, irq_count;
  	bool coherent, has_memset, remote_acpi;
  	bool channel_initialized = false;
-@@ -1841,6 +1984,7 @@ static int d350_probe(struct platform_device *pdev)
+@@ -1841,6 +1986,7 @@ static int d350_probe(struct platform_device *pdev)
  	dmac->dma.dev = get_device(dev);
  	dmac->start = res->start;
  	mutex_init(&dmac->teardown);
@@ -272,7 +274,7 @@ index 90c0bef..3a6685e 100644
  	kref_init(&dmac->lifetime);
  	ret = devm_add_action_or_reset(dev, d350_put, dmac);
  	if (ret)
-@@ -1932,11 +2076,15 @@ static int d350_probe(struct platform_device *pdev)
+@@ -1932,11 +2078,15 @@ static int d350_probe(struct platform_device *pdev)
  		acpi_match_device(dev->driver->acpi_match_table, dev) ||
  		of_machine_is_compatible("cix,sky1");
  	dmac->dma.device_release = d350_device_release;
@@ -290,7 +292,7 @@ index 90c0bef..3a6685e 100644
  	}
  	dma_cap_set(DMA_SLAVE, dmac->dma.cap_mask);
  	dma_cap_set(DMA_CYCLIC, dmac->dma.cap_mask);
-@@ -1970,11 +2118,30 @@ static int d350_probe(struct platform_device *pdev)
+@@ -1970,11 +2120,30 @@ static int d350_probe(struct platform_device *pdev)
  		}
  	}
  
@@ -322,7 +324,7 @@ index 90c0bef..3a6685e 100644
  		dch->base = base + DMACH(i);
  		dch->id = i;
  		writel_relaxed(CH_CMD_CLEAR, dch->base + CH_CMD);
-@@ -1998,7 +2165,10 @@ static int d350_probe(struct platform_device *pdev)
+@@ -1998,7 +2167,10 @@ static int d350_probe(struct platform_device *pdev)
  		dch->coherent = coherent;
  
  		/* Fill is a special case of Wrap */
@@ -334,7 +336,7 @@ index 90c0bef..3a6685e 100644
  
  		reg = readl_relaxed(dch->base + CH_BUILDCFG0);
  		dch->tsz = FIELD_GET(CH_CFG_DATA_WIDTH, reg);
-@@ -2018,7 +2188,7 @@ static int d350_probe(struct platform_device *pdev)
+@@ -2018,7 +2190,7 @@ static int d350_probe(struct platform_device *pdev)
  		goto err_unregister;
  	}
  
@@ -343,7 +345,7 @@ index 90c0bef..3a6685e 100644
  		dma_cap_set(DMA_MEMSET, dmac->dma.cap_mask);
  		dmac->dma.device_prep_dma_memset = d350_prep_memset;
  	}
-@@ -2070,6 +2240,8 @@ static int d350_probe(struct platform_device *pdev)
+@@ -2070,6 +2242,8 @@ static int d350_probe(struct platform_device *pdev)
  	}
  #endif
  
@@ -352,7 +354,7 @@ index 90c0bef..3a6685e 100644
  	dev_dbg(dev, "DMA-350 r%dp%d initialized with %d channels\n",
  		r, p, dmac->nchan);
  	return 0;
-@@ -2101,14 +2273,17 @@ static void d350_detach(struct d350 *dmac)
+@@ -2101,14 +2275,17 @@ static void d350_detach(struct d350 *dmac)
  	bool failed = false;
  
  	guard(mutex)(&dmac->teardown);
@@ -371,7 +373,7 @@ index 90c0bef..3a6685e 100644
  			failed = true;
  		} else if (dch->irq_routed &&
  			   regmap_update_bits(dmac->remote_ctrl, AUDSS_CRU_AP_IRQ,
-@@ -2117,6 +2292,8 @@ static void d350_detach(struct d350 *dmac)
+@@ -2117,6 +2294,8 @@ static void d350_detach(struct d350 *dmac)
  				 dch->id);
  		}
  		d350_synchronize(&dch->vc.chan);
@@ -380,7 +382,7 @@ index 90c0bef..3a6685e 100644
  		writel(0, dch->base + CH_INTREN);
  		free_irq(dch->irq, dch);
  	}
-@@ -2141,6 +2318,8 @@ static void d350_remove(struct platform_device *pdev)
+@@ -2141,6 +2320,8 @@ static void d350_remove(struct platform_device *pdev)
  {
  	struct d350 *dmac = platform_get_drvdata(pdev);
  
@@ -389,7 +391,7 @@ index 90c0bef..3a6685e 100644
  	if (dmac->acpi_registered)
  		acpi_dma_controller_free(&pdev->dev);
  	if (dmac->of_registered)
-@@ -2215,20 +2394,37 @@ static int __maybe_unused d350_suspend(struct device *dev)
+@@ -2215,20 +2396,37 @@ static int __maybe_unused d350_suspend(struct device *dev)
  
  	if (!dmac || !dmac->dma.managed_stop_required)
  		return 0;

@@ -223,6 +223,8 @@ if "d350_mem_begin(" in source:
 #define test_mutex (void)
 #define test_spinlock_irqsave (void)
 #define test_rwsem_write pthread_rwlock_t *held __attribute__((cleanup(unlock))) = lock
+#define __cond_acquires_shared(ret, sem)
+#define __releases_shared(sem)
 #define down_read(p) assert(!pthread_rwlock_rdlock(p))
 #define up_read(p) assert(!pthread_rwlock_unlock(p))
 #define down_write_trylock(p) (!pthread_rwlock_trywrlock(p))
