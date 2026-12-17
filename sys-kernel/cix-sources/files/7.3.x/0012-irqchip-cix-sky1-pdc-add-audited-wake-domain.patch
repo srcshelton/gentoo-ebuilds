@@ -1,3 +1,8 @@
+Implement the Sky1 wake domain using the firmware interface in Jianfeng
+Liu's CIX PDC patch 0012. The downstream driver checks interrupt mappings
+and manages domain lifetime.
+https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
+
 diff --git a/MAINTAINERS b/MAINTAINERS
 --- a/MAINTAINERS
 +++ b/MAINTAINERS

@@ -8,12 +8,11 @@ REFERENCE = re.compile(r'\$\{FILESDIR\}["\']?/([\w.+/-]+)(?=[\s"\');}]|$)')
 VERSION = r'\d+\.\d+\.\d+(?:-r\d+)?'
 SOURCE_EBUILD = re.compile(r'^cix-sources-(\d+)\.(\d+)\.(\d+)(?:-r(\d+))?\.ebuild$')
 MAINTAINED_LINES = ("6.18", "7.3")
-RECOVERY_LINES = ("7.2",)
 UBUNTU_CONFIG_SEED_BY_LINE = {"6.18": "6.17", "7.3": "7.0"}
 
 
 def release_ebuilds(package_dir):
-    """Select the latest local ebuilds for the declared release and recovery lines."""
+    """Select the latest local ebuilds for the declared release lines."""
     selected = {}
     for ebuild in sorted(package_dir.glob("cix-sources-*.ebuild")):
         match = SOURCE_EBUILD.fullmatch(ebuild.name)
@@ -27,9 +26,9 @@ def release_ebuilds(package_dir):
             continue
 
         line = f"{major}.{minor}"
-        if line not in MAINTAINED_LINES and line not in RECOVERY_LINES:
+        if line not in MAINTAINED_LINES:
             raise SystemExit(
-                f"Linux {line} has no declared release or recovery policy; "
+                f"Linux {line} has no declared release policy; "
                 "classify it explicitly when onboarding the kernel line"
             )
         key = (major, minor, patch, revision)

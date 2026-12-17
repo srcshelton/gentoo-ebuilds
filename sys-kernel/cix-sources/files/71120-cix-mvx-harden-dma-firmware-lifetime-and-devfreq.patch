@@ -1,3 +1,6 @@
+Harden DMA mapping, firmware ownership and devfreq teardown in the CIX MVX
+driver imported in 70990.
+
 diff --git a/drivers/media/platform/cix/dev/mvx_dev.c b/drivers/media/platform/cix/dev/mvx_dev.c
 --- a/drivers/media/platform/cix/dev/mvx_dev.c
 +++ b/drivers/media/platform/cix/dev/mvx_dev.c

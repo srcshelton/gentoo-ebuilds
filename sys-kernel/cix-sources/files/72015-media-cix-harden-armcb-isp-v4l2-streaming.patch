@@ -1,3 +1,6 @@
+Validate V4L2 streaming requests and unwind failed stream setup in the CIX
+ArmCB driver.
+
 diff --git a/drivers/media/platform/cix/Kconfig b/drivers/media/platform/cix/Kconfig
 --- a/drivers/media/platform/cix/Kconfig
 +++ b/drivers/media/platform/cix/Kconfig

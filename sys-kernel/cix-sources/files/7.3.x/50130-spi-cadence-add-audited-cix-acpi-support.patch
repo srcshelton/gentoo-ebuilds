@@ -1,3 +1,8 @@
+Support the firmware-described Cadence SPI controller with validated
+chip-select limits. This is the overlay implementation of the Sky1
+firmware interface.
+https://github.com/srcshelton/gentoo-ebuilds/commit/4acdc545b9701f889ef9d5db6ab4bbd4c39eb30f
+
 diff --git a/drivers/spi/spi-cadence.c b/drivers/spi/spi-cadence.c
 --- a/drivers/spi/spi-cadence.c
 +++ b/drivers/spi/spi-cadence.c

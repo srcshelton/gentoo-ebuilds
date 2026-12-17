@@ -4,6 +4,10 @@ Adapt CIX vendor patch 00304. Keep the stable driver data and error
 handling, and move the match data definition to the HPA shared header
 as expected by the Sky1 host driver.
 
+The Cadence HPA changes were authored by Manikandan K Pillai and
+distributed with the CIX 6.18 backports.
+https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780
+
 diff --git a/drivers/pci/controller/cadence/Makefile b/drivers/pci/controller/cadence/Makefile
 --- a/drivers/pci/controller/cadence/Makefile
 +++ b/drivers/pci/controller/cadence/Makefile

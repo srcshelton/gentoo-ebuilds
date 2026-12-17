@@ -2,6 +2,12 @@ drm/cix: preserve idle HPD and resume DRM clients after state discard
 
 Avoid link maintenance when no stream is active, while still handling MST attention. Recheck stream ownership after the AUX transfer before retraining. Resume DRM clients after discarding saved state so the existing hotplug reaches them.
 
+Related display recovery and teardown work in CIX PRs 115 and 118. The
+local solution retains the existing atomic state and connector ownership
+rules.
+https://github.com/cixtech/cix-linux-main/pull/115
+https://github.com/cixtech/cix-linux-main/pull/118
+
 diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx.c b/drivers/gpu/drm/cix/dptx/trilin_dptx.c
 --- a/drivers/gpu/drm/cix/dptx/trilin_dptx.c
 +++ b/drivers/gpu/drm/cix/dptx/trilin_dptx.c

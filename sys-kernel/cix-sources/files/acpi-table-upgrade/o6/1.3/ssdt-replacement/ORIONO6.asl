@@ -25,6 +25,9 @@
  * cdf9d2a5fa88788c50f2e0997a177895418a4e0c, MUX1 publishes each USB VBUS
  * GPIO as a dedicated usb_drive_vbus* group and the VUS* regulators consume
  * those groups. Regulator names remain unchanged.
+ *
+ * Radxa platform source for the stock firmware described above:
+ * https://github.com/radxa/edk2-platforms/commit/40a0f372fe01920d5243343f899401ea13f6abcf
  */
 DefinitionBlock ("", "SSDT", 2, "RADXA", "ORIONO6", 0x00000002)
 {

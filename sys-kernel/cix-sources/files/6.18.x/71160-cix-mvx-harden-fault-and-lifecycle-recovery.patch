@@ -1,3 +1,6 @@
+Correct error recovery and object lifetime in the in-tree MVX driver and
+exercise buffer handling with KUnit tests.
+
 diff --git a/drivers/media/platform/cix/Kbuild b/drivers/media/platform/cix/Kbuild
 --- a/drivers/media/platform/cix/Kbuild
 +++ b/drivers/media/platform/cix/Kbuild

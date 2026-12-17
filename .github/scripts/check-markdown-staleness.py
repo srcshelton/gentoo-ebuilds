@@ -23,9 +23,19 @@ def check(repo):
             if '${FILESDIR}' not in line and not line.lstrip().startswith('#'):
                 vendor_names.update(PATCH_NAME.findall(line))
     documented = set()
-    inventory = files / 'README.md'
+    inventory = files / 'PATCHES.md'
+    # Same-named backports in separate series may have different consumers.
+    versions = {v.partition('-r')[0] for v, _, _ in repo.ebuilds.values()}
+    consumers = {}
+    for ebuild, _, ref, _ in repo.references:
+        if ref.endswith('.patch'):
+            consumers.setdefault(ref, set()).add(repo.ebuilds[ebuild][0].partition('-r')[0])
     root_dirs = {p.parts[0] for p in repo.paths}
     for path in sorted(p for p in repo.paths if p.suffix.lower() == '.md'):
+        # The production overlay also has independent package and root guides.
+        if not (path.is_relative_to(PACKAGE) or path.is_relative_to('sys-kernel/cix-headers')
+                or path.is_relative_to('.github')):
+            continue
         historical = False
         for number, line in enumerate(repo.read(path).splitlines(), 1):
             if re.fullmatch(r'\s*<!-- cix-check: historical start: .+ -->\s*', line):
@@ -93,7 +103,16 @@ def check(repo):
                     if '/' in ref and files / ref not in repo.paths:
                         fail(f'documented local patch path does not exist: {ref}')
                     if path == inventory:
-                        documented.add(name)
+                        documented.add(ref)
+                        if line.startswith('|') and ref in consumers:
+                            label = line.split('|')[1].strip()
+                            stated = versions if label == 'All' else {
+                                v for v in versions
+                                if v in label.split(', ') or v.rsplit('.', 1)[0] == label
+                            }
+                            if stated != consumers[ref]:
+                                expected = ', '.join(sorted(consumers[ref]))
+                                repo.advise(path, number, f'check kernel versions for {ref}: {expected}')
                 elif name not in vendor_names and not re.match(r'^\d+_', name):
                     # Explicit links to external patch sources are outside local scope.
                     if not re.search(r'https?://[^\s)]*' + re.escape(name), line):
@@ -121,7 +140,7 @@ def check(repo):
                         fail(f'broken repository-local path: {target}')
         if historical:
             repo.fail(path, number, 'unclosed historical example block; expected <!-- cix-check: historical end -->')
-    for name in sorted({Path(ref).name for ref in repo.active()} - documented):
+    for name in sorted(set(consumers) - documented):
         repo.advise(inventory, 1, f'active maintained patch missing from inventory: {name}')
     return repo.errors
 

@@ -1,3 +1,6 @@
+Allow expert options without forcing a debug kernel. Keep debugging
+selectable independently in the experimental configuration.
+
 diff --git a/init/Kconfig b/init/Kconfig
 --- a/init/Kconfig
 +++ b/init/Kconfig

@@ -24,8 +24,12 @@ class StrictIaslTests(unittest.TestCase):
             compiler.chmod(0o755)
             for diagnostic, errors, warnings, remarks, compiler_status, expected in (
                 ("", 0, 0, 0, 0, 0),
-                ("Warning  3144 -  Method Local is set but never used", 0, 1, 0, 0, 1),
-                ("Remark   2146 -  Method Argument is never used", 0, 0, 1, 0, 1),
+                ("Warning  3144 -  Method Local is set but never used", 0, 1, 0, 0, 0),
+                ("Remark   2146 -  Method Argument is never used", 0, 0, 1, 0, 0),
+                ("Optimize 1039 - One", 0, 0, 0, 0, 0),
+                ("Optimize 1099 - new", 0, 0, 0, 0, 0),
+                ("Error 6126 - syntax", 0, 0, 0, 0, 1),
+                ("", 0, 0, 0, 2, 2),
                 ("Error    6126 -  syntax error", 1, 0, 0, 1, 1),
                 ("Error    6126 -  syntax error", 1, 0, 0, 0, 1),
                 ("missing summary", 0, 0, 0, 0, 1),
@@ -49,8 +53,9 @@ class StrictIaslTests(unittest.TestCase):
                     )
                     self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                     self.assertIn(output, result.stdout)
-                    if expected:
-                        self.assertIn("fixture.asl", result.stderr)
+                    self.assertIn("fixture.asl", result.stderr)
+                    advisory = warnings or remarks or "1099" in diagnostic
+                    self.assertEqual("::warning::" in result.stderr, bool(advisory))
 
     def test_version_query_passes_through(self):
         result = subprocess.run(

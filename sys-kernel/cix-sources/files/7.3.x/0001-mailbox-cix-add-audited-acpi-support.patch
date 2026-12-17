@@ -4,6 +4,11 @@ Small prerequisite for the audited SCMI mailbox transport. Derived from
 verified effective Linux 7.2.12; preserve property encodings, resource/IRQ
 ownership, transfer errors and module teardown.
 
+Adapted from Jianfeng Liu's CIX mailbox patch 0001. The ACPI-only build
+also addresses the dependency identified by Sky1-Linux patch 0071.
+https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
+https://github.com/Sky1-Linux/linux-sky1/commit/57e018a398248d7e5e4d798610df79a557c0629f
+
 diff --git a/drivers/mailbox/Kconfig b/drivers/mailbox/Kconfig
 --- a/drivers/mailbox/Kconfig
 +++ b/drivers/mailbox/Kconfig

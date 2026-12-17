@@ -1,6 +1,10 @@
 Retain the audited CIXH6061 AUDSS clock provider and CLKA lookups on Sky1 ACPI.
 Keep its DT binding and shared reset/clock ownership over the Linux 7.3 provider.
 
+ACPI interface based on Jianfeng Liu's CIX AUDSS clock support. See also
+CIX patch 00053 on this kernel line.
+https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780
+
 diff --git a/drivers/clk/cix/Kconfig b/drivers/clk/cix/Kconfig
 --- a/drivers/clk/cix/Kconfig
 +++ b/drivers/clk/cix/Kconfig

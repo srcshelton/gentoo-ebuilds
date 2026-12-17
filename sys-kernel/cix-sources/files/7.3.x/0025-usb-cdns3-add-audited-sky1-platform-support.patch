@@ -1,3 +1,8 @@
+Adapt Jianfeng Liu's CIX Cadence USB patch 0025 with separate ACPI and DT
+child management, ordered wrapper power transitions and probe error
+handling.
+https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
+
 diff --git a/MAINTAINERS b/MAINTAINERS
 --- a/MAINTAINERS
 +++ b/MAINTAINERS

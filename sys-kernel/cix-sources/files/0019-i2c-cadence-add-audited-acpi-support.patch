@@ -1,3 +1,7 @@
+Adapt Jianfeng Liu's Cadence I2C ACPI support (CIX 0019) to select Sky1
+controller data and handle firmware reset names.
+https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
+
 diff --git a/drivers/i2c/busses/i2c-cadence.c b/drivers/i2c/busses/i2c-cadence.c
 --- a/drivers/i2c/busses/i2c-cadence.c
 +++ b/drivers/i2c/busses/i2c-cadence.c

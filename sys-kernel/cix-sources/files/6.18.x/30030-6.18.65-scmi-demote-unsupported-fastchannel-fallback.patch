@@ -1,3 +1,6 @@
+Log unsupported SCMI fast channels at debug level while reporting other
+failures normally. The protocol can use its ordinary transport instead.
+
 diff --git a/drivers/firmware/arm_scmi/driver.c b/drivers/firmware/arm_scmi/driver.c
 --- a/drivers/firmware/arm_scmi/driver.c
 +++ b/drivers/firmware/arm_scmi/driver.c

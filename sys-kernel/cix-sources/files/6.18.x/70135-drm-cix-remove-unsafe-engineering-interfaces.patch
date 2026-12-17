@@ -1,3 +1,7 @@
+Remove the fixed-address engineering reset and debug controls from the CIX
+display driver. Keep runtime configuration with the normal DRM and
+platform drivers.
+
 diff --git a/drivers/gpu/drm/cix/cix_display.c a/drivers/gpu/drm/cix/cix_display.c
 --- a/drivers/gpu/drm/cix/cix_display.c
 +++ /dev/null

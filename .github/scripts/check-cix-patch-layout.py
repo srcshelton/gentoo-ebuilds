@@ -7,7 +7,8 @@ from pathlib import Path
 from cix_repo import PACKAGE, Repository, version
 
 
-GIT_INDEX_HEADER = re.compile(rb'index [0-9a-fA-F]{4,64}\.\.[0-9a-fA-F]{4,64}(?: [0-7]{6})?')
+GIT_INDEX_HEADER = re.compile(rb'index ([0-9a-fA-F]{4,64})\.\.([0-9a-fA-F]{4,64})(?: [0-7]{6})?')
+MAIL_COMMIT = re.compile(rb'From (?!0{40} )[a-f0-9]{40} Mon Sep 17 00:00:00 2001\r?\n')
 GIT_EXTENDED_HEADERS = (
     b'old mode ', b'new mode ', b'deleted file mode ', b'new file mode ',
     b'copy from ', b'copy to ', b'rename from ', b'rename to ',
@@ -24,15 +25,26 @@ MANIFEST_HASHES = {'BLAKE2B': 'blake2b', 'SHA512': 'sha512'}
 
 
 def check_git_index_headers(repo, path, data):
+    # Intact third-party mail patches normally include their Git object IDs.
+    # This is a hint for the advisory only. Binary patches always need full IDs.
+    mail = MAIL_COMMIT.match(data)
     in_header = False
     for number, line in enumerate(data.splitlines(), 1):
         if line.startswith(b'diff --git '):
             in_header = True
+            index = None
         elif in_header:
-            if GIT_INDEX_HEADER.fullmatch(line):
-                repo.advise(path, number, 'Git index metadata in patch header')
+            match = GIT_INDEX_HEADER.fullmatch(line)
+            if match:
+                index = match.groups()
+                index_line = number
             elif not line.startswith(GIT_EXTENDED_HEADERS):
                 in_header = False
+                if line == b'GIT binary patch':
+                    if not index or len(index[0]) != len(index[1]) or len(index[0]) not in (40, 64):
+                        repo.fail(path, number, 'Git binary patch requires a full index header')
+                elif line.startswith(b'--- ') and index and not mail:
+                    repo.advise(path, index_line, 'Git index metadata in patch header')
 
 
 def check_manifest(repo, expected):
@@ -91,6 +103,9 @@ def check(repo):
     expected.update(('EBUILD', p.name) for p in repo.paths
                     if p.parent == PACKAGE and p.suffix == '.ebuild')
     check_manifest(repo, expected)
+    for path in sorted(repo.paths):
+        if path.is_relative_to('sys-kernel/cix-headers/files') and path.suffix == '.patch':
+            check_git_index_headers(repo, path, (repo.root / path).read_bytes())
 
     for path, number, ref, guards in repo.references:
         v, line, values = repo.ebuilds[path]

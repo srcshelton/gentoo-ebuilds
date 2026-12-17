@@ -1,3 +1,8 @@
+Provide per-supplier clock lookup for ACPI clients and serialize removal.
+This replaces the direct clkdev registration in Jianfeng Liu's CIX patch
+0004.
+https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
+
 diff --git a/drivers/clk/clk-scmi.c b/drivers/clk/clk-scmi.c
 --- a/drivers/clk/clk-scmi.c
 +++ b/drivers/clk/clk-scmi.c

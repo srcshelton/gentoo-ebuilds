@@ -1,3 +1,6 @@
+Keep the unfinished virtual encoder out of normal builds of the CIX
+display driver.
+
 diff --git a/drivers/gpu/drm/cix/Kconfig b/drivers/gpu/drm/cix/Kconfig
 --- a/drivers/gpu/drm/cix/Kconfig
 +++ b/drivers/gpu/drm/cix/Kconfig

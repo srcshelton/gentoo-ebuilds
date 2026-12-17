@@ -2,6 +2,10 @@ The CIX Linlon display controller can register more than 32 DRM planes.  Use a
 64-bit plane mask in the generic atomic state so the upper planes remain
 addressable instead of aliasing or disappearing from atomic updates.
 
+Local extension of the Linlon 26Q2 update (00101 by wuyi.shen). Jianfeng
+Liu's later CIX patch 00102 also addresses the DRM plane mask width.
+https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780
+
 diff --git a/drivers/gpu/drm/drm_atomic.c b/drivers/gpu/drm/drm_atomic.c
 --- a/drivers/gpu/drm/drm_atomic.c
 +++ b/drivers/gpu/drm/drm_atomic.c

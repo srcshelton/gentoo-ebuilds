@@ -1,3 +1,8 @@
+Local IPA implementation for CPPC policy domains and Sky1 firmware
+telemetry. Related CIX work includes Jianfeng Liu's patches 0051, 0052 and
+0064 and cunyuan's GPU energy model integration (0063).
+https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
+
 diff --git a/drivers/acpi/processor_thermal.c b/drivers/acpi/processor_thermal.c
 --- a/drivers/acpi/processor_thermal.c
 +++ b/drivers/acpi/processor_thermal.c

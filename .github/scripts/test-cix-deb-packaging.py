@@ -59,26 +59,17 @@ class PackageTests(unittest.TestCase):
                     image = fixture / "image"
                     build = fixture / "build"
                     profiles = build / "cix-acpi-table-upgrade"
-                    legacy = "retained-acpi-sources" in source
                     for base in (profiles, *(profiles / board / suffix
                                              for board in ("o6", "o6n")
                                              for suffix in ("", "1.2", "1.3"))):
                         variants = ["initramfs"]
-                        if acpi == "full" and not (legacy and base == profiles / "o6n/1.3"):
+                        if acpi == "full":
                             variants.append("initramfs-dsdt")
                         for variant in variants:
                             aml = base / variant / "kernel/firmware/acpi"
                             aml.mkdir(parents=True)
                             (aml / "fixture.aml").touch()
                             (base / f"{variant}.list").write_text("fixture\n")
-                    if acpi != "no" and legacy:
-                        retained = build / "retained-acpi-sources"
-                        subprocess.run(["python3", package / "files/acpi-table-upgrade-legacy/prepare.py",
-                                        retained], check=True)
-                        self.assertFalse((retained / "o6n/1.3/dsdt").exists())
-                        self.assertFalse((retained / "o6n/1.2/ssdt-replacement").exists())
-                        self.assertFalse((retained / "shared/shared/ssdt/sky1-thermal-sensors.asl").exists())
-                        self.assertTrue((retained / "shared/1.2/pptt/PPTT.asl").is_file())
                     script = r"""
                         die() { exit 1; }
                         use() {
@@ -86,6 +77,7 @@ class PackageTests(unittest.TestCase):
                                $1 == acpi-table-upgrade-dsdt && $acpi == full ]]
                         }
                         elog() { printf '%s\n' "${1-}"; }
+                        dodoc() { mkdir -p "$ED/docs"; cp "$@" "$ED/docs/"; }
                         insinto() { destination=$ED$1; }
                         doins() { mkdir -p "$destination"; cp "$@" "$destination/"; }
                         kernel-2_src_install() {
@@ -101,6 +93,8 @@ class PackageTests(unittest.TestCase):
                                             check=True, capture_output=True, text=True)
                     prefix = image / f"usr/src/linux-{kernel}-cix{f'-r{revision}' if revision else ''}"
                     self.assertTrue((prefix / "Makefile").exists())
+                    self.assertEqual({p.name for p in (image / "docs").iterdir()},
+                                     {"README.md", "PATCHES.md", "ACPI_TABLE_UPGRADE.md"})
                     self.assertFalse((prefix / "orion-o6-efi").exists())
                     installed = prefix / "cix-acpi-table-upgrade"
                     self.assertEqual(installed.exists(), acpi != "no")
@@ -149,7 +143,9 @@ class PackageTests(unittest.TestCase):
         self.assertEqual((installed / "DEBIAN/postinst").read_text(), postinst)
         self.assertEqual((installed / "boot/vmlinuz").read_bytes(), boot_image.read_bytes())
         self.assertEqual({name for name, entry in ASSEMBLE.inventory(installed).items() if entry[0] == "file"},
-                         {"boot/vmlinuz", f"usr/share/{package_name}/kconfig_update.py", module})
+                         {"boot/vmlinuz", f"usr/share/{package_name}/kconfig_update.py", module,
+                          *(f"usr/share/doc/{package_name}/{doc}.md" for doc in
+                            ("README", "PATCHES", "ACPI_TABLE_UPGRADE"))})
 
         deb.unlink()
         (package / module).unlink()
@@ -162,7 +158,7 @@ class PackageTests(unittest.TestCase):
         package = self.work / "ebuilds"
         package.mkdir()
         (package / "files").symlink_to(ROOT / "sys-kernel/cix-sources/files", target_is_directory=True)
-        for version in ("6.18.54", "7.2.15", "7.3.7-r1"):
+        for version in ("6.18.54", "7.3.7-r1"):
             (package / f"cix-sources-{version}.ebuild").touch()
         return MATRIX.expand_build_matrix(
             MATRIX.select_ebuilds(package), o6_ssdt_qualification=o6_ssdt_qualification,
@@ -186,7 +182,7 @@ class PackageTests(unittest.TestCase):
         package = self.work / "ebuilds"
         package.mkdir()
         (package / "files").symlink_to(ROOT / "sys-kernel/cix-sources/files", target_is_directory=True)
-        for version in ("6.18.66-r1", "6.18.67", "7.2.15", "7.3.7-r1", "7.3.8"):
+        for version in ("6.18.66-r1", "6.18.67", "7.3.7-r1", "7.3.8"):
             (package / f"cix-sources-{version}.ebuild").touch()
         selected = MATRIX.select_ebuilds(package)
         self.assertEqual({row["deb_version"] for row in selected}, {"6.18.67-1", "7.3.8-1"})

@@ -1,3 +1,7 @@
+Protect the legacy Orion HiFi5 aperture in the EFI stub and early kernel
+memory setup. Use the firmware-specific range from the common policy in
+90219.
+
 diff --git a/arch/arm64/Kconfig.platforms b/arch/arm64/Kconfig.platforms
 --- a/arch/arm64/Kconfig.platforms
 +++ b/arch/arm64/Kconfig.platforms

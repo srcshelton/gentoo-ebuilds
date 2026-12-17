@@ -1,3 +1,9 @@
+Adapt Jianfeng Liu's CIX Panthor ACPI support (0011). Keep the Sky1 SCMI
+performance domain and use per-device devfreq state. Performance readback
+is handled separately in 30200. Related work includes CIX PR 58.
+https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
+https://github.com/cixtech/cix-linux-main/pull/58
+
 diff --git a/drivers/gpu/drm/panthor/panthor_devfreq.c b/drivers/gpu/drm/panthor/panthor_devfreq.c
 --- a/drivers/gpu/drm/panthor/panthor_devfreq.c
 +++ b/drivers/gpu/drm/panthor/panthor_devfreq.c

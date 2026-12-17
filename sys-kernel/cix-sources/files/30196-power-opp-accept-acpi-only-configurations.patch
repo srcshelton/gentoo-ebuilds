@@ -1,3 +1,6 @@
+Allow OPP initialization on ACPI-only systems where no OF interconnect
+paths can be supplied. Preserve other lookup errors.
+
 diff --git a/drivers/opp/core.c b/drivers/opp/core.c
 --- a/drivers/opp/core.c
 +++ b/drivers/opp/core.c

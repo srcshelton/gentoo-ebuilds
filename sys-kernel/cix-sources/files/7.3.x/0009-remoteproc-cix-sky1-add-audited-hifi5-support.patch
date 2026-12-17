@@ -1,3 +1,8 @@
+Adapt Jianfeng Liu's CIX remoteproc support (0009) for the Sky1 HiFi5 DSP.
+Validate firmware resources and keep the mailbox and DSP memory ownership
+separate.
+https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
+
 diff --git a/Documentation/devicetree/bindings/remoteproc/cix,sky1-hifi5.yaml b/Documentation/devicetree/bindings/remoteproc/cix,sky1-hifi5.yaml
 new file mode 100644
 --- /dev/null

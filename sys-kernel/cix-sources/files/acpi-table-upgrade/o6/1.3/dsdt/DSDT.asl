@@ -20,6 +20,11 @@
  *     OEM Revision     0x00000001 (1)
  *     Compiler ID      "INTL"
  *     Compiler Version 0x20200925 (538970405)
+ *
+ * Radxa platform source for the stock firmware described above:
+ * https://github.com/radxa/edk2-platforms/commit/40a0f372fe01920d5243343f899401ea13f6abcf
+ * DP adapter ports and RCSU lengths follow the CIX Dsdt-Dpu.asl update:
+ * https://github.com/cixtech/cix_opensource__release__edk2-platforms/commit/e5cb70f632756654672c66e0c2628d501feffa2c
  */
 /*
  * The replacement DefinitionBlock intentionally uses OEM revision 0x00010001

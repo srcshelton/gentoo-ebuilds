@@ -1,3 +1,6 @@
+Limit the MMU mapping for MVX firmware text to the pages that actually
+contain it.
+
 diff --git a/drivers/media/platform/cix/if/mvx_firmware.c b/drivers/media/platform/cix/if/mvx_firmware.c
 --- a/drivers/media/platform/cix/if/mvx_firmware.c
 +++ b/drivers/media/platform/cix/if/mvx_firmware.c

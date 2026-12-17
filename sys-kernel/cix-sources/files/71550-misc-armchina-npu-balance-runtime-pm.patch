@@ -1,3 +1,6 @@
+Balance NPU runtime power references across normal use, error exits and
+removal.
+
 diff --git a/drivers/misc/armchina-npu/aipu.c b/drivers/misc/armchina-npu/aipu.c
 --- a/drivers/misc/armchina-npu/aipu.c
 +++ b/drivers/misc/armchina-npu/aipu.c

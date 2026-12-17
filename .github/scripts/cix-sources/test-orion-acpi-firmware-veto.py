@@ -329,7 +329,7 @@ def check_loader(tree):
                                                   function(native, "orion_madt_matches"), ""]))
         binary = tmp / "loader"
         subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-Werror",
-                        "-Wno-trigraphs", "-Wno-deprecated-declarations", "-I", tmp,
+                        "-Wno-trigraphs", "-Wno-deprecated-declarations", "-I", tmp, "-I", tree / "drivers/acpi",
                         Path(__file__).with_name("test-orion-acpi-loader.c"), "-lcrypto", "-o", binary],
                        check=True)
         count = 0
@@ -380,6 +380,17 @@ def check_loader(tree):
                     run(tables=[tmp / name if p == original else p for p in files],
                         offer=name != "PPTT.aml", mpam=False)
                 if full:
+                    # Compiler identity may change. A changed AML payload after
+                    # packaging, even with a fresh checksum, cannot enable xHCI.
+                    for name in ("DSDT.aml", "S1XHCSCT.aml"):
+                        original = base / name
+                        altered = bytearray(original.read_bytes())
+                        for position in (32, -1):
+                            altered[position] ^= 1
+                            altered[9] = (altered[9] - sum(altered)) % 256
+                            (tmp / name).write_bytes(altered)
+                            run(tables=[tmp / name if p == original else p for p in files],
+                                xhci=position == 32)
                     for name in ("DSDT.aml", "/kernel/firmware/acpi/DSDT.aml", "S1XHCSCT.aml"):
                         run(exclude=name, xhci=False)
                     run(equal=True, xhci=False)

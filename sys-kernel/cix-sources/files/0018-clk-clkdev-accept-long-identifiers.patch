@@ -3,6 +3,10 @@ historical fixed 16-byte buffer. Allocate the owned device and connection
 identifier strings to fit instead of replacing that limit with another
 arbitrary constant.
 
+Jianfeng Liu's CIX patch 0018 identifies the same connection ID limit.
+This implementation sizes the strings individually.
+https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
+
 diff --git a/drivers/clk/clkdev.c b/drivers/clk/clkdev.c
 --- a/drivers/clk/clkdev.c
 +++ b/drivers/clk/clkdev.c

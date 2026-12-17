@@ -4,6 +4,10 @@ audited build configuration and hardening required by the O6 profile.
 Source: https://github.com/awesometic/realtek-r8126-dkms tag 10.018.00-1,
 commit fbf668194052211599594daa3d722c5c519d4c25.
 
+Sky1-Linux patches 0014, 0055 and 0066 also inform the RTL8126 shutdown
+statistics guard, Wake-on-LAN and RSS build choices.
+https://github.com/Sky1-Linux/linux-sky1/commit/57e018a398248d7e5e4d798610df79a557c0629f
+
 diff --git a/drivers/net/ethernet/realtek/Kconfig b/drivers/net/ethernet/realtek/Kconfig
 --- a/drivers/net/ethernet/realtek/Kconfig
 +++ b/drivers/net/ethernet/realtek/Kconfig

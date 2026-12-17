@@ -1,3 +1,7 @@
+Define the stock Orion HiFi5 aperture policy shared by the EFI stub and
+Linux memory setup. The reserved extent depends on the firmware
+generation.
+
 diff --git a/arch/arm64/kernel/setup.c b/arch/arm64/kernel/setup.c
 --- a/arch/arm64/kernel/setup.c
 +++ b/arch/arm64/kernel/setup.c

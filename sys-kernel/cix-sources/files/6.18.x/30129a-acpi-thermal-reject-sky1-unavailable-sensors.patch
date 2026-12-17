@@ -10,7 +10,6 @@ repeated SCMI waits at probe or a placeholder temperature. Preserve
 the separate board-sensor policy where present.
 
 diff --git a/drivers/acpi/thermal.c b/drivers/acpi/thermal.c
-index fe4438b..f4e2279 100644
 --- a/drivers/acpi/thermal.c
 +++ b/drivers/acpi/thermal.c
 @@ -127,6 +127,7 @@ struct acpi_thermal {

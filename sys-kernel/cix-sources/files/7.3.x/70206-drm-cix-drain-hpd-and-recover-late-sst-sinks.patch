@@ -9,8 +9,13 @@ revalidate the current route under the connector and session locks and
 notify KMS outside both. Leave link programming to a new atomic commit.
 Based on the failure cases described in cixtech/cix-linux-main#115.
 
+Related display recovery and teardown work in CIX PRs 115 and 118. The
+local solution retains the existing atomic state and connector ownership
+rules.
+https://github.com/cixtech/cix-linux-main/pull/115
+https://github.com/cixtech/cix-linux-main/pull/118
+
 diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx.c b/drivers/gpu/drm/cix/dptx/trilin_dptx.c
-index b1aa75d..39ead62 100644
 --- a/drivers/gpu/drm/cix/dptx/trilin_dptx.c
 +++ b/drivers/gpu/drm/cix/dptx/trilin_dptx.c
 @@ -2611,8 +2611,6 @@ static int trilin_dp_host_init_from_bootloader(struct trilin_dp *dp)
@@ -227,7 +232,6 @@ index b1aa75d..39ead62 100644
  
  	/*set reserve memory*/
 diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx.h b/drivers/gpu/drm/cix/dptx/trilin_dptx.h
-index 612ed8e..1ddff38 100644
 --- a/drivers/gpu/drm/cix/dptx/trilin_dptx.h
 +++ b/drivers/gpu/drm/cix/dptx/trilin_dptx.h
 @@ -454,6 +454,9 @@ struct trilin_dp {
@@ -241,7 +245,6 @@ index 612ed8e..1ddff38 100644
  	enum drm_connector_status status;
  	bool enabled;
 diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx_cix.c b/drivers/gpu/drm/cix/dptx/trilin_dptx_cix.c
-index e4ef315..588df88 100644
 --- a/drivers/gpu/drm/cix/dptx/trilin_dptx_cix.c
 +++ b/drivers/gpu/drm/cix/dptx/trilin_dptx_cix.c
 @@ -134,12 +134,16 @@ static int trilin_dptx_cix_bind(struct device *comp, struct device *master,
@@ -264,7 +267,6 @@ index e4ef315..588df88 100644
  	/*
  	 * consumer=cluster (master), supplier=dptx (comp): resume supplier first
 diff --git a/drivers/gpu/drm/cix/dptx/trilin_drm.c b/drivers/gpu/drm/cix/dptx/trilin_drm.c
-index 4a1c78e..ca25fa0 100644
 --- a/drivers/gpu/drm/cix/dptx/trilin_drm.c
 +++ b/drivers/gpu/drm/cix/dptx/trilin_drm.c
 @@ -695,6 +695,10 @@ static void trilin_dp_encoder_enable(struct drm_encoder *encoder,
@@ -340,7 +342,6 @@ index 4a1c78e..ca25fa0 100644
 +	return trilin_dp_init_config(dp);
  }
 diff --git a/drivers/gpu/drm/cix/dptx/trilin_drm_mst.c b/drivers/gpu/drm/cix/dptx/trilin_drm_mst.c
-index 5689201..a31a89f 100644
 --- a/drivers/gpu/drm/cix/dptx/trilin_drm_mst.c
 +++ b/drivers/gpu/drm/cix/dptx/trilin_drm_mst.c
 @@ -957,7 +957,7 @@ int trilin_drm_mst_encoder_init(struct trilin_dp *dp, int conn_base_id)

@@ -1,3 +1,6 @@
+Rearm the channel interrupt and route for a fresh DMA-350 transfer only
+while the channel is allocated and safe to use.
+
 diff --git a/drivers/dma/arm-dma350.c b/drivers/dma/arm-dma350.c
 --- a/drivers/dma/arm-dma350.c
 +++ b/drivers/dma/arm-dma350.c

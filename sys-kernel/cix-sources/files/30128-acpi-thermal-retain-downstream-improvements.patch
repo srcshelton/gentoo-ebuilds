@@ -1,5 +1,5 @@
 Expose ACPI thermal-zone _STR descriptions as hwmon input labels.
-Linux 7.2 groups thermal zones with a common hwmon type. ACPI zones
+Linux groups thermal zones with a common hwmon type. ACPI zones
 therefore share the standard acpitz device while retaining distinct
 tempN_label attributes.
 

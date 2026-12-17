@@ -12,39 +12,31 @@ another Image.
 
 Collect the EFI and early Linux memory-map evidence when qualifying HiFi5.
 Use the ordinary console and recovery procedure for the tested boot.
-[Orion HiFi5 memory ownership](../../../sys-kernel/cix-sources/files/ACPI_TABLE_UPGRADE.md#orion-hifi5-memory-ownership)
+[Orion HiFi5 memory ownership](../../sys-kernel/cix-sources/files/ACPI_TABLE_UPGRADE.md#orion-hifi5-memory-ownership)
 describes the current kernel checks. Passive collection remains available with
 `--collect-only`.
 
-The separately named `-cix-o6-acpi-fw1.2-arm64-64k-ssdt` qualification
-images embed eleven supplemental tables from `o6/1.2/initramfs.list`.
-Production `-cix-o6-acpi-fw1.2-arm64-64k` images embed full replacements.
-For current 6.18 and 7.3 sources, `kconfig_update.py` selects an
-exact-match kernel guard for each of the O6 1.2, O6 1.3 and O6N 1.2 full
-profiles. The kernel checks the DSDT, board SSDT, CPU SSDT, IORT and PPTT
-before applying the built-in ACPI upgrade. Competing executable tables or
-a native MPAM table prevent admission. The stock projections use SCMS=1,
-ECFM=0 on O6, and GNVA=0xfffe0000 with GNVL=0x4d. One EFI ACPI NVS
-descriptor must cover the entire interval. A failed check logs
-`Table Upgrade: <profile> full skipped` and keeps native ACPI.
-The O6 1.2.4 reference was observed on hardware. The matching O6
-1.3.1/1.3.2 and O6N 1.2.4 table sets are projections from the published
-firmware, conditional on the observed stock CPU SSDT and PPTT. On O6 1.3
-either verified native IORT mapping is accepted. Firmware-generated
-topology or setting changes may require booting with the native set.
-For a bespoke full build, verify the selected guard in the final `.config`.
-Firmware admission still requires the ordinary device and display checks.
+Compare the running kernel and its loaded tables with the exact tested
+image and build receipt. The O6 1.2 `-arm64-64k-ssdt` image has twelve
+supplemental SSDTs plus PPTT and, on 7.3, MPAM. A production
+`-arm64-64k` image also contains DSDT, ORIONO6, IORT and S1XHCSCT.
+The checker distinguishes older images by the O6TZSNS table revision.
+An identical kernel release string can cover different builds.
 
-To obtain another
-sample on an already native stock boot, use `capture-o6-boot.py --native`
-with privileges to read the boot log, firmware tables and memory map. For
-comparison, pass `--previous-boot-id` and `--reference-aml` with the private
-reference UUID and directory containing `DSDT.aml` and `ORIONO6.aml`.
-A verified SSDT-only session also retains the surviving firmware DSDT and
-ORIONO6 bytes and memory descriptors after matching all eleven embedded
-tables and all upgrade messages. The wrapper accepts the same private
-reference arguments for that session. Compare those observations separately
-when deciding whether to admit a full-profile boot.
+The four full profiles check the native DSDT, board and CPU SSDTs,
+processor identities, PPTT, IORT and absence of native MPAM. Compare
+SCMS=1, ECFM=0 on O6, GNVA=0xfffe0000 and GNVL=0x4d with the
+firmware settings. One EFI ACPI NVS descriptor must cover that entire
+interval. `Table Upgrade: <profile> full skipped` means Linux retained
+the firmware descriptions. O6 1.2.4 has a physical reference. The
+other board and firmware combinations have offline comparisons.
+
+To collect another native reference, run `capture-o6-boot.py --native`
+with permission to read the boot log, firmware tables and memory map.
+For a supplemental boot, use `--previous-boot-id` and `--reference-aml`
+with the reference boot UUID and directory containing `DSDT.aml` and
+`ORIONO6.aml`. The wrapper accepts the same options. Compare the surviving
+firmware DSDT and board SSDT and check all expected upgrades separately.
 
 Retain the JSON privately, record warm/cold boot and settings, and review
 the EFI memory type covering all 77 bytes. A Linux reservation alone
@@ -60,7 +52,7 @@ sink. With recording consent, supply a steady known tone to the routed
 ALC256 input. This example uses 997 Hz. Supply the actual frequency.
 
 ```sh
-python3 .github/scripts/cix-sources/check-o6-session.py \
+python3 local/bin/check-o6-session.py \
     --release "$RELEASE" --image "$IMAGE" --sha256 "$IMAGE_SHA256" \
     --root-partuuid "$ROOT_PARTUUID" --dp-sink --input-hz 997
 ```
@@ -101,8 +93,12 @@ fallback and manual recovery.
   wake/recovery path. After the successful initial session, the wrapper
   waits for the operator to initiate suspend and return. It checks for one
   completed sleep/wake on the same boot and repeats the functional checks.
-  In the protected operator kit, add `--headless` when the physical fixtures
-  are unavailable. The receipt marks both PCM directions and upper-plane
+  For a timed test, check that no alarm is active and choose an absolute
+  whole UTC minute four to five minutes ahead. Verify both Linux and EFI
+  alarm readback before requesting `freeze`. Avoid `mem`, which can select
+  deep sleep. Do not retry an unresponsive system. Compare the boot ID,
+  storage checksums, SMART counters, DMA and available PCM paths on return.
+  Add `--headless` when the physical fixtures are unavailable. The receipt marks both PCM directions and upper-plane
   scanout untested. The verified NVMe, USB and render readbacks must still
   pass in both phases. Review the wake interval in `wake-kernel-delta.log`.
   The operator retains control of suspend, boot selection and power.

@@ -1,3 +1,8 @@
+Expose the DSU MBW_PROP stride through an optional resctrl mount setting.
+Preserve the difference between disabled control and enabled stride zero.
+The Sky1 performance study linked in the documentation motivated the
+opt-in policy.
+
 diff --git a/Documentation/arch/arm64/mpam.rst b/Documentation/arch/arm64/mpam.rst
 --- a/Documentation/arch/arm64/mpam.rst
 +++ b/Documentation/arch/arm64/mpam.rst

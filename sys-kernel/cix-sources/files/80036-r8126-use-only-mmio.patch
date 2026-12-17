@@ -6,7 +6,6 @@ core. Drain statistics and IRQ/NAPI users before disabling the device.
 A failed resume leaves software teardown possible without MMIO.
 
 diff --git a/drivers/net/ethernet/realtek/r8126/r8126.h b/drivers/net/ethernet/realtek/r8126/r8126.h
-index 5544577..85d0cc2 100644
 --- a/drivers/net/ethernet/realtek/r8126/r8126.h
 +++ b/drivers/net/ethernet/realtek/r8126/r8126.h
 @@ -710,6 +710,7 @@ static inline u32 rtl8126_ethtool_adv_to_mmd_eee_adv_cap2_t(u32 adv)
@@ -64,7 +63,6 @@ index 5544577..85d0cc2 100644
          u32 MaxTxDescPtrMask;
          u8 HwSuppTxNoCloseVer;
 diff --git a/drivers/net/ethernet/realtek/r8126/r8126_n.c b/drivers/net/ethernet/realtek/r8126/r8126_n.c
-index 7e33f3a..3a9be7c 100644
 --- a/drivers/net/ethernet/realtek/r8126/r8126_n.c
 +++ b/drivers/net/ethernet/realtek/r8126/r8126_n.c
 @@ -621,12 +621,27 @@ static inline struct mii_ioctl_data *if_mii(struct ifreq *rq)

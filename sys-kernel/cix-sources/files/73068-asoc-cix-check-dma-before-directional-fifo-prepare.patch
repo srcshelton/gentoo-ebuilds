@@ -1,12 +1,17 @@
 Subject: ASoC: CIX: require checked PCM ownership before per-direction FIFO reset
 
-Carry the multichannel prepare and locking change from f6bc2a925 onto
-the maintained Cadence drivers. Check FIFO readiness before issuing DMA
+Carry the multichannel prepare and locking change from
+f6bc2a925fe8cccb0ab258d8afcb33e5f799a295 to the maintained Cadence
+drivers. Check FIFO readiness before issuing DMA
 and guard reconfiguration, card rebind, and power transitions while a
 channel is unresolved. This relies on the checked PCM operations in 73067.
 
+Related CIX change in patch 00220 moves FIFO reset to prepare. This
+implementation additionally checks that DMA stopped and serializes the
+shared control register.
+https://github.com/cixtech/cix-linux-main/commit/7b2e2ec06264972dee3e0091a2f9abfc4add7fef
+
 diff --git a/sound/soc/cix/cdns_i2s_mc.c b/sound/soc/cix/cdns_i2s_mc.c
-index 87cb9f4..1cc791f 100644
 --- a/sound/soc/cix/cdns_i2s_mc.c
 +++ b/sound/soc/cix/cdns_i2s_mc.c
 @@ -6,12 +6,15 @@
@@ -411,7 +416,6 @@ index 87cb9f4..1cc791f 100644
  	if (ret) {
  		dev_err(dev, "Failed to enable clocks:%d\n", ret);
 diff --git a/sound/soc/cix/cdns_i2s_sc.c b/sound/soc/cix/cdns_i2s_sc.c
-index 025d9d5..d88a039 100644
 --- a/sound/soc/cix/cdns_i2s_sc.c
 +++ b/sound/soc/cix/cdns_i2s_sc.c
 @@ -5,7 +5,10 @@

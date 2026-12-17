@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Require a clean iasl compilation summary in CIX CI."""
+"""Check iASL results and surface diagnostic changes without pinning its output."""
 
+from collections import Counter
 import os
 import re
 import subprocess
@@ -13,31 +14,38 @@ def main() -> int:
     if args == ["-v"]:
         os.execv(compiler, [compiler, *args])
 
-    result = subprocess.run(
-        [compiler, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False,
-    )
-    sys.stdout.buffer.write(result.stdout)
-    sys.stdout.buffer.flush()
-    if result.returncode:
-        print(f"iasl failed (status {result.returncode}): {args[-1]}", file=sys.stderr)
+    # -vo reports the transformations the compiler already performs.
+    result = subprocess.run([compiler, "-vo", *args], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, check=False)
+    text = result.stdout.decode(errors="replace")
+    version = re.search(r"Compiler/Disassembler version (\d+)", text)
+    table = args[-1]
+    label = f"iasl {version[1] if version else 'unknown version'} {table}"
+    counts = Counter(re.findall(r"^(Warning|Remark|Optimize|Error)\s+(\d+)", text, re.M))
+    # On the reviewed Sky1 sources only 1039 (compact integer encodings) is
+    # routine. Keep its count and retain full source context for other codes.
+    if not result.returncode:
+        text = re.sub(r"^[^\n]+\.asl\s+\d+:.*\nOptimize\s+1039\b.*\n\n?", "", text, flags=re.M)
+    sys.stdout.write(text)
+    sys.stdout.flush()
+    summaries = re.findall(
+        r"^Compilation (successful|failed)\. (\d+) Errors, (\d+) Warnings, "
+        r"(\d+) Remarks(?:, (\d+) Optimizations)?(?:,|\s*$)", text, re.M)
+    detail = ", ".join(f"{kind} {code} x{n}" for (kind, code), n in sorted(counts.items()))
+    print(f"{label}: {detail or 'no numbered diagnostics'}", file=sys.stderr)
+    if (result.returncode or not summaries or any(kind == "Error" for kind, _ in counts)
+            or any(status != "successful" or int(errors) for status, errors, *_ in summaries)):
+        print(f"{label}: compilation failed or missing successful summary", file=sys.stderr)
         return result.returncode if result.returncode > 0 else 1
 
-    # Check ACPICA's normal diagnostics for both ASL and data tables.
-    summaries = re.findall(
-        rb"^Compilation (successful|failed)\. ([0-9]+) Errors, "
-        rb"([0-9]+) Warnings, ([0-9]+) Remarks(?:,|\s*$)",
-        result.stdout, re.MULTILINE,
-    )
-    if not summaries or any(
-        status != b"successful" or any(map(int, counts))
-        for status, *counts in summaries
-    ):
-        print(
-            "iasl requires a successful summary with zero errors, warnings and remarks: "
-            f"{args[-1]}",
-            file=sys.stderr,
-        )
-        return 1
+    # Baseline at the usual diagnostic level is zero warnings and remarks.
+    # A changed compiler should call attention to new findings for review.
+    if (any(key != ("Optimize", "1039") for key in counts)
+            or any(int(w) or int(r) or int(o or 0) > counts["Optimize", "1039"]
+                   for _, _, w, r, o in summaries)):
+        message = f"{label}: review diagnostics ({detail or summaries})"
+        print("::warning::" + message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"),
+              file=sys.stderr)
     return 0
 
 

@@ -1,3 +1,6 @@
+Correct platform device and subdevice lifetime handling for the CIX ArmCB
+ISP imported in 72000.
+
 diff --git a/drivers/media/platform/cix/armcb-isp/Makefile b/drivers/media/platform/cix/armcb-isp/Makefile
 --- a/drivers/media/platform/cix/armcb-isp/Makefile
 +++ b/drivers/media/platform/cix/armcb-isp/Makefile

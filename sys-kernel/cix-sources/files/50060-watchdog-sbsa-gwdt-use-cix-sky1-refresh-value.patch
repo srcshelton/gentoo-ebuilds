@@ -1,3 +1,7 @@
+Use the watchdog refresh value identified in Jianfeng Liu's CIX patch
+0055. Restrict the quirk to the Sky1 firmware and register layout.
+https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
+
 diff --git a/drivers/watchdog/sbsa_gwdt.c b/drivers/watchdog/sbsa_gwdt.c
 --- a/drivers/watchdog/sbsa_gwdt.c
 +++ b/drivers/watchdog/sbsa_gwdt.c

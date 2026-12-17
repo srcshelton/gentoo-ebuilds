@@ -1,11 +1,28 @@
-Refresh 30126a full AML hashes and bind MPAM to the installed physical PPTT.
-PPTT is replacement-only. Validate both payloads independently of AML.
+ACPI: tie Orion MPAM to the PPTT selected by ACPICA
+
+Keep PPTT replacement-only. Verify the shared CPU tables separately
+from the executable AML for each of the four full profiles.
+
+Downstream origin: https://github.com/srcshelton/gentoo-ebuilds/commit/588655bc6bbef3a7c55a5208a71fccde6e06e32f
 
 diff --git a/drivers/acpi/Kconfig b/drivers/acpi/Kconfig
-index 4df9374..eb18f76 100644
 --- a/drivers/acpi/Kconfig
 +++ b/drivers/acpi/Kconfig
-@@ -425,6 +425,10 @@ config ACPI_CIX_O6N_FW12_UPGRADE_GUARD
+@@ -406,9 +406,10 @@ choice
+ 	depends on ARM64 && EFI && ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD
+ 	default ACPI_CIX_ORION_FULL_UPGRADE_UNGUARDED
+ 	help
+-	  Select the matching board, firmware family and packaged ACPI profile.
+-	  The supplemental guard checks the native executable table inventory.
+-	  The full guard also verifies topology tables and the EFI NVS range.
++	  Match the profile to your board and firmware. Supplemental tables
++	  add device information when the firmware is compatible. Full
++	  profiles also replace firmware tables and require matching CPU
++	  and memory information. Choose Other for your own ACPI tables.
+ 
+ config ACPI_CIX_ORION_FULL_UPGRADE_UNGUARDED
+ 	bool "Other ACPI table upgrade profile"
+@@ -425,6 +426,10 @@ config ACPI_CIX_O6N_FW12_UPGRADE_GUARD
  	bool "Orion O6N firmware 1.2 full"
  	select ACPI_CIX_ORION_FULL_UPGRADE_GUARD
  
@@ -16,8 +33,22 @@ index 4df9374..eb18f76 100644
  config ACPI_CIX_O6_FW12_SUPPLEMENTAL_GUARD
  	bool "Orion O6 firmware 1.2 supplemental"
  	depends on ACPI_CIX_ORION_PACKAGED_UPGRADE
+@@ -448,10 +453,10 @@ config ACPI_CIX_ORION_PACKAGED_UPGRADE
+ 	select ACPI_CIX_ORION_NATIVE_GUARD
+ 	depends on ARM64 && EFI && ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD
+ 	help
+-	  Select this for built-in full or supplemental ACPI table upgrades
+-	  supplied by the Orion kernel packaging. A matching EFI configuration
+-	  table makes the kernel use the native firmware tables instead.
+-	  Without the marker, normal profile admission checks still apply.
++	  Enable this when using the supplied Orion ACPI tables. Linux
++	  keeps the firmware tables if the firmware reports its own fixes
++	  or the tables do not match the selected profile. This does not
++	  change the firmware on your board.
+ 
+ config ACPI_DEBUG
+ 	bool "Debug Statements"
 diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
-index 33a0070..241b278 100644
 --- a/drivers/acpi/tables.c
 +++ b/drivers/acpi/tables.c
 @@ -440,21 +440,20 @@ static bool acpi_is_orion_xhci_overlay(const struct acpi_table_header *table)
@@ -75,60 +106,26 @@ index 33a0070..241b278 100644
  }
  
  static int __init orion_compare_hashes(const void *left, const void *right)
-@@ -472,24 +484,30 @@ static int __init orion_compare_hashes(const void *left, const void *right)
- 
- static bool __init orion_verify_payload(void)
- {
--	/* Sorted per-table SHA-256 digests from the three maintained full profiles. */
-+	/* Sorted per-table SHA-256 digests for the four full profiles. */
- 	static const u8 o6_fw12[] __initconst = {
--		0x7f, 0xaf, 0x2f, 0x66, 0x6f, 0x0d, 0x23, 0xac,
--		0x0b, 0x20, 0x4b, 0x0f, 0x21, 0xe3, 0x4d, 0xc4,
--		0xcb, 0x51, 0x0b, 0x15, 0x29, 0x1b, 0x90, 0x01,
--		0xf5, 0x70, 0x36, 0x5f, 0xda, 0x56, 0xf3, 0x3f,
-+		0x4c, 0x63, 0x58, 0xe2, 0xb5, 0x18, 0x58, 0x2d,
-+		0x93, 0x78, 0x2a, 0xff, 0x66, 0x6b, 0x8f, 0xd8,
-+		0x05, 0x9b, 0x65, 0x68, 0x67, 0x75, 0x91, 0x7b,
-+		0xca, 0x76, 0xf9, 0x65, 0xb6, 0x27, 0xc8, 0xae,
- 	};
- 	static const u8 o6_fw13[] __initconst = {
--		0x18, 0x11, 0xff, 0x32, 0x0f, 0xcb, 0xc4, 0x37,
--		0x19, 0xe0, 0x78, 0xee, 0x92, 0x8a, 0x2f, 0x1c,
--		0x29, 0xed, 0xb0, 0xea, 0xc8, 0xc0, 0x5b, 0xd6,
--		0x36, 0xb0, 0xe2, 0x02, 0xa3, 0x20, 0x19, 0xa1,
-+		0xf8, 0xb8, 0x75, 0x40, 0x38, 0x30, 0x03, 0xa1,
-+		0x7a, 0x53, 0x7b, 0x82, 0xc5, 0x92, 0xca, 0x5f,
-+		0xd8, 0xb2, 0xc1, 0x6a, 0x8e, 0x6d, 0xc3, 0xfa,
-+		0x80, 0xf6, 0xf8, 0x0c, 0x30, 0xe8, 0x09, 0x8c,
- 	};
- 	static const u8 o6n_fw12[] __initconst = {
--		0xcd, 0x65, 0x65, 0x72, 0x14, 0x18, 0x96, 0xad,
--		0xf8, 0xeb, 0xdc, 0x14, 0x2c, 0x3c, 0x71, 0x04,
--		0xec, 0x00, 0x87, 0xe4, 0x8d, 0xef, 0x2d, 0x46,
--		0xca, 0xf9, 0x39, 0x62, 0xa5, 0x4b, 0x22, 0x5f,
-+		0x19, 0x87, 0xba, 0xb5, 0xf7, 0x3e, 0x13, 0xa4,
-+		0x63, 0xf2, 0x45, 0x10, 0x84, 0xee, 0x95, 0x9d,
-+		0x17, 0x8a, 0x95, 0x8a, 0x94, 0xba, 0x6c, 0x2a,
-+		0x5e, 0xe1, 0x4b, 0xc4, 0xf3, 0x4e, 0xd9, 0x99,
-+	};
-+	static const u8 o6n_fw13[] __initconst = {
-+		0xf6, 0x8d, 0x43, 0xfa, 0x72, 0x52, 0xd6, 0xc2,
-+		0x50, 0x81, 0xdc, 0xbf, 0x37, 0x10, 0x49, 0xd4,
-+		0x5d, 0xea, 0xec, 0x42, 0x6a, 0x35, 0x07, 0xa9,
-+		0xbb, 0x30, 0x29, 0xc4, 0xf0, 0xf6, 0x6c, 0x52,
- 	};
- 	u8 digest[SHA256_DIGEST_SIZE];
- 	const u8 *expected;
-@@ -500,6 +518,8 @@ static bool __init orion_verify_payload(void)
- 		expected = o6_fw13;
+@@ -478,6 +490,9 @@ static const struct {
+ 	u8 o6_fw12[SHA256_DIGEST_SIZE];
+ 	u8 o6_fw13[SHA256_DIGEST_SIZE];
+ 	u8 o6n_fw12[SHA256_DIGEST_SIZE];
++	u8 o6n_fw13[SHA256_DIGEST_SIZE];
++	u8 pptt[SHA256_DIGEST_SIZE];
++	u8 mpam[SHA256_DIGEST_SIZE];
+ } orion_package __initconst = {
+ #if __has_include("cix-orion-package.h")
+ #include "cix-orion-package.h"
+@@ -495,6 +510,8 @@ static bool __init orion_verify_payload(void)
+ 		expected = orion_package.o6_fw13;
  	else if (IS_ENABLED(CONFIG_ACPI_CIX_O6N_FW12_UPGRADE_GUARD))
- 		expected = o6n_fw12;
+ 		expected = orion_package.o6n_fw12;
 +	else if (IS_ENABLED(CONFIG_ACPI_CIX_O6N_FW13_UPGRADE_GUARD))
-+		expected = o6n_fw13;
++		expected = orion_package.o6n_fw13;
  	else
  		return false;
  
-@@ -530,6 +550,78 @@ static bool __init orion_xhci_overlay_admitted(void)
+@@ -525,6 +542,67 @@ static bool __init orion_xhci_overlay_admitted(void)
  	return false;
  }
  
@@ -139,18 +136,6 @@ index 33a0070..241b278 100644
 + */
 +static int __init orion_filter_topology(int count, bool complete, int pptts, int mpams)
 +{
-+	static const u8 orion_pptt[] __initconst = {
-+		0x55, 0xde, 0x45, 0x83, 0x32, 0xbd, 0x91, 0xd8,
-+		0x4e, 0xd4, 0x17, 0x3d, 0xc5, 0x31, 0x54, 0xd4,
-+		0x34, 0x38, 0x7c, 0xbc, 0x07, 0x53, 0x4e, 0x80,
-+		0xfc, 0x5c, 0xe9, 0xbb, 0x92, 0xef, 0x8b, 0x81,
-+	};
-+	static const u8 orion_mpam[] __initconst = {
-+		0xaf, 0xf3, 0x9e, 0xa6, 0xde, 0x46, 0xcd, 0x8e,
-+		0x31, 0xbc, 0x7c, 0xc8, 0x54, 0xd0, 0xb1, 0x20,
-+		0xe2, 0x28, 0xa9, 0xc1, 0x73, 0x99, 0xd4, 0xdd,
-+		0x01, 0xa6, 0x80, 0x79, 0xf8, 0x4a, 0xd4, 0x59,
-+	};
 +	bool native = complete && acpi_cix_orion_topology_ok();
 +	int i, keep = 0;
 +
@@ -163,7 +148,8 @@ index 33a0070..241b278 100644
 +		if (pptt || mpam) {
 +			orion_table_digest(table, table->length, digest);
 +			if (!native || (pptt ? pptts : mpams) != 1 ||
-+			    memcmp(digest, pptt ? orion_pptt : orion_mpam, sizeof(digest))) {
++			    memcmp(digest, pptt ? orion_package.pptt : orion_package.mpam,
++				   sizeof(digest))) {
 +				pr_warn("Table Upgrade: skip %.4s: %s\n", table->signature,
 +					native ? "ambiguous or unverified payload" :
 +					"unverified native topology or incomplete archive");
@@ -207,7 +193,7 @@ index 33a0070..241b278 100644
  static int __init acpi_table_upgrade_setup(char *str)
  {
  	if (!str)
-@@ -634,6 +726,7 @@ static bool __init acpi_table_upgrade_is_excluded(const char *prefix,
+@@ -629,6 +707,7 @@ static bool __init acpi_table_upgrade_is_excluded(const char *prefix,
  void __init acpi_table_upgrade(void)
  {
  	bool orion_payload_verified = false;
@@ -215,7 +201,7 @@ index 33a0070..241b278 100644
  	void *data;
  	size_t size;
  	int sig, no, table_nr = 0, total_offset = 0;
-@@ -695,6 +788,17 @@ void __init acpi_table_upgrade(void)
+@@ -690,6 +769,17 @@ void __init acpi_table_upgrade(void)
  		excluded = acpi_table_upgrade_is_excluded(ACPI_TABLE_UPGRADE_PATH,
  							  file.name);
  
@@ -233,7 +219,7 @@ index 33a0070..241b278 100644
  		if (file.size < sizeof(struct acpi_table_header)) {
  			if (excluded) {
  				pr_info("Table Upgrade: skip [????-??????-????????] (%s%s): excluded by acpi_table_upgrade.exclude\n",
-@@ -751,6 +855,9 @@ void __init acpi_table_upgrade(void)
+@@ -746,6 +836,9 @@ void __init acpi_table_upgrade(void)
  		acpi_initrd_files[table_nr].size = file.size;
  		table_nr++;
  	}
@@ -243,7 +229,7 @@ index 33a0070..241b278 100644
  	if (table_nr == 0)
  		return;
  
-@@ -797,6 +904,8 @@ void __init acpi_table_upgrade(void)
+@@ -792,6 +885,8 @@ void __init acpi_table_upgrade(void)
  
  		if (orion_payload_verified && ACPI_COMPARE_NAMESEG(src_p, ACPI_SIG_DSDT))
  			orion_replacement_dsdt = dest_addr;
@@ -252,7 +238,7 @@ index 33a0070..241b278 100644
  
  		total_offset += size;
  
-@@ -845,7 +954,8 @@ acpi_table_initrd_override(struct acpi_table_header *existing_table,
+@@ -840,7 +935,8 @@ acpi_table_initrd_override(struct acpi_table_header *existing_table,
  		table_length = table->length;
  
  		/* The Orion overlay is admitted only after ACPICA selects the DSDT. */
@@ -262,7 +248,7 @@ index 33a0070..241b278 100644
  			acpi_os_unmap_memory(table, ACPI_HEADER_SIZE);
  			goto next_table;
  		}
-@@ -897,6 +1007,8 @@ static void __init acpi_table_initrd_scan(void)
+@@ -892,6 +988,8 @@ static void __init acpi_table_initrd_scan(void)
  	while (table_offset + ACPI_HEADER_SIZE <= all_tables_size) {
  		table = acpi_os_map_memory(acpi_tables_addr + table_offset,
  					   ACPI_HEADER_SIZE);
@@ -271,7 +257,7 @@ index 33a0070..241b278 100644
  		if (table_offset + table->length > all_tables_size) {
  			acpi_os_unmap_memory(table, ACPI_HEADER_SIZE);
  			WARN_ON(1);
-@@ -905,6 +1017,16 @@ static void __init acpi_table_initrd_scan(void)
+@@ -900,6 +998,16 @@ static void __init acpi_table_initrd_scan(void)
  
  		table_length = table->length;
  

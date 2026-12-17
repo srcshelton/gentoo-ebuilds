@@ -1,3 +1,8 @@
+Keep the Sky1 wrapper powered while a bound child can still receive
+root-hub requests. CIX PR 109 addresses the same shutdown race with
+explicit teardown.
+https://github.com/cixtech/cix-linux-main/pull/109
+
 diff --git a/drivers/usb/cdns3/cdns3-sky1.c b/drivers/usb/cdns3/cdns3-sky1.c
 --- a/drivers/usb/cdns3/cdns3-sky1.c
 +++ b/drivers/usb/cdns3/cdns3-sky1.c

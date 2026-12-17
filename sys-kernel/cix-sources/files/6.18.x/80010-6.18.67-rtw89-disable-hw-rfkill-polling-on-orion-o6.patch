@@ -1,3 +1,6 @@
+Skip hardware rfkill polling only for the affected Radxa Orion DMI match.
+Preserve software radio control and the normal rtw89 path elsewhere.
+
 diff --git a/drivers/net/wireless/realtek/rtw89/core.c b/drivers/net/wireless/realtek/rtw89/core.c
 --- a/drivers/net/wireless/realtek/rtw89/core.c
 +++ b/drivers/net/wireless/realtek/rtw89/core.c

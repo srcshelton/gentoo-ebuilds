@@ -5,7 +5,7 @@ set -euo pipefail
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 [[ $# == 2 ]] || fail "usage: $0 <cix-sources ebuild path> <new-evidence-directory>"
 ebuild=$1
-if [[ ! $ebuild =~ ^sys-kernel/cix-sources/cix-sources-((6[.]18|7[.][23])[.][0-9]+(-r[0-9]+)?)[.]ebuild$ ]]; then
+if [[ ! $ebuild =~ ^sys-kernel/cix-sources/cix-sources-((6[.]18|7[.]3)[.][0-9]+(-r[0-9]+)?)[.]ebuild$ ]]; then
 	fail "unsupported CIX ebuild: $ebuild"
 fi
 version=${BASH_REMATCH[1]}

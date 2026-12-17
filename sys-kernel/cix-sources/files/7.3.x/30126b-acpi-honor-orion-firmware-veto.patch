@@ -9,6 +9,8 @@ Apply the veto before scanning the packaged built-in archive or running
 the existing profile guard. External and other built-in input selection
 still follows the existing ACPI upgrade path.
 
+Downstream origin: https://github.com/srcshelton/gentoo-ebuilds/commit/afc7c2645bdb079ddf264dc6ee228a27244828c3
+
 diff --git a/drivers/acpi/Kconfig b/drivers/acpi/Kconfig
 --- a/drivers/acpi/Kconfig
 +++ b/drivers/acpi/Kconfig
@@ -39,7 +41,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  #include <linux/acpi.h>
  #include <linux/memblock.h>
  #include <linux/earlycpio.h>
-@@ -646,6 +647,11 @@ void __init acpi_table_upgrade(void)
+@@ -641,6 +642,11 @@ void __init acpi_table_upgrade(void)
  	}
  
  	if (IS_ENABLED(CONFIG_ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD)) {

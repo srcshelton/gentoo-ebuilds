@@ -1,3 +1,8 @@
+arm64: cix: add Radxa Orion O6 and O6N board presets
+
+Provide optional board and firmware choices with driver defaults for the
+Orion family. These local presets are also available via kconfig_update.py.
+
 diff --git a/arch/arm64/Kconfig.platforms b/arch/arm64/Kconfig.platforms
 --- a/arch/arm64/Kconfig.platforms
 +++ b/arch/arm64/Kconfig.platforms
@@ -11,17 +16,17 @@ diff --git a/arch/arm64/Kconfig.platforms b/arch/arm64/Kconfig.platforms
 +config CIX_RADXA_ORION_O6
 +	bool "Radxa Orion O6 board profile"
 +	help
-+	  Enable conservative Kconfig defaults for Radxa Orion O6
-+	  systems. This only makes the matching driver preset buckets
-+	  visible; the buckets use imply so normal dependency handling
-+	  and user overrides are preserved.
++	  Show the O6 driver options and suggest defaults for the
++	  selected firmware interface. You can change the optional
++	  drivers individually. Kconfig also enables the services
++	  needed to start devices during boot.
 +
 +config CIX_RADXA_ORION_O6N
 +	bool "Radxa Orion O6N board profile"
 +	help
-+	  Enable conservative Kconfig defaults for Radxa Orion O6N
-+	  systems. O6N keeps common CIX P1 SoC support but has
-+	  board-specific USB, PCIe, audio, and EC/fan-control defaults.
++	  Show the O6N driver options. The O6N shares the Sky1
++	  processor with the O6 but has different network, audio
++	  and cooling hardware.
 +
 +choice
 +	prompt "Radxa Orion firmware interface"
@@ -54,9 +59,10 @@ diff --git a/drivers/platform/arm64/Kconfig b/drivers/platform/arm64/Kconfig
 +
 +source "drivers/platform/arm64/Kconfig.radxa"
 diff --git a/drivers/platform/arm64/Kconfig.radxa b/drivers/platform/arm64/Kconfig.radxa
+new file mode 100644
 --- /dev/null
 +++ b/drivers/platform/arm64/Kconfig.radxa
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,148 @@
 +# SPDX-License-Identifier: GPL-2.0-only
 +#
 +# Generated CIX/Radxa Orion board presets for Linux 6.18.x.
@@ -93,8 +99,8 @@ diff --git a/drivers/platform/arm64/Kconfig.radxa b/drivers/platform/arm64/Kconf
 +	imply CIX_THERMAL if CIX_RADXA_ORION_ACPI
 +	imply RTC_DRV_HYM8563 if CIX_RADXA_ORION_DT
 +	help
-+	  Keep the smallest always-on set that is useful on current
-+	  Orion O6/O6N systems.
++	  Include the serial console, SMMU, NVMe and power management
++	  options used by the Orion boards.
 +
 +menu "Optional drivers"
 +	depends on (CIX_RADXA_ORION_O6 || CIX_RADXA_ORION_O6N)
@@ -110,9 +116,8 @@ diff --git a/drivers/platform/arm64/Kconfig.radxa b/drivers/platform/arm64/Kconf
 +	imply USB_XHCI_HCD
 +	imply USB_XHCI_PLATFORM
 +	help
-+	  Enable the storage, networking, trusted execution, and USB
-+	  host drivers that are a reasonable default for Orion O6/O6N
-+	  systems.
++	  Enable Ethernet, USB host and trusted execution support.
++	  The Ethernet driver depends on the selected board.
 +
 +config CIX_RADXA_OPTIONAL_PLATFORM
 +	tristate "Optional platform bus / SoC glue drivers"
@@ -137,12 +142,9 @@ diff --git a/drivers/platform/arm64/Kconfig.radxa b/drivers/platform/arm64/Kconf
 +	imply TYPEC_RTS5453
 +	imply SENSORS_CIX_FAN if CIX_RADXA_ORION_O6 && CIX_RADXA_ORION_ACPI
 +	help
-+	  Enable the audited Sky1 platform-resource plumbing used by
-+	  the CIX ACPI and DT driver stack, including the reviewed USB/DP
-+	  combo PHY and RTS5453 Type-C controller. The unrelated vendor
-+	  PCIe, USB2 and USB3 PHY drivers remain excluded. Firmware-scratch
-+	  diagnostics remain opt-in because the scratch value is not
-+	  guaranteed to describe the last reset.
++	  Enable GPIO, I2C, DMA and power management for Sky1 devices,
++	  including the shared USB and DisplayPort PHY and RTS5453
++	  USB Type-C controller.
 +
 +config CIX_RADXA_OPTIONAL_DISPLAY
 +	tristate "Optional display / GPU drivers"
@@ -160,8 +162,8 @@ diff --git a/drivers/platform/arm64/Kconfig.radxa b/drivers/platform/arm64/Kconf
 +	imply BACKLIGHT_CLASS_DEVICE
 +	imply BACKLIGHT_PWM
 +	help
-+	  Enable the validated vendor display path for ACPI and DT.
-+	  Internal bring-up switches remain outside this preset.
++	  Enable the Panthor GPU driver, DisplayPort output and
++	  backlight support for systems with an internal panel.
 +
 +config CIX_RADXA_OPTIONAL_ACCELERATORS
 +	tristate "Optional accelerator drivers"
@@ -185,10 +187,9 @@ diff --git a/drivers/platform/arm64/Kconfig.radxa b/drivers/platform/arm64/Kconf
 +	imply VIDEO_CIX_ARMCB_ISP
 +	imply VIDEO_LINLON
 +	help
-+	  Enable the audited Sky1 V3 NPU and ArmChina ISP and Linlon MVX VPU drivers.
-+	  Unsafe legacy DMA/IOMMU and privileged control
-+	  paths remain gated in the drivers rather than disabling
-+	  normal accelerator operation.
++	  Enable the Sky1 V3 NPU, ArmChina ISP and Linlon MVX VPU
++	  drivers. Applications may also need compatible firmware
++	  and userspace libraries.
 +
 +config CIX_RADXA_OPTIONAL_AUDIO
 +	tristate "Optional audio drivers"
@@ -203,10 +204,9 @@ diff --git a/drivers/platform/arm64/Kconfig.radxa b/drivers/platform/arm64/Kconf
 +	imply SND_SOC_CDNS_I2S_MC
 +	imply SND_SOC_SKY1_SOUND_CARD
 +	help
-+	  Enable the vendor audio stack validated for Orion O6 and the
-+	  DP-audio-oriented DT sound-card path described by the maintained
-+	  O6N DTS. O6N ACPI leaves these drivers opt-in because the stock
-+	  ACPI card path has not been shown to bind successfully.
++	  Enable HDA and DisplayPort audio on O6, or DisplayPort
++	  audio with the O6N device tree. The O6N ACPI sound card
++	  requires separate configuration and hardware testing.
 +
 +endmenu
 +

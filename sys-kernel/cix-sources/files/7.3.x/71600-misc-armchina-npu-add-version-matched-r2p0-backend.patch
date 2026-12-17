@@ -1,3 +1,8 @@
+Integrate the version-matched CIX R2P0 backend under a distinct module
+name. Keep its scheduler and memory model and omit automatic loading to
+avoid claiming the R2P1 device.
+https://github.com/cixtech/cix_opensource__npu_driver/commit/3423c0463886d32bf3e0c55bf8528adcc9589c96
+
 diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
 --- a/drivers/misc/Kconfig
 +++ b/drivers/misc/Kconfig

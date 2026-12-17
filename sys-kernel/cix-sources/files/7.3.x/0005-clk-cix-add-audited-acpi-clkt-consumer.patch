@@ -1,3 +1,7 @@
+Resolve Sky1 CLKT consumers through the SCMI provider. Adapted from
+Jianfeng Liu's CIX clock support (0005), with bounds and lifetime checks.
+https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
+
 diff --git a/drivers/clk/cix/Kconfig b/drivers/clk/cix/Kconfig
 --- a/drivers/clk/cix/Kconfig
 +++ b/drivers/clk/cix/Kconfig

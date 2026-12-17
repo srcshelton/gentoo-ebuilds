@@ -4,6 +4,10 @@ Apply the four ORAPI amp and stream verbs at PRE_PROBE before generic
 routing, as on the maintained 6.18.67 line. Keep the COEF sequence in
 the init list for resume and retain the shared no-auto-mic fixup.
 
+The split follows the shared HDA verb-ordering correction in CIX PR 74. It
+does not enable additional boards.
+https://github.com/cixtech/cix-linux-main/pull/74
+
 diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269.c
 --- a/sound/hda/codecs/realtek/alc269.c
 +++ b/sound/hda/codecs/realtek/alc269.c

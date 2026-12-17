@@ -583,24 +583,17 @@ if [[ $compile_acpi_tables == yes && -z $stop_before_patch ]]; then
 	fi
 	[[ -d ${T}/cix-acpi-table-upgrade ]] || fail "ACPI table compilation produced no cix-acpi-table-upgrade directory"
 
-	# The fourth full guard and independent topology admission arrived
-	# together. Retained ebuilds still carry their original archive layout.
+	# Check the generated header against the actual archives on both lines.
 	cpu_table_args=()
-	if grep -q '^config ACPI_CIX_O6N_FW13_UPGRADE_GUARD$' "${S}/drivers/acpi/Kconfig"; then
-		cpu_table_args+=(--all-profiles)
-		if [[ $acpi_table_profile == ssdt ]]; then
-			cpu_table_args+=(--supplemental-only)
-		fi
+	if [[ $acpi_table_profile == ssdt ]]; then
+		cpu_table_args+=(--supplemental-only)
 	fi
-	if (( ${#cpu_table_args[@]} )) || [[ $acpi_table_profile == dsdt &&
-	      $(<"$ebuild") == *'/30126a-acpi-guard-orion-xhci-overlay.patch'* ]]; then
-		if [[ $(<"$ebuild") == *'/20070-resctrl-mpam-'* ]]; then
-			cpu_table_args+=(--mpam)
-		fi
-		python3 "${script_dir}/check-orion-xhci-archive.py" "${cpu_table_args[@]}" \
-			"${S}/drivers/acpi/tables.c" "${T}/cix-acpi-table-upgrade" ||
-			fail "Orion ACPI profile admission checks failed"
+	if grep -q '^config ARM64_MPAM$' "${S}/arch/arm64/Kconfig"; then
+		cpu_table_args+=(--mpam)
 	fi
+	python3 "${script_dir}/check-orion-xhci-archive.py" "${cpu_table_args[@]}" \
+		"${S}/drivers/acpi/tables.c" "${T}/cix-acpi-table-upgrade" ||
+		fail "Orion ACPI profile checks failed"
 
 	mkdir -p -- "${S}/cix-acpi-table-upgrade"
 	cp -a -- "${T}/cix-acpi-table-upgrade"/. "${S}/cix-acpi-table-upgrade/"

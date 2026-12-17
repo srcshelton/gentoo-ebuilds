@@ -1,3 +1,7 @@
+Adapt the Sky1 system and FCH reset providers to ACPI. Validate firmware
+indices before lookup. See Jianfeng Liu's CIX reset support (0006).
+https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
+
 diff --git a/drivers/reset/Kconfig b/drivers/reset/Kconfig
 --- a/drivers/reset/Kconfig
 +++ b/drivers/reset/Kconfig

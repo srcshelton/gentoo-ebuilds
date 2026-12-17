@@ -1,3 +1,6 @@
+Delay the bridge netfilter advisory until the first relevant bridge
+operation, when the missing hook can actually matter.
+
 diff --git a/net/bridge/br.c b/net/bridge/br.c
 --- a/net/bridge/br.c
 +++ b/net/bridge/br.c

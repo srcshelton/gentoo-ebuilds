@@ -1,3 +1,6 @@
+Use a false ACPI child predicate in DT-only builds so the same wrapper
+shutdown logic can be used without ACPI.
+
 diff --git a/drivers/usb/cdns3/cdns3-sky1.c b/drivers/usb/cdns3/cdns3-sky1.c
 --- a/drivers/usb/cdns3/cdns3-sky1.c
 +++ b/drivers/usb/cdns3/cdns3-sky1.c

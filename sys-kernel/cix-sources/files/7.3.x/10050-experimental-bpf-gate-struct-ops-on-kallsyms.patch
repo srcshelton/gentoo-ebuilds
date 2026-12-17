@@ -1,3 +1,7 @@
+Require the kallsyms and BTF dependencies for BPF struct_ops and its
+providers. Keep the separate scheduler constraints in the experimental
+configuration.
+
 diff --git a/drivers/hid/bpf/Kconfig b/drivers/hid/bpf/Kconfig
 --- a/drivers/hid/bpf/Kconfig
 +++ b/drivers/hid/bpf/Kconfig

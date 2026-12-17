@@ -13,8 +13,8 @@ diff --git a/arch/arm64/Kconfig.platforms b/arch/arm64/Kconfig.platforms
 --- a/arch/arm64/Kconfig.platforms
 +++ b/arch/arm64/Kconfig.platforms
 @@ -158,6 +158,24 @@ config CIX_RADXA_ORION_O6N
- 	  systems. O6N keeps common CIX P1 SoC support but has
- 	  board-specific USB, PCIe, audio, and EC/fan-control defaults.
+ 	  processor with the O6 but has different network, audio
+ 	  and cooling hardware.
  
 +config CIX_RADXA_ORION_ACPI_INFRASTRUCTURE
 +	bool
@@ -72,7 +72,7 @@ diff --git a/drivers/platform/arm64/Kconfig.radxa b/drivers/platform/arm64/Kconf
  	imply THERMAL if CIX_RADXA_ORION_ACPI
  	imply THERMAL_GOV_POWER_ALLOCATOR if CIX_RADXA_ORION_ACPI
  	imply CPU_FREQ if CIX_RADXA_ORION_ACPI
-@@ -57,19 +58,22 @@ config CIX_RADXA_OPTIONAL_PLATFORM
+@@ -56,19 +57,22 @@ config CIX_RADXA_OPTIONAL_PLATFORM
  	default m if MODULES
  	default y if !MODULES
  	imply SKY1_PDC

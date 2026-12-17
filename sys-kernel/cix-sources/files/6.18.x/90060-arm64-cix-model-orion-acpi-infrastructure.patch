@@ -13,8 +13,8 @@ diff --git a/arch/arm64/Kconfig.platforms b/arch/arm64/Kconfig.platforms
 --- a/arch/arm64/Kconfig.platforms
 +++ b/arch/arm64/Kconfig.platforms
 @@ -143,6 +143,24 @@ config CIX_RADXA_ORION_O6N
- 	  systems. O6N keeps common CIX P1 SoC support but has
- 	  board-specific USB, PCIe, audio, and EC/fan-control defaults.
+ 	  processor with the O6 but has different network, audio
+ 	  and cooling hardware.
  
 +config CIX_RADXA_ORION_ACPI_INFRASTRUCTURE
 +	bool
@@ -89,7 +89,7 @@ diff --git a/drivers/platform/arm64/Kconfig.radxa b/drivers/platform/arm64/Kconf
  	imply THERMAL_GOV_POWER_ALLOCATOR if CIX_RADXA_ORION_ACPI
  	imply CPU_FREQ if CIX_RADXA_ORION_ACPI
 @@ -38,12 +37,11 @@ config CIX_RADXA_ESSENTIAL
- 	  Orion O6/O6N systems.
+ 	  options used by the Orion boards.
  
  menu "Optional drivers"
 -	depends on (CIX_RADXA_ORION_O6 || CIX_RADXA_ORION_O6N)
@@ -103,7 +103,7 @@ diff --git a/drivers/platform/arm64/Kconfig.radxa b/drivers/platform/arm64/Kconf
  	imply R8126 if CIX_RADXA_ORION_O6
  	imply R8169 if CIX_RADXA_ORION_O6N
  	imply TEE
-@@ -57,29 +55,33 @@ config CIX_RADXA_OPTIONAL_IO
+@@ -56,23 +54,27 @@ config CIX_RADXA_OPTIONAL_IO
  
  config CIX_RADXA_OPTIONAL_PLATFORM
  	tristate "Optional platform bus / SoC glue drivers"
@@ -143,15 +143,7 @@ diff --git a/drivers/platform/arm64/Kconfig.radxa b/drivers/platform/arm64/Kconf
  	imply PHY_CIX_USBDP
  	imply TYPEC_RTS5453
  	imply SENSORS_CIX_FAN if CIX_RADXA_ORION_O6 && CIX_RADXA_ORION_ACPI
- 	help
--	  Enable the audited Sky1 platform-resource plumbing used by
--	  the CIX ACPI and DT driver stack, including the reviewed USB/DP
-+	  Enable the Sky1 platform-resource plumbing used by
-+	  the CIX ACPI and DT driver stack, including the USB/DP
- 	  combo PHY and RTS5453 Type-C controller. The unrelated vendor
- 	  PCIe, USB2 and USB3 PHY drivers remain excluded. Firmware-scratch
- 	  diagnostics remain opt-in because the scratch value is not
-@@ -87,8 +89,8 @@ config CIX_RADXA_OPTIONAL_PLATFORM
+@@ -83,8 +85,8 @@ config CIX_RADXA_OPTIONAL_PLATFORM
  
  config CIX_RADXA_OPTIONAL_DISPLAY
  	tristate "Optional display / GPU drivers"
@@ -162,13 +154,7 @@ diff --git a/drivers/platform/arm64/Kconfig.radxa b/drivers/platform/arm64/Kconf
  	imply FW_LOADER_COMPRESS
  	imply FW_LOADER_COMPRESS_XZ
  	imply DRM
-@@ -101,13 +103,13 @@ config CIX_RADXA_OPTIONAL_DISPLAY
- 	imply BACKLIGHT_CLASS_DEVICE
- 	imply BACKLIGHT_PWM
- 	help
--	  Enable the validated vendor display path for ACPI and DT.
-+	  Enable the vendor display path for ACPI and DT.
- 	  Internal bring-up switches remain outside this preset.
+@@ -102,8 +104,8 @@ config CIX_RADXA_OPTIONAL_DISPLAY
  
  config CIX_RADXA_OPTIONAL_ACCELERATORS
  	tristate "Optional accelerator drivers"
@@ -179,16 +165,7 @@ diff --git a/drivers/platform/arm64/Kconfig.radxa b/drivers/platform/arm64/Kconf
  	imply DMA_SHARED_BUFFER
  	imply PM_DEVFREQ
  	imply ARMCHINA_NPU
-@@ -126,7 +128,7 @@ config CIX_RADXA_OPTIONAL_ACCELERATORS
- 	imply VIDEO_CIX_ARMCB_ISP
- 	imply VIDEO_LINLON
- 	help
--	  Enable the audited Sky1 V3 NPU and ArmChina ISP and Linlon MVX VPU drivers.
-+	  Enable the Sky1 V3 NPU and ArmChina ISP and Linlon MVX VPU drivers.
- 	  Unsafe legacy DMA/IOMMU and privileged control
- 	  paths remain gated in the drivers rather than disabling
- 	  normal accelerator operation.
-@@ -134,8 +136,8 @@ config CIX_RADXA_OPTIONAL_ACCELERATORS
+@@ -129,8 +131,8 @@ config CIX_RADXA_OPTIONAL_ACCELERATORS
  config CIX_RADXA_OPTIONAL_AUDIO
  	tristate "Optional audio drivers"
  	depends on CIX_RADXA_ORION_O6 || (CIX_RADXA_ORION_O6N && CIX_RADXA_ORION_DT)
@@ -199,15 +176,6 @@ diff --git a/drivers/platform/arm64/Kconfig.radxa b/drivers/platform/arm64/Kconf
  	imply SOUND
  	imply SND
  	imply SND_SOC
-@@ -144,7 +146,7 @@ config CIX_RADXA_OPTIONAL_AUDIO
- 	imply SND_SOC_CDNS_I2S_MC
- 	imply SND_SOC_SKY1_SOUND_CARD
- 	help
--	  Enable the vendor audio stack validated for Orion O6 and the
-+	  Enable the vendor audio stack for Orion O6 and the
- 	  DP-audio-oriented DT sound-card path described by the maintained
- 	  O6N DTS. O6N ACPI leaves these drivers opt-in because the stock
- 	  ACPI card path has not been shown to bind successfully.
 diff --git a/sound/hda/controllers/Kconfig b/sound/hda/controllers/Kconfig
 --- a/sound/hda/controllers/Kconfig
 +++ b/sound/hda/controllers/Kconfig

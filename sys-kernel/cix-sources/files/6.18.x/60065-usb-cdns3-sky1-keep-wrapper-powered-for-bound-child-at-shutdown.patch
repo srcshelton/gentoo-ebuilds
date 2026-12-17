@@ -4,8 +4,11 @@ A stopped xHCI host may still receive root-hub requests. Keep the wrapper
 state intact while an ACPI or DT child is bound or changing drivers, as
 on the 7.3 branch. Preserve the existing shutdown path for idle wrappers.
 
+The bound-child case also appears in CIX PR 109. The local workaround
+leaves the live controller powered while the child owns it.
+https://github.com/cixtech/cix-linux-main/pull/109
+
 diff --git a/drivers/usb/cdns3/cdnsp-sky1.c b/drivers/usb/cdns3/cdnsp-sky1.c
-index 3f1dfbd..7b7bc7c 100644
 --- a/drivers/usb/cdns3/cdnsp-sky1.c
 +++ b/drivers/usb/cdns3/cdnsp-sky1.c
 @@ -748,11 +748,35 @@ static void cdnsp_sky1_remove(struct platform_device *pdev)

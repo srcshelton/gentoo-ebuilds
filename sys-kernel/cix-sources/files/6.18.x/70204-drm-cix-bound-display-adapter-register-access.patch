@@ -1,3 +1,8 @@
+Check DPTX adapter offsets against the RCSU resource and handle the
+missing port on legacy DP2 firmware. See the CIX Sky1 ACPI DPU table for
+the corresponding port numbers and register windows.
+https://github.com/cixtech/cix_opensource__release__edk2-platforms/commit/e5cb70f632756654672c66e0c2628d501feffa2c
+
 diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx.c b/drivers/gpu/drm/cix/dptx/trilin_dptx.c
 --- a/drivers/gpu/drm/cix/dptx/trilin_dptx.c
 +++ b/drivers/gpu/drm/cix/dptx/trilin_dptx.c

@@ -1,3 +1,8 @@
+Add Sky1 Cadence GEM firmware matches and a CIXH7020-only fallback for the
+ACPI clock name. The match support follows the in-tree portion of the
+Sky1-Linux networking patch 0008.
+https://github.com/Sky1-Linux/linux-sky1/commit/57e018a398248d7e5e4d798610df79a557c0629f
+
 diff --git a/Documentation/devicetree/bindings/net/cdns,macb.yaml b/Documentation/devicetree/bindings/net/cdns,macb.yaml
 --- a/Documentation/devicetree/bindings/net/cdns,macb.yaml
 +++ b/Documentation/devicetree/bindings/net/cdns,macb.yaml

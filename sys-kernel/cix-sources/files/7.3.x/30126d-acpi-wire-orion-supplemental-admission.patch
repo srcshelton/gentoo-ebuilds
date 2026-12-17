@@ -1,5 +1,7 @@
 ACPI: apply the supplemental check to the selected packaged Orion profile
 
+Downstream origin: https://github.com/srcshelton/gentoo-ebuilds/commit/cbf7db36ec9ba724f450dce79e07ace489123306
+
 diff --git a/drivers/acpi/Kconfig b/drivers/acpi/Kconfig
 --- a/drivers/acpi/Kconfig
 +++ b/drivers/acpi/Kconfig
@@ -74,7 +76,7 @@ diff --git a/drivers/acpi/Makefile b/drivers/acpi/Makefile
 diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
 --- a/drivers/acpi/tables.c
 +++ b/drivers/acpi/tables.c
-@@ -662,6 +662,15 @@ void __init acpi_table_upgrade(void)
+@@ -657,6 +657,15 @@ void __init acpi_table_upgrade(void)
  				return;
  			}
  			pr_info("Table Upgrade: %s full admitted\n", profile);

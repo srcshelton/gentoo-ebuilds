@@ -10,6 +10,11 @@ reference for ACPI and OF alike.
 Preimage: upstream v7.3, c03c1a14507dfaf8b856c2608f9ac216021fc222.
 Comparison only: cix-linux-main 81586ff147a415e2108f2d5059c3b65ff4ed00af.
 
+The ACPI transport originates with Jianfeng Liu's CIX patch 0003. See also
+CIX PR 46 for the mailbox recursion issue.
+https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
+https://github.com/cixtech/cix-linux-main/pull/46
+
 diff --git a/drivers/firmware/arm_scmi/bus.c b/drivers/firmware/arm_scmi/bus.c
 --- a/drivers/firmware/arm_scmi/bus.c
 +++ b/drivers/firmware/arm_scmi/bus.c

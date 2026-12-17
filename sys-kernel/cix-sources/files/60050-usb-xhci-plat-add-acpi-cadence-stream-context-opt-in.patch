@@ -1,7 +1,8 @@
 ACPI PNP0D10: opt in to the existing Cadence stream-context workaround.
 
-Accept one integer value equal to 1 on the controller itself. No ancestor
-lookup or hardware allowlist is used, and no ACPI profile opts in yet.
+Accept one integer value equal to 1 on the controller itself. The full
+Orion profiles supply this property after their replacement DSDT is
+selected. No ancestor lookup or hardware allowlist is used.
 
 diff --git a/drivers/usb/host/xhci-plat.c b/drivers/usb/host/xhci-plat.c
 --- a/drivers/usb/host/xhci-plat.c

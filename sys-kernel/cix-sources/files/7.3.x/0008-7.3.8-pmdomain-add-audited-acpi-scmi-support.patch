@@ -1,3 +1,8 @@
+Adapt Jianfeng Liu's CIX power-domain support (0008) to validate ACPI
+domain references. See CIX PR 68 for the same compatibility issue.
+https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
+https://github.com/cixtech/cix-linux-main/pull/68
+
 diff --git a/drivers/acpi/device_pm.c b/drivers/acpi/device_pm.c
 --- a/drivers/acpi/device_pm.c
 +++ b/drivers/acpi/device_pm.c

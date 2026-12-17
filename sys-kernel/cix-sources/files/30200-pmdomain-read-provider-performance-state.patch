@@ -1,3 +1,10 @@
+Read back the performance level through genpd and map it to an OPP. CIX PR
+58 identifies stale Panthor clock data with SCMI DVFS. This implementation
+keeps the conversion in the provider and avoids GPU dependencies on SCMI
+internals.
+https://github.com/cixtech/cix-linux-main/pull/58
+https://github.com/cixtech/cix-linux-main/commit/bc078a383042a6c14b05c56e12390e422f893088
+
 diff --git a/drivers/gpu/drm/panthor/panthor_devfreq.c b/drivers/gpu/drm/panthor/panthor_devfreq.c
 --- a/drivers/gpu/drm/panthor/panthor_devfreq.c
 +++ b/drivers/gpu/drm/panthor/panthor_devfreq.c

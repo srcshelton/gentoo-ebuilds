@@ -6,7 +6,6 @@ After a slot reset restore it and check decoding, bus mastering and
 MSI before handing the device back to driver recovery.
 
 diff --git a/drivers/net/wireless/realtek/rtw89/pci.c b/drivers/net/wireless/realtek/rtw89/pci.c
-index 364278a..375a0ca 100644
 --- a/drivers/net/wireless/realtek/rtw89/pci.c
 +++ b/drivers/net/wireless/realtek/rtw89/pci.c
 @@ -3264,18 +3264,79 @@ static int rtw89_pci_ops_mac_post_init_ax(struct rtw89_dev *rtwdev)
@@ -215,7 +214,6 @@ index 364278a..375a0ca 100644
  	if (ret) {
  		rtw89_err(rtwdev, "failed to register core\n");
 diff --git a/drivers/net/wireless/realtek/rtw89/pci.h b/drivers/net/wireless/realtek/rtw89/pci.h
-index 09fca0e..68d5594 100644
 --- a/drivers/net/wireless/realtek/rtw89/pci.h
 +++ b/drivers/net/wireless/realtek/rtw89/pci.h
 @@ -1738,6 +1738,7 @@ struct pci_device_id;
@@ -227,7 +225,6 @@ index 09fca0e..68d5594 100644
  void rtw89_pci_ops_reset(struct rtw89_dev *rtwdev);
  int rtw89_pci_ltr_set(struct rtw89_dev *rtwdev, bool en);
 diff --git a/drivers/net/wireless/realtek/rtw89/pci_be.c b/drivers/net/wireless/realtek/rtw89/pci_be.c
-index e459087..6d6a5f7 100644
 --- a/drivers/net/wireless/realtek/rtw89/pci_be.c
 +++ b/drivers/net/wireless/realtek/rtw89/pci_be.c
 @@ -643,6 +643,10 @@ static int __maybe_unused rtw89_pci_resume_be(struct device *dev)

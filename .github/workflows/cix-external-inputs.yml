@@ -1,7 +1,8 @@
 name: Refresh retained CIX external inputs
 
 on:
-  # Schedules run on the default branch and must dispatch this ref.
+  schedule:
+    - cron: "41 4 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -16,8 +17,21 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  dispatch:
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start kernel maintenance on cix-sources-dev
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run cix-external-inputs.yml --repo "$GITHUB_REPOSITORY" --ref cix-sources-dev
+
   refresh:
     name: Refresh and retain external CIX workflow inputs
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

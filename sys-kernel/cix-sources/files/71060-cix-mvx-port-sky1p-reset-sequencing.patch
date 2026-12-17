@@ -1,3 +1,7 @@
+Restore the Sky1P VPU qchannel reset sequence and MMHUB ASNI state after
+power loss. The CIX P1 driver also implements this hardware sequence.
+https://github.com/cixtech/cix_opensource__vpu_driver/commit/85d16d71fed97db7188401d54a24a69cee7e8a60
+
 diff --git a/drivers/media/platform/cix/dev/mvx_dev.c b/drivers/media/platform/cix/dev/mvx_dev.c
 --- a/drivers/media/platform/cix/dev/mvx_dev.c
 +++ b/drivers/media/platform/cix/dev/mvx_dev.c

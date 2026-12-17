@@ -1,6 +1,10 @@
 Retain the audited CIXH6062 reset platform device and supplier link on Sky1 ACPI.
 Keep auxiliary reset registration for DT-described AUDSS controllers.
 
+ACPI reset lookup based on Jianfeng Liu's CIX reset support. See also CIX
+patch 00062 on this kernel line.
+https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780
+
 diff --git a/drivers/reset/Kconfig b/drivers/reset/Kconfig
 --- a/drivers/reset/Kconfig
 +++ b/drivers/reset/Kconfig

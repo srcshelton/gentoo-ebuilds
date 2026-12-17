@@ -1,3 +1,6 @@
+Remove the MVX engineering interface that could expose kernel buffer
+contents.
+
 diff --git a/drivers/media/platform/cix/if/mvx_session.c b/drivers/media/platform/cix/if/mvx_session.c
 --- a/drivers/media/platform/cix/if/mvx_session.c
 +++ b/drivers/media/platform/cix/if/mvx_session.c

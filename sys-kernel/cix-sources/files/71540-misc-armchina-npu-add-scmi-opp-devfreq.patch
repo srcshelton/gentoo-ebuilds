@@ -1,3 +1,8 @@
+Use standard OPP and devfreq interfaces with the SCMI performance
+provider. Sky1-Linux patch 0103 motivates ACPI DVFS support for the NPU.
+The driver uses the standard performance-domain interface.
+https://github.com/Sky1-Linux/linux-sky1/commit/57e018a398248d7e5e4d798610df79a557c0629f
+
 diff --git a/drivers/misc/armchina-npu/include/cix_sky1_soc.h b/drivers/misc/armchina-npu/include/cix_sky1_soc.h
 --- a/drivers/misc/armchina-npu/include/cix_sky1_soc.h
 +++ b/drivers/misc/armchina-npu/include/cix_sky1_soc.h

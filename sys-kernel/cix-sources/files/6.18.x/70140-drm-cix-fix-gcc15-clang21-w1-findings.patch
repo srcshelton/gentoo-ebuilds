@@ -1,3 +1,6 @@
+Correct warning-enabled GCC and Clang build failures in the Linlon plane
+and Trilinear transmitter code.
+
 diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx.c b/drivers/gpu/drm/cix/dptx/trilin_dptx.c
 --- a/drivers/gpu/drm/cix/dptx/trilin_dptx.c
 +++ b/drivers/gpu/drm/cix/dptx/trilin_dptx.c

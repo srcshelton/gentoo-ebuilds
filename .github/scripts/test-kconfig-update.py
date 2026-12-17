@@ -30,13 +30,20 @@ SPEC.loader.exec_module(KCONFIG)
 
 class CommandLineTests(unittest.TestCase):
     def test_maintained_kernel_choices(self) -> None:
-        self.assertEqual(KCONFIG.KERNEL_VERSION_CHOICES, ("6.18", "7.2", "7.3"))
+        self.assertEqual(KCONFIG.KERNEL_VERSION_CHOICES, ("6.18", "7.3"))
 
     def test_detects_linux_7_3_source(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory)
             (source / "Makefile").write_text("VERSION = 7\nPATCHLEVEL = 3\n")
             self.assertEqual(KCONFIG.detect_kernel_version(source), "7.3")
+
+    def test_retired_kernel_has_no_new_menu_template(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            (source / "Makefile").write_text("VERSION = 7\nPATCHLEVEL = 2\n")
+            with self.assertRaisesRegex(SystemExit, "unsupported kernel version"):
+                KCONFIG.detect_kernel_version(source)
 
     def test_firmware_detection_uses_release_family(self) -> None:
         for version, expected in (
@@ -48,6 +55,7 @@ class CommandLineTests(unittest.TestCase):
             ("1.3.99", "1.3"),
             ("1.4.0", None),
             ("11.3.1", None),
+            ("1.2.4 or 1.3.3", None),
         ):
             with self.subTest(version=version):
                 with patch.object(Path, "read_text", return_value=version):
@@ -142,7 +150,7 @@ class CommandLineTests(unittest.TestCase):
                             hifi5_dsp=None,
                         )
                         if expected_veto is None and profile == "o6n-acpi":
-                            with self.assertRaisesRegex(SystemExit, "lacks O6N 1.3"):
+                            with self.assertRaisesRegex(SystemExit, "cannot check O6N 1.3"):
                                 KCONFIG.build_config_updates(**options)
                             continue
                         updates, _ = KCONFIG.build_config_updates(**options)
@@ -281,6 +289,36 @@ class CommandLineTests(unittest.TestCase):
                 KCONFIG.mpam_updates(tree, "o6-acpi", "on")
             self.assertEqual(KCONFIG.mpam_updates(tree, "o6-acpi", "off"), ())
 
+
+    def test_partial_update_preserves_o6_in_tree_ethernet(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            for file in ("arch/arm64/Kconfig.platforms", "drivers/platform/arm64/Kconfig"):
+                path = tree / file
+                path.parent.mkdir(parents=True)
+                path.touch()
+            (tree / "Kconfig").write_text(
+                "config R8169\n\ttristate\nconfig R8126\n\ttristate\n\tdepends on R8169 = n\n"
+            )
+            config = tree / ".config"
+            for existing, extra, driver in (
+                ("m", [], "R8169"),
+                ("y", [], "R8169"),
+                ("m", ["--hardware-profile", "server"], "R8126"),
+                ("m", ["--prune"], "R8126"),
+            ):
+                with self.subTest(existing=existing, extra=extra):
+                    config.write_text(f"CONFIG_R8169={existing}\n")
+                    subprocess.run(
+                        [sys.executable, str(SCRIPT), "--mode", "update", "--kernel-tree", str(tree),
+                         "--board-profile", "o6-acpi", "--cix-patches", "yes",
+                         "--acpi-table-upgrade", "off", "--apply", *extra, str(config)],
+                        capture_output=True, text=True, check=True,
+                    )
+                    values = KCONFIG.parse_existing_config(config)
+                    self.assertEqual(values[f"CONFIG_{driver}"], existing)
+                    other = "R8126" if driver == "R8169" else "R8169"
+                    self.assertNotIn(values.get(f"CONFIG_{other}"), ("m", "y"))
 
     def test_update_preserves_optional_settings_until_explicitly_changed(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -462,7 +500,7 @@ class HardwareProfileTests(unittest.TestCase):
 
     def test_generated_platform_menu_is_profile_scoped_without_redundant_guards(self) -> None:
         rendered = KCONFIG.render_kconfig_radxa(
-            "7.2", True, "module", self.available
+            "7.3", True, "module", self.available
         )
 
         self.assertIn("\timply CIX_DDR_LP\n", rendered)

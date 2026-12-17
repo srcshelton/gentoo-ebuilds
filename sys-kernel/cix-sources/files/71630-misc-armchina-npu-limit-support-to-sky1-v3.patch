@@ -1,3 +1,5 @@
+Limit this ArmChina backend to the supported Sky1 Zhouyi V3 hardware.
+
 diff --git a/drivers/misc/armchina-npu-r2p0/aipu.c b/drivers/misc/armchina-npu-r2p0/aipu.c
 --- a/drivers/misc/armchina-npu-r2p0/aipu.c
 +++ b/drivers/misc/armchina-npu-r2p0/aipu.c

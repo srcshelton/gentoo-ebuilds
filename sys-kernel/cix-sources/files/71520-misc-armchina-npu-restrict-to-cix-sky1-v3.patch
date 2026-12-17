@@ -1,3 +1,5 @@
+Limit this ArmChina backend to the supported Sky1 Zhouyi V3 hardware.
+
 diff --git a/drivers/misc/armchina-npu/Kconfig b/drivers/misc/armchina-npu/Kconfig
 --- a/drivers/misc/armchina-npu/Kconfig
 +++ b/drivers/misc/armchina-npu/Kconfig

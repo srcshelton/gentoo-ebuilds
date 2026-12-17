@@ -18,7 +18,6 @@ retains the full buddy-order alignment. Do not publish empty slots.
 Link: https://lists.openwall.net/linux-kernel/2026/11/17/2018
 ---
 diff --git a/Documentation/core-api/kho/index.rst b/Documentation/core-api/kho/index.rst
-index 320914a42178e30179cbc6bbd9eae96660c0120d..08e638df756e0eb6524d6a1d94cd988011574a2e 100644
 --- a/Documentation/core-api/kho/index.rst
 +++ b/Documentation/core-api/kho/index.rst
 @@ -50,19 +50,21 @@ contains no handed over memory. Kexec then places the target kernel and initrd
@@ -57,7 +56,6 @@ index 320914a42178e30179cbc6bbd9eae96660c0120d..08e638df756e0eb6524d6a1d94cd9880
  After KHO kexec, we ignore the ``kho_scratch`` kernel command line option and
  instead reuse the exact same region that was originally allocated. This allows
 diff --git a/kernel/liveupdate/kexec_handover.c b/kernel/liveupdate/kexec_handover.c
-index cadeffdf24062e09b78186125597b93cc8bc276f..720d496a9d80fa2aa4b9bf066a74b163ebe2ae21 100644
 --- a/kernel/liveupdate/kexec_handover.c
 +++ b/kernel/liveupdate/kexec_handover.c
 @@ -25,6 +25,7 @@

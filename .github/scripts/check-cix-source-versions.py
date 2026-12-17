@@ -10,10 +10,9 @@ import urllib.request
 from pathlib import Path
 
 from cix_external_inputs import GENTOO_EBUILD, compact_gentoo_metadata
-from cix_repo import MAINTAINED_LINES, RECOVERY_LINES, SOURCE_EBUILD, release_ebuilds
+from cix_repo import MAINTAINED_LINES, SOURCE_EBUILD, release_ebuilds
 
 
-FROZEN_RECOVERY_BASE = "7.2.15"
 UPSTREAM_API = (
     "https://api.github.com/repos/gentoo/gentoo/contents/"
     "sys-kernel/gentoo-sources?ref=master"
@@ -76,7 +75,7 @@ def main() -> None:
     upstream = gentoo_versions(upstream_data)
 
     mismatches = []
-    for line in (*MAINTAINED_LINES, *RECOVERY_LINES):
+    for line in MAINTAINED_LINES:
         if line not in local:
             continue
         local_version = local[line]
@@ -85,9 +84,7 @@ def main() -> None:
         upstream_version = next(reversed(available.values()), None)
         counterpart = f"Gentoo {upstream_version}" if upstream_version else "upstream absent"
         status = f"Linux {line}: cix-sources {local_version}, {counterpart}"
-        if local_base == FROZEN_RECOVERY_BASE:
-            print(f"{status}; frozen recovery reference")
-        elif not upstream_version:
+        if not upstream_version:
             mismatches.append(f"missing Gentoo series: {status}")
         else:
             print(status)
@@ -105,7 +102,7 @@ def main() -> None:
         base = version.partition("-r")[0]
         line = f"{match[1]}.{match[2]}"
         # The selected ebuild already received a version or missing-line diagnostic.
-        if base in (FROZEN_RECOVERY_BASE, local.get(line, "").partition("-r")[0]):
+        if base == local.get(line, "").partition("-r")[0]:
             continue
         if base not in upstream.get(line, {}):
             mismatches.append(f"absent from Gentoo metadata: {path.name}")

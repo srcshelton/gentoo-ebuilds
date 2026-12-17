@@ -1,3 +1,8 @@
+Use the firmware-node interface for PWM backlight settings and validate
+the brightness table. Related ACPI support appears in Jianfeng Liu's CIX
+patch 0067.
+https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780
+
 diff --git a/drivers/video/backlight/pwm_bl.c b/drivers/video/backlight/pwm_bl.c
 --- a/drivers/video/backlight/pwm_bl.c
 +++ b/drivers/video/backlight/pwm_bl.c

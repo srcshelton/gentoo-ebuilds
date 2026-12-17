@@ -1,3 +1,7 @@
+Adapt Jianfeng Liu's CIX GPIO patch 0017. Add ACPI matching for the
+Cadence controller and check Sky1 pin and interrupt resources.
+https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
+
 diff --git a/Documentation/devicetree/bindings/gpio/cdns,gpio.yaml b/Documentation/devicetree/bindings/gpio/cdns,gpio.yaml
 --- a/Documentation/devicetree/bindings/gpio/cdns,gpio.yaml
 +++ b/Documentation/devicetree/bindings/gpio/cdns,gpio.yaml

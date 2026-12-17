@@ -1,3 +1,6 @@
+Drain pending DMA-350 callbacks after the final stop attempt, including
+failures that leave the channel unavailable.
+
 diff --git a/drivers/dma/arm-dma350.c b/drivers/dma/arm-dma350.c
 --- a/drivers/dma/arm-dma350.c
 +++ b/drivers/dma/arm-dma350.c

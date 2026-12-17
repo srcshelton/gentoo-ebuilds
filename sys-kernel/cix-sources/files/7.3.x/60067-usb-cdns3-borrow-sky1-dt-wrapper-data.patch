@@ -1,5 +1,7 @@
+Borrow the embedded platform data from the Sky1 DT wrapper. Its callbacks
+recover the wrapper from that exact address, so a copy is invalid.
+
 diff --git a/drivers/usb/cdns3/cdns3-plat.c b/drivers/usb/cdns3/cdns3-plat.c
-index ea94542..bf7d7b1 100644
 --- a/drivers/usb/cdns3/cdns3-plat.c
 +++ b/drivers/usb/cdns3/cdns3-plat.c
 @@ -21,6 +21,7 @@
@@ -58,7 +60,6 @@ index ea94542..bf7d7b1 100644
  		cdns->override_apb_timeout = cdns->pdata->override_apb_timeout;
  
 diff --git a/drivers/usb/cdns3/cdns3-sky1.c b/drivers/usb/cdns3/cdns3-sky1.c
-index a6262b6..c4aedfd 100644
 --- a/drivers/usb/cdns3/cdns3-sky1.c
 +++ b/drivers/usb/cdns3/cdns3-sky1.c
 @@ -748,15 +748,8 @@ static int cdnsp_sky1_probe(struct platform_device *pdev)
@@ -89,7 +90,6 @@ index a6262b6..c4aedfd 100644
  		.acpi_match_table = ACPI_PTR(cdnsp_sky1_acpi_match),
  		.pm = pm_sleep_ptr(&cdnsp_sky1_pm_ops),
 diff --git a/drivers/usb/cdns3/cdns3-sky1.h b/drivers/usb/cdns3/cdns3-sky1.h
-index 94b823c..6458fe8 100644
 --- a/drivers/usb/cdns3/cdns3-sky1.h
 +++ b/drivers/usb/cdns3/cdns3-sky1.h
 @@ -10,6 +10,8 @@

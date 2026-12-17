@@ -20,6 +20,11 @@
  *     OEM Revision     0x00000001 (1)
  *     Compiler ID      "INTL"
  *     Compiler Version 0x20200925 (538970405)
+ *
+ * Radxa platform source for the stock firmware described above:
+ * https://github.com/radxa/edk2-platforms/commit/86821803b0730860b5e4f32b112f46bc259fd602
+ * DP adapter ports and RCSU lengths follow the CIX Dsdt-Dpu.asl update:
+ * https://github.com/cixtech/cix_opensource__release__edk2-platforms/commit/e5cb70f632756654672c66e0c2628d501feffa2c
  */
 DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
 {

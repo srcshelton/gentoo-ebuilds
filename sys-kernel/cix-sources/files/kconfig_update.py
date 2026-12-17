@@ -304,7 +304,7 @@ GRAPHICS_PROFILE_CHOICES = (
 )
 AUDIO_PROFILE_CHOICES = ("auto", "none", "analog", "display", "all")
 NPU_ABI_CHOICES = ("auto", "r2p0", "r2p1", "separate")
-KERNEL_VERSION_CHOICES = ("6.18", "7.2", "7.3")
+KERNEL_VERSION_CHOICES = ("6.18", "7.3")
 FIRMWARE_CHOICES = ("auto", "1.2", "1.3")
 FIRMWARE_METAVAR = "{" + ",".join(FIRMWARE_CHOICES) + "}"
 DMI_FIRMWARE_VERSION_PATHS = (Path("/sys/class/dmi/id/bios_version"),)
@@ -889,9 +889,9 @@ def parse_args() -> argparse.Namespace:
         f"       %(prog)s --mode update --board-profile {PROFILE_METAVAR} "
         "[common options] [fragment/update options] [update options] <target_config>"
     )
-    description = "Generate CIX/Radxa Orion Kconfig source patches, '.config' fragments, or '.config' update diffs."
+    description = "Configure a Radxa Orion kernel or generate a board menu patch."
     epilog = textwrap.dedent(
-        """
+        r"""
         Mode details:
           patch
             Print a patch for the kernel source tree. Use this when maintaining
@@ -910,9 +910,9 @@ def parse_args() -> argparse.Namespace:
             after applying or merging, then review the resolved configuration.
 
         Examples:
-          kconfig_update.py --mode fragment --kernel-tree /usr/src/linux \
+          python3 kconfig_update.py --mode fragment --kernel-tree /usr/src/linux \
             --board-profile o6-acpi --hardware-profile server
-          kconfig_update.py --mode update --kernel-tree /usr/src/linux \
+          python3 kconfig_update.py --mode update --kernel-tree /usr/src/linux \
             --board-profile o6n-acpi --firmware 1.3 --acpi-table-upgrade ssdt \
             /path/to/build/.config
         """
@@ -1011,12 +1011,14 @@ def parse_args() -> argparse.Namespace:
         choices=HARDWARE_PROFILE_CHOICES,
         help=option_help(
             "Select the breadth of Orion hardware support. 'server' keeps the "
-            "headless platform, storage, networking and USB base; 'desktop' "
+            "headless platform, storage, networking and USB support. 'desktop' "
             "adds GPU/display; and 'full' additionally adds VPU and ISP/camera "
             "support. The graphics and audio profiles can override those "
-            "defaults. NPU, eDP-panel, touchscreen and experimental HiFi5 "
-            "support remain separately controlled.",
-            "full in fragment mode; preserve in update mode",
+            "defaults. A hardware profile selects r8126 on O6 and r8169 on "
+            "O6N where available. Omit this option and '--prune' to keep "
+            "r8169 on O6. NPU, eDP-panel, touchscreen and HiFi5 support "
+            "have separate controls.",
+            "full for fragments, unchanged for updates",
         ),
     )
     config_modes.add_argument(
@@ -1027,7 +1029,7 @@ def parse_args() -> argparse.Namespace:
             "hardware profile. 'display' enables Linlon/DPTX, 'gpu' enables "
             "Panthor, 'desktop' enables both, 'media' enables VPU and ISP, and "
             "'all' enables every group. 'auto' follows '--hardware-profile'.",
-            "auto in fragments or with --hardware-profile; otherwise preserve",
+            "auto for fragments or with --hardware-profile, otherwise unchanged",
         ),
     )
     config_modes.add_argument(
@@ -1039,7 +1041,7 @@ def parse_args() -> argparse.Namespace:
             "enables both where firmware supports them. 'auto' enables every "
             "supported path but omits display audio when the resolved graphics "
             "profile has no display pipeline. HiFi5 remains separately selected.",
-            "auto in fragments or with --hardware-profile; otherwise preserve",
+            "auto for fragments or with --hardware-profile, otherwise unchanged",
         ),
     )
     config_modes.add_argument(
@@ -1052,12 +1054,12 @@ def parse_args() -> argparse.Namespace:
             "but on Orion O6 is limited to a no-codec DSP-processing topology "
             "and cannot directly play or capture through the board's HDA or "
             "HDMI audio devices. 'off' disables both HiFi5 owners.",
-            "off in fragment mode; preserve in update mode",
+            "off for fragments, unchanged for updates",
         ),
     )
     add_optional_switch(
         config_modes, "--with-npu", "--without-npu",
-        "Enable the audited Sky1 Zhouyi V3 R2P0 and R2P1 backends and their "
+        "Enable the Sky1 Zhouyi V3 R2P0 and R2P1 backends and their "
         "DMA/devfreq prerequisites. Both backends remain modules.",
     )
     add_optional_switch(
@@ -1085,10 +1087,10 @@ def parse_args() -> argparse.Namespace:
         choices=("off", *ACPI_TABLE_UPGRADE_CHOICES),
         help=option_help(
             "Choose supplemental corrections (ssdt) or full hardware descriptions "
-            "(dsdt). Recent profiles include guarded CPU topology in both. "
+            "(dsdt). Both profiles describe CPU caches. Prebuilt O6N kernels for firmware 1.3 use ssdt. "
             "'off' disables upgrades and "
             "clears a recognized Orion list from CONFIG_INITRAMFS_SOURCE.",
-            "off in fragment mode; preserve for ACPI updates",
+            "off for fragments, unchanged for ACPI updates",
         ),
     )
     config_modes.add_argument(
@@ -1108,8 +1110,8 @@ def parse_args() -> argparse.Namespace:
             "Configure arm64 MPAM and resctrl when the target kernel source "
             "provides the arm64 MPAM and ACPI driver integration. The running "
             "firmware must supply matching MPAM/PPTT "
-            "tables, natively or through an admitted profile that includes both.",
-            "preserve in update mode; no MPAM settings in fragments",
+            "tables. Linux 7.3 can use either packaged profile.",
+            "unchanged for updates, no MPAM settings in fragments",
         ),
     )
     add_optional_switch(
@@ -1896,17 +1898,17 @@ def render_platform_radxa_menu() -> str:
         config CIX_RADXA_ORION_O6
         	bool "Radxa Orion O6 board profile"
         	help
-        	  Enable conservative Kconfig defaults for Radxa Orion O6
-        	  systems. This only makes the matching driver preset buckets
-        	  visible; the buckets use imply so normal dependency handling
-        	  and user overrides are preserved.
+        \t  Show the O6 driver options and suggest defaults for the
+        \t  selected firmware interface. You can change the optional
+        \t  drivers individually. Kconfig also enables the services
+        \t  needed to start devices during boot.
 
         config CIX_RADXA_ORION_O6N
         	bool "Radxa Orion O6N board profile"
         	help
-        	  Enable conservative Kconfig defaults for Radxa Orion O6N
-        	  systems. O6N keeps common CIX P1 SoC support but has
-        	  board-specific USB, PCIe, audio, and EC/fan-control defaults.
+        \t  Show the O6N driver options. The O6N shares the Sky1
+        \t  processor with the O6 but has different network, audio
+        \t  and cooling hardware.
 
         choice
         	prompt "Radxa Orion firmware interface"
@@ -2023,8 +2025,8 @@ def render_kconfig_radxa(
 {render_template_block(cpu_ipa_imply)}
         \timply RTC_DRV_HYM8563 if CIX_RADXA_ORION_DT
         \thelp
-        \t  Keep the smallest always-on set that is useful on current
-        \t  Orion O6/O6N systems.
+        \t  Include the serial console, SMMU, NVMe and power management
+        \t  options used by the Orion boards.
 
         menu "Optional drivers"
 
@@ -2037,9 +2039,8 @@ def render_kconfig_radxa(
         \timply USB_XHCI_HCD
         \timply USB_XHCI_PLATFORM
         \thelp
-        \t  Enable the storage, networking, trusted execution, and USB
-        \t  host drivers that are a reasonable default for Orion O6/O6N
-        \t  systems.
+        \t  Enable Ethernet, USB host and trusted execution support.
+        \t  The Ethernet driver depends on the selected board.
         """
     )
 
@@ -2047,7 +2048,7 @@ def render_kconfig_radxa(
         footer = textwrap.dedent(
             """\
 
-            comment "Vendor-only display/audio/DSP buckets are omitted in an upstream-only tree"
+            comment "Display, audio and DSP presets need the CIX drivers"
 
             endmenu
 
@@ -2066,9 +2067,8 @@ def render_kconfig_radxa(
             f"{accelerator_imply}"
             "\thelp\n"
             f"\t  Enable the {accelerator_description} {accelerator_noun}.\n"
-            "\t  Unsafe legacy DMA/IOMMU and privileged control\n"
-            "\t  paths remain gated in the drivers rather than disabling\n"
-            "\t  normal accelerator operation.\n"
+            "\t  Applications may also need compatible firmware and\n"
+            "\t  userspace libraries.\n"
         )
         accelerator_section = textwrap.indent(accelerator_section.rstrip("\n"), "        ")
 
@@ -2101,12 +2101,9 @@ def render_kconfig_radxa(
         \timply TYPEC_RTS5453
         \timply SENSORS_CIX_FAN if CIX_RADXA_ORION_O6 && CIX_RADXA_ORION_ACPI
         \thelp
-        \t  Enable the Sky1 platform-resource plumbing used by
-        \t  the CIX ACPI and DT driver stack, including the USB/DP
-        \t  combo PHY and RTS5453 Type-C controller. The unrelated vendor
-        \t  PCIe, USB2 and USB3 PHY drivers remain excluded. Firmware-scratch
-        \t  diagnostics remain opt-in because the scratch value is not
-        \t  guaranteed to describe the last reset.
+        \t  Enable GPIO, I2C, DMA and power management for Sky1 devices,
+        \t  including the shared USB and DisplayPort PHY and RTS5453
+        \t  USB Type-C controller.
 
         config CIX_RADXA_OPTIONAL_DISPLAY
         \ttristate "Optional display / GPU drivers"
@@ -2123,8 +2120,8 @@ def render_kconfig_radxa(
         \timply BACKLIGHT_CLASS_DEVICE
         \timply BACKLIGHT_PWM
         \thelp
-        \t  Enable the vendor display path for ACPI and DT.
-        \t  Internal bring-up switches remain outside this preset.
+        \t  Enable the Panthor GPU driver, DisplayPort output and
+        \t  backlight support for systems with an internal panel.
 {accelerator_section}
 
         config CIX_RADXA_OPTIONAL_AUDIO
@@ -2139,10 +2136,9 @@ def render_kconfig_radxa(
         \timply SND_SOC_CDNS_I2S_MC
         \timply SND_SOC_SKY1_SOUND_CARD
         \thelp
-        \t  Enable the vendor audio stack for Orion O6 and the
-        \t  DP-audio-oriented DT sound-card path described by the maintained
-        \t  O6N DTS. O6N ACPI leaves these drivers opt-in because the stock
-        \t  ACPI card path has not been shown to bind successfully.
+        \t  Enable HDA and DisplayPort audio on O6, or DisplayPort
+        \t  audio with the O6N device tree. The O6N ACPI sound card
+        \t  requires separate configuration and hardware testing.
 
         endmenu
 
@@ -2653,8 +2649,8 @@ def hifi5_sof_updates(
         return ()
     if symbol_types.get("SND_SOC_SOF_CIX_SKY1") not in ("bool", "tristate"):
         raise SystemExit(
-            "error: this prepared kernel tree does not provide the audited "
-            "CIX Sky1 SOF owner; use a supported Linux 7.2 or 7.3 source"
+            "error: this prepared kernel tree does not provide the "
+            "CIX Sky1 SOF driver. Select a supported Linux 7.3 source tree."
         )
 
     updates: list[tuple[str, str]] = []
@@ -2677,8 +2673,7 @@ def hifi5_sof_updates(
         "CIX_HIFI5_FIRMWARE_XAF",
         "CIX_DSP_RPROC",
         # Sky1 has an explicit no-codec machine owner and supports IPC3 only.
-        # The distributed firmware has a newer compatible IPC3 minor ABI than
-        # Linux 7.2, so strict release-CI checks would reject working firmware.
+        # Allow compatible differences in the IPC3 minor ABI version.
         "SND_SOC_SOF_FORCE_PROBE_WORKQUEUE",
         "SND_SOC_SOF_NOCODEC_SUPPORT",
         "SND_SOC_SOF_NOCODEC_DEBUG_SUPPORT",
@@ -2893,6 +2888,16 @@ def build_config_updates(
     current = parse_existing_config(existing_config) if existing_config is not None else {}
     of_enabled = current.get("CONFIG_OF") == "y" if current else None
 
+    # R8126 depends on R8169=n. A partial update must not switch a working
+    # O6 from the in-tree driver to the board preset's preferred driver.
+    if (
+        preserve_unspecified and hardware_profile is None and not prune
+        and profile_is_o6(profile) and "R8169" in available_symbols
+        and current.get("CONFIG_R8169") in ("y", "m")
+        and current.get("CONFIG_R8126") not in ("y", "m")
+    ):
+        available_symbols.discard("R8126")
+
     manage_graphics = hardware_profile is not None or graphics_profile is not None
     manage_audio = hardware_profile is not None or audio_profile is not None
     hardware_profile = hardware_profile or "full"
@@ -3085,7 +3090,7 @@ def build_config_updates(
             # Never reuse a list copied to a legacy tree without its admission checks.
             if not has_veto or symbol_types.get("ACPI_CIX_O6N_FW13_UPGRADE_GUARD") != "bool":
                 raise SystemExit(
-                    "error: this kernel lacks O6N 1.3 full-profile admission; "
+                    "error: this kernel cannot check O6N 1.3 full-profile compatibility. "
                     "use '--acpi-table-upgrade ssdt'"
                 )
 
@@ -3445,7 +3450,7 @@ def main() -> int:
         sys.stdout.write(diff)
         if not args.apply:
             print(
-                f"Dry run only; rerun with --apply to update {target_config}",
+                f"Dry run only. Rerun with --apply to update {target_config}",
                 file=sys.stderr,
             )
             return 0

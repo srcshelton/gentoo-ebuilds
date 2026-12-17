@@ -6,7 +6,6 @@ with explicit devres actions. Check inherited port decoding again
 on resume and after a timeout-triggered bus reset.
 
 diff --git a/drivers/net/ethernet/realtek/r8169_main.c b/drivers/net/ethernet/realtek/r8169_main.c
-index 6fdf285..b8e841a 100644
 --- a/drivers/net/ethernet/realtek/r8169_main.c
 +++ b/drivers/net/ethernet/realtek/r8169_main.c
 @@ -4702,6 +4702,26 @@ out:

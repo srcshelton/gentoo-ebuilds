@@ -12,7 +12,6 @@ bounded wait. Unwind parked workers on module parameter failure. Preserve
 the ordinary DMA_PRIVATE policy and the streaming path of other devices.
 
 diff --git a/drivers/dma/arm-dma350.c b/drivers/dma/arm-dma350.c
-index 90c0bef..316ca5e 100644
 --- a/drivers/dma/arm-dma350.c
 +++ b/drivers/dma/arm-dma350.c
 @@ -22,6 +22,8 @@
@@ -432,7 +431,6 @@ index 90c0bef..316ca5e 100644
  };
  
 diff --git a/drivers/dma/dmaengine.c b/drivers/dma/dmaengine.c
-index ec329a4..bc1e860 100644
 --- a/drivers/dma/dmaengine.c
 +++ b/drivers/dma/dmaengine.c
 @@ -715,6 +715,48 @@ static struct dma_chan *find_candidate(struct dma_device *device,
@@ -485,7 +483,6 @@ index ec329a4..bc1e860 100644
   * dma_get_slave_channel - try to get specific channel exclusively
   * @chan:	target channel
 diff --git a/drivers/dma/dmaengine.h b/drivers/dma/dmaengine.h
-index 53f16d3..c24e6e0 100644
 --- a/drivers/dma/dmaengine.h
 +++ b/drivers/dma/dmaengine.h
 @@ -9,6 +9,39 @@
@@ -529,7 +526,6 @@ index 53f16d3..c24e6e0 100644
   * dma_cookie_init - initialize the cookies for a DMA channel
   * @chan: dma channel to initialize
 diff --git a/drivers/dma/dmatest.c b/drivers/dma/dmatest.c
-index 2ae3469..63f7333 100644
 --- a/drivers/dma/dmatest.c
 +++ b/drivers/dma/dmatest.c
 @@ -21,6 +21,8 @@
@@ -985,7 +981,6 @@ index 2ae3469..63f7333 100644
  
  	/* module parameters are stable, inittime tests are started,
 diff --git a/include/linux/dmaengine.h b/include/linux/dmaengine.h
-index 4f76547..613f711 100644
 --- a/include/linux/dmaengine.h
 +++ b/include/linux/dmaengine.h
 @@ -799,6 +799,8 @@ struct dma_filter {

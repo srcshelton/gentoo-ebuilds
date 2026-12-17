@@ -1,3 +1,6 @@
+Harden the Sky1 NPU fault, teardown and power-management paths while
+preserving the R2P1 userspace interface.
+
 diff --git a/drivers/misc/armchina-npu/aipu.c b/drivers/misc/armchina-npu/aipu.c
 --- a/drivers/misc/armchina-npu/aipu.c
 +++ b/drivers/misc/armchina-npu/aipu.c

@@ -1,3 +1,8 @@
+The CIX P1 ISP uses SiP call 0xc2000010 around capture. Here a single
+firmware client coordinates that request with the user-selected DDR power
+policy.
+https://github.com/cixtech/cix_opensource__isp_driver/commit/3df10fc0fb44cc049094036d512a7c26282976f5
+
 diff --git a/Documentation/ABI/testing/sysfs-firmware-cix-ddr-low-power b/Documentation/ABI/testing/sysfs-firmware-cix-ddr-low-power
 --- /dev/null
 +++ b/Documentation/ABI/testing/sysfs-firmware-cix-ddr-low-power

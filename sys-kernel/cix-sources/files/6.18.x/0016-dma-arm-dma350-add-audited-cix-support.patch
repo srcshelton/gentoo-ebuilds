@@ -1,3 +1,8 @@
+Adapt Jianfeng Liu's CIX DMA-350 support (0016) for the FCH and AUDSS
+controllers. Use the firmware DMA ranges and slave channel mappings.
+Separate patches cover termination and client buffer lifetime.
+https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
+
 diff --git a/drivers/dma/arm-dma350.c b/drivers/dma/arm-dma350.c
 --- a/drivers/dma/arm-dma350.c
 +++ b/drivers/dma/arm-dma350.c

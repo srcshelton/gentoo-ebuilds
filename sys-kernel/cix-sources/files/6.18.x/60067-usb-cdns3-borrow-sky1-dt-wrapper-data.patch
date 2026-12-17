@@ -1,5 +1,7 @@
+Borrow the embedded platform data from the Sky1 DT wrapper. Its callbacks
+recover the wrapper from that exact address, so a copy is invalid.
+
 diff --git a/drivers/usb/cdns3/cdnsp-plat.c b/drivers/usb/cdns3/cdnsp-plat.c
-index 1c7f413..6c4ffa0 100644
 --- a/drivers/usb/cdns3/cdnsp-plat.c
 +++ b/drivers/usb/cdns3/cdnsp-plat.c
 @@ -20,6 +20,7 @@
@@ -58,7 +60,6 @@ index 1c7f413..6c4ffa0 100644
  	platform_set_drvdata(pdev, cdns);
  
 diff --git a/drivers/usb/cdns3/cdnsp-sky1.c b/drivers/usb/cdns3/cdnsp-sky1.c
-index 7b7bc7c..cf1eb13 100644
 --- a/drivers/usb/cdns3/cdnsp-sky1.c
 +++ b/drivers/usb/cdns3/cdnsp-sky1.c
 @@ -691,15 +691,8 @@ static int cdnsp_sky1_probe(struct platform_device *pdev)
@@ -89,7 +90,6 @@ index 7b7bc7c..cf1eb13 100644
  		.acpi_match_table = ACPI_PTR(cdnsp_sky1_acpi_match),
  		.pm = pm_sleep_ptr(&cdnsp_sky1_pm_ops),
 diff --git a/drivers/usb/cdns3/cdnsp-sky1.h b/drivers/usb/cdns3/cdnsp-sky1.h
-index 572054d..deff312 100644
 --- a/drivers/usb/cdns3/cdnsp-sky1.h
 +++ b/drivers/usb/cdns3/cdnsp-sky1.h
 @@ -10,6 +10,8 @@

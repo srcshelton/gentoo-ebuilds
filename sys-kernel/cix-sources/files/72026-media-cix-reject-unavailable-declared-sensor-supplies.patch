@@ -1,3 +1,6 @@
+Reject a camera sensor that declares a supply unavailable to the driver.
+Distinguish that case from a board without that optional supply.
+
 diff --git a/drivers/media/platform/cix/armcb-isp/sensor/armcb_sensor.c b/drivers/media/platform/cix/armcb-isp/sensor/armcb_sensor.c
 --- a/drivers/media/platform/cix/armcb-isp/sensor/armcb_sensor.c
 +++ b/drivers/media/platform/cix/armcb-isp/sensor/armcb_sensor.c

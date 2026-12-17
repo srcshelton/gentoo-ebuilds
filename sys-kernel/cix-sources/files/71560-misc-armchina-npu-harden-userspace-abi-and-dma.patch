@@ -1,3 +1,7 @@
+Use the CIX P1 R2P1 userspace ABI with the in-tree Zhouyi engine. Check
+user arguments and DMA ownership at the driver boundary.
+https://github.com/cixtech/cix_opensource__npu_driver/commit/25b55cc08ec735093b5808c7cd0723f1a128c645
+
 diff --git a/drivers/misc/armchina-npu/Makefile b/drivers/misc/armchina-npu/Makefile
 --- a/drivers/misc/armchina-npu/Makefile
 +++ b/drivers/misc/armchina-npu/Makefile

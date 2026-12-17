@@ -4,6 +4,11 @@ Admit S1XHCSCT from the verified built-in Orion full profile after
 ACPICA has installed the matching physical DSDT. Keep the other table
 upgrades available when the optional xHCI overlay fails admission.
 
+Generate the reference hashes from the same build as the packaged
+tables so the compiler can change without invalidating the profile.
+
+Downstream origin: https://github.com/srcshelton/gentoo-ebuilds/commit/515bee32424637d38d8b0679350e278f9cff2011
+
 diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
 --- a/drivers/acpi/tables.c
 +++ b/drivers/acpi/tables.c
@@ -19,7 +24,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  #include <linux/string.h>
  #include <linux/types.h>
  #include <linux/irq.h>
-@@ -425,6 +427,107 @@ static DECLARE_BITMAP(acpi_initrd_installed, NR_ACPI_INITRD_TABLES);
+@@ -425,6 +427,102 @@ static DECLARE_BITMAP(acpi_initrd_installed, NR_ACPI_INITRD_TABLES);
  static bool acpi_table_upgrade_disabled __initdata;
  static char acpi_table_upgrade_exclude[ACPI_TABLE_UPGRADE_EXCLUDE_LEN] __initdata;
  
@@ -64,36 +69,31 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
 +	return memcmp(left, right, SHA256_DIGEST_SIZE);
 +}
 +
++/*
++ * The source package generates this initializer from its compiled tables.
++ * Kernels built without the package have no matching table identities.
++ */
++static const struct {
++	u8 o6_fw12[SHA256_DIGEST_SIZE];
++	u8 o6_fw13[SHA256_DIGEST_SIZE];
++	u8 o6n_fw12[SHA256_DIGEST_SIZE];
++} orion_package __initconst = {
++#if __has_include("cix-orion-package.h")
++#include "cix-orion-package.h"
++#endif
++};
++
 +static bool __init orion_verify_payload(void)
 +{
-+	/* Sorted per-table SHA-256 digests from the three maintained full profiles. */
-+	static const u8 o6_fw12[] __initconst = {
-+		0x7f, 0xaf, 0x2f, 0x66, 0x6f, 0x0d, 0x23, 0xac,
-+		0x0b, 0x20, 0x4b, 0x0f, 0x21, 0xe3, 0x4d, 0xc4,
-+		0xcb, 0x51, 0x0b, 0x15, 0x29, 0x1b, 0x90, 0x01,
-+		0xf5, 0x70, 0x36, 0x5f, 0xda, 0x56, 0xf3, 0x3f,
-+	};
-+	static const u8 o6_fw13[] __initconst = {
-+		0x18, 0x11, 0xff, 0x32, 0x0f, 0xcb, 0xc4, 0x37,
-+		0x19, 0xe0, 0x78, 0xee, 0x92, 0x8a, 0x2f, 0x1c,
-+		0x29, 0xed, 0xb0, 0xea, 0xc8, 0xc0, 0x5b, 0xd6,
-+		0x36, 0xb0, 0xe2, 0x02, 0xa3, 0x20, 0x19, 0xa1,
-+	};
-+	static const u8 o6n_fw12[] __initconst = {
-+		0xcd, 0x65, 0x65, 0x72, 0x14, 0x18, 0x96, 0xad,
-+		0xf8, 0xeb, 0xdc, 0x14, 0x2c, 0x3c, 0x71, 0x04,
-+		0xec, 0x00, 0x87, 0xe4, 0x8d, 0xef, 0x2d, 0x46,
-+		0xca, 0xf9, 0x39, 0x62, 0xa5, 0x4b, 0x22, 0x5f,
-+	};
 +	u8 digest[SHA256_DIGEST_SIZE];
 +	const u8 *expected;
 +
 +	if (IS_ENABLED(CONFIG_ACPI_CIX_O6_FW12_UPGRADE_GUARD))
-+		expected = o6_fw12;
++		expected = orion_package.o6_fw12;
 +	else if (IS_ENABLED(CONFIG_ACPI_CIX_O6_FW13_UPGRADE_GUARD))
-+		expected = o6_fw13;
++		expected = orion_package.o6_fw13;
 +	else if (IS_ENABLED(CONFIG_ACPI_CIX_O6N_FW12_UPGRADE_GUARD))
-+		expected = o6n_fw12;
++		expected = orion_package.o6n_fw12;
 +	else
 +		return false;
 +
@@ -127,7 +127,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  static int __init acpi_table_upgrade_setup(char *str)
  {
  	if (!str)
-@@ -528,6 +631,7 @@ static bool __init acpi_table_upgrade_is_excluded(const char *prefix,
+@@ -528,6 +626,7 @@ static bool __init acpi_table_upgrade_is_excluded(const char *prefix,
  
  void __init acpi_table_upgrade(void)
  {
@@ -135,7 +135,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  	void *data;
  	size_t size;
  	int sig, no, table_nr = 0, total_offset = 0;
-@@ -587,6 +691,8 @@ void __init acpi_table_upgrade(void)
+@@ -587,6 +686,8 @@ void __init acpi_table_upgrade(void)
  		}
  
  		table = file.data;
@@ -144,7 +144,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  
  		if (excluded) {
  			pr_info("%4.4s ACPI table found in initrd [%s%s][0x%x] excluded by acpi_table_upgrade.exclude\n",
-@@ -632,6 +738,9 @@ void __init acpi_table_upgrade(void)
+@@ -632,6 +733,9 @@ void __init acpi_table_upgrade(void)
  	if (table_nr == 0)
  		return;
  
@@ -154,7 +154,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  	if (security_locked_down(LOCKDOWN_ACPI_TABLES)) {
  		pr_notice("kernel is locked down, ignoring table override\n");
  		return;
-@@ -670,6 +779,9 @@ void __init acpi_table_upgrade(void)
+@@ -670,6 +774,9 @@ void __init acpi_table_upgrade(void)
  		phys_addr_t slop, clen;
  		char *dest_p;
  
@@ -164,7 +164,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  		total_offset += size;
  
  		while (size) {
-@@ -716,6 +828,12 @@ acpi_table_initrd_override(struct acpi_table_header *existing_table,
+@@ -716,6 +823,12 @@ acpi_table_initrd_override(struct acpi_table_header *existing_table,
  
  		table_length = table->length;
  
@@ -177,7 +177,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  		/* Only override tables matched */
  		if (memcmp(existing_table->signature, table->signature, 4) ||
  		    memcmp(table->oem_id, existing_table->oem_id,
-@@ -777,6 +895,12 @@ static void __init acpi_table_initrd_scan(void)
+@@ -777,6 +890,12 @@ static void __init acpi_table_initrd_scan(void)
  			acpi_os_unmap_memory(table, ACPI_HEADER_SIZE);
  			goto next_table;
  		}

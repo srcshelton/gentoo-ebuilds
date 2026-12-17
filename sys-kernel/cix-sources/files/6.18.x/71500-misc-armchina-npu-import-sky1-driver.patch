@@ -1,3 +1,7 @@
+Adapt the ArmChina Zhouyi engine from the CIX v6.1.1 release for in-tree
+Sky1 builds. The later 71560 patch supplies the P1 R2P1 userspace ABI.
+https://github.com/cixtech/cix_opensource__npu_driver/commit/047b23e91665008ae7865690da7a3c01dc573af7
+
 diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
 --- a/drivers/misc/Kconfig
 +++ b/drivers/misc/Kconfig

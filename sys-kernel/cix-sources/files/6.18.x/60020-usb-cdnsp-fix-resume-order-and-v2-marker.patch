@@ -1,3 +1,7 @@
+Leave platform suspend before reading the Cadence controller power-loss
+marker and roll back on failure. The local sequence also handles the v2
+register layout.
+
 diff --git a/drivers/usb/cdns3/cdnsp-plat.c b/drivers/usb/cdns3/cdnsp-plat.c
 --- a/drivers/usb/cdns3/cdnsp-plat.c
 +++ b/drivers/usb/cdns3/cdnsp-plat.c

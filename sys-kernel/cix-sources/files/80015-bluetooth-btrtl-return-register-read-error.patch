@@ -1,3 +1,8 @@
+Sky1-Linux patch 0088 identified a Bluetooth probe failure. Return the
+actual RTL_SEC_PROJ register read error so the caller cannot receive
+ERR_PTR(0).
+https://github.com/Sky1-Linux/linux-sky1/commit/57e018a398248d7e5e4d798610df79a557c0629f
+
 diff --git a/drivers/bluetooth/btrtl.c b/drivers/bluetooth/btrtl.c
 --- a/drivers/bluetooth/btrtl.c
 +++ b/drivers/bluetooth/btrtl.c

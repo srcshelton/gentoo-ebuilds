@@ -1,3 +1,7 @@
+Adapt the core and scheduler changes from the CIX P1 7.0 v1.0.2 release.
+Session and userspace changes are separate.
+https://github.com/cixtech/cix_opensource__vpu_driver/commit/5b9b07b44abcbb5548273995a17893cf3ff3e7f2
+
 diff --git a/drivers/media/platform/cix/dev/mvx_dev.c b/drivers/media/platform/cix/dev/mvx_dev.c
 --- a/drivers/media/platform/cix/dev/mvx_dev.c
 +++ b/drivers/media/platform/cix/dev/mvx_dev.c

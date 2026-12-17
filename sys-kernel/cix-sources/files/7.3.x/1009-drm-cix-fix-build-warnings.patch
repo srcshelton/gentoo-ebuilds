@@ -1,3 +1,7 @@
+Fix diagnostics in the CIX Linlon display update. The same build issues
+appear in Jianfeng Liu's CIX 6.18 patch 1009.
+https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780
+
 diff --git a/drivers/gpu/drm/cix/dptx/hdcp/hdcp2_tx_tmr.c b/drivers/gpu/drm/cix/dptx/hdcp/hdcp2_tx_tmr.c
 --- a/drivers/gpu/drm/cix/dptx/hdcp/hdcp2_tx_tmr.c
 +++ b/drivers/gpu/drm/cix/dptx/hdcp/hdcp2_tx_tmr.c

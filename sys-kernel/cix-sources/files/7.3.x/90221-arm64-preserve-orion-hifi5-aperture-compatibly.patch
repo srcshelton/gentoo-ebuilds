@@ -1,3 +1,6 @@
+Keep the HiFi5 memory exclusion compatible with conventional Orion boots
+and check for conflicts before the DSP can claim the aperture.
+
 diff --git a/arch/arm64/Kconfig.platforms b/arch/arm64/Kconfig.platforms
 --- a/arch/arm64/Kconfig.platforms
 +++ b/arch/arm64/Kconfig.platforms

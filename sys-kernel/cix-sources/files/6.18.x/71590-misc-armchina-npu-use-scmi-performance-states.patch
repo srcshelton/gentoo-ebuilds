@@ -1,3 +1,6 @@
+Translate the requested Sky1 NPU OPP to the associated SCMI performance
+state instead of relying on a clock rate alone.
+
 diff --git a/drivers/misc/armchina-npu/sky1/sky1.c b/drivers/misc/armchina-npu/sky1/sky1.c
 --- a/drivers/misc/armchina-npu/sky1/sky1.c
 +++ b/drivers/misc/armchina-npu/sky1/sky1.c

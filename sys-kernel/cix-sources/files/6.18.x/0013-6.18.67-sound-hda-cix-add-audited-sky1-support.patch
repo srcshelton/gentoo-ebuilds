@@ -1,3 +1,9 @@
+Adapt Jianfeng Liu's CIX patch 0013 for the Sky1 HDA controller. Keep the
+IPBLOQ register layout from Joakim Zhang's upstream support, with local
+DMA ownership and power management changes.
+https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
+https://github.com/torvalds/linux/commit/d91e9bd10125a9b0427420453b11f56228a6d6d0
+
 diff -ruN a/MAINTAINERS b/MAINTAINERS
 --- a/MAINTAINERS
 +++ b/MAINTAINERS

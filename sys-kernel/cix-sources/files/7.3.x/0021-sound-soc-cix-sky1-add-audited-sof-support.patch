@@ -1,3 +1,8 @@
+Adapt Jianfeng Liu's Sky1 SOF support (CIX 0021) to the in-tree DSP and
+ASoC interfaces. Keep the CIX I2S topology tokens in the public SOF
+header.
+https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
+
 diff --git a/MAINTAINERS b/MAINTAINERS
 --- a/MAINTAINERS
 +++ b/MAINTAINERS

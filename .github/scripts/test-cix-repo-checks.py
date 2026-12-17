@@ -123,6 +123,29 @@ PATCHES=( "${{FILESDIR}}"/shared.patch "${{FILESDIR}}"/{line}.x/local.patch )
         self.manifest()
         self.assertEqual(sorted(self.advisories(layout).splitlines()), sorted(expected))
 
+    def test_git_index_mail_import_and_binary_patch(self):
+        mail = f'From {"c" * 40} Mon Sep 17 00:00:00 2001\nFrom: Test\nSubject: Example\n\n'
+        text = self.git_diff({'a': 'a\n'}, {'a': 'new\n'})
+        binary = self.git_diff({'b': 'a\0b'}, {'b': 'b\0a'}, '--binary')
+        self.assertIn('GIT binary patch', binary)
+        path = PACKAGE / 'files/shared.patch'
+        self.write(path, mail + text + binary)
+        self.manifest()
+        self.assertEqual(self.advisories(layout), '')
+        self.write(path, binary + text)
+        self.manifest()
+        self.assertEqual(self.advisories(layout).count('Git index metadata'), 1)
+        # An index from a previous file cannot substitute for the missing IDs.
+        self.write(path, mail + text + ''.join(line for line in binary.splitlines(keepends=True)
+                                               if not line.startswith('index ')))
+        self.manifest()
+        self.assertIn('Git binary patch requires a full index', self.run_check(layout))
+
+    def test_git_index_headers_package(self):
+        self.write(Path('sys-kernel/cix-headers/files/example.patch'),
+                   self.git_diff({'a': 'a\n'}, {'a': 'changed\n'}))
+        self.assertIn('Git index metadata', self.advisories(layout))
+
     def test_git_index_text_outside_headers(self):
         data = self.git_diff(
             {'a': 'index abcd..ef01\nindex 0123..4567 100644\n'},
@@ -341,9 +364,16 @@ PATCHES=''')
         self.append_doc('`99999-no-longer-here.patch`')
         self.assertIn('documented local patch does not exist', self.run_check(markdown))
 
-    def test_missing_inventory_is_advisory(self):
-        self.write(self.doc, '`shared.patch`\n')
-        self.assertIn('active maintained patch missing from inventory: local.patch', self.advisories(markdown))
+    def test_patch_guide_distinguishes_same_named_backports(self):
+        guide = self.doc.with_name('PATCHES.md')
+        # A mention in README does not cover an omitted variant.
+        self.write(guide, '`shared.patch`\n| 6.18 | `6.18.x/local.patch` |\n')
+        self.assertIn('missing from inventory: 7.2.x/local.patch', self.advisories(markdown))
+        self.write(guide, '`shared.patch`\n| 6.18 | `6.18.x/local.patch` |\n'
+                          '| 7.2 | `7.2.x/local.patch` |\n')
+        self.assertEqual(self.advisories(markdown), '')
+        self.edit_ebuild('6.18.x/local.patch', '7.2.x/local.patch')
+        self.assertIn('check kernel versions for 7.2.x/local.patch: 6.18.62, 7.2.15', self.advisories(markdown))
 
     def test_local_links(self):
         for text in ('[broken](missing.md)', '[broken]: missing.md', '`sys-kernel/cix-sources/missing.py`'):

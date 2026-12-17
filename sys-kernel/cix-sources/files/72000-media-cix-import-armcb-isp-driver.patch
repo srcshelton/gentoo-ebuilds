@@ -1,3 +1,7 @@
+Import the CIX ArmCB image signal processor from P1 v2.0.0. Platform,
+V4L2, memory and runtime lifetime fixes follow separately.
+https://github.com/cixtech/cix_opensource__isp_driver/commit/3df10fc0fb44cc049094036d512a7c26282976f5
+
 diff --git a/drivers/media/platform/cix/Kbuild b/drivers/media/platform/cix/Kbuild
 --- a/drivers/media/platform/cix/Kbuild
 +++ b/drivers/media/platform/cix/Kbuild

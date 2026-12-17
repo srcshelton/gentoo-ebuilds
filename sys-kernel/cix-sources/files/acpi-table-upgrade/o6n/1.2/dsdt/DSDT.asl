@@ -22,6 +22,11 @@
  *
  * The replacement DefinitionBlock intentionally uses OEM revision 0x00010001
  * so Linux treats it as newer than the firmware 1.2 DSDT.
+ *
+ * Radxa platform source for the stock firmware described above:
+ * https://github.com/radxa/edk2-platforms/commit/cfa81cfc0fbdb72302e0e436fb42f6a01e84b9c1
+ * DP adapter ports and RCSU lengths follow the CIX Dsdt-Dpu.asl update:
+ * https://github.com/cixtech/cix_opensource__release__edk2-platforms/commit/e5cb70f632756654672c66e0c2628d501feffa2c
  */
 DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
 {

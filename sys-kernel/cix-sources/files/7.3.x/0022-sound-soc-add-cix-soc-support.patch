@@ -3,6 +3,10 @@ From: Jianfeng Liu <Jianfeng.Liu@cixtech.com>
 Date: Wed, 18 Mar 2026 14:29:42 +0800
 Subject: sound: soc: add cix soc support
 
+Source for the original Sky1 ASoC platform integration (CIX 0022). The
+downstream stream and DMA changes are separate.
+https://github.com/cixtech/cix-linux-main/commit/bc078a383042a6c14b05c56e12390e422f893088
+
 Signed-off-by: Jianfeng Liu <Jianfeng.Liu@cixtech.com>
 
 diff --git a/sound/soc/Kconfig b/sound/soc/Kconfig

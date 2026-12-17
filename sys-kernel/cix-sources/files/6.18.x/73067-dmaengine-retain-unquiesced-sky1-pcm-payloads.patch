@@ -12,7 +12,6 @@ the channel is still unresolved. This covers direct native DMA on the
 integrated controllers. It is not a hardware transaction fence.
 
 diff --git a/drivers/dma/arm-dma350.c b/drivers/dma/arm-dma350.c
-index 8fbf0b7..4a5556d 100644
 --- a/drivers/dma/arm-dma350.c
 +++ b/drivers/dma/arm-dma350.c
 @@ -8,6 +8,9 @@
@@ -578,7 +577,6 @@ index 8fbf0b7..4a5556d 100644
  MODULE_AUTHOR("Robin Murphy <robin.murphy@arm.com>");
  MODULE_DESCRIPTION("Arm DMA-350 driver");
 diff --git a/drivers/dma/dmaengine.c b/drivers/dma/dmaengine.c
-index fa2019d..c82f9ed 100644
 --- a/drivers/dma/dmaengine.c
 +++ b/drivers/dma/dmaengine.c
 @@ -474,6 +474,11 @@ static int dma_chan_get(struct dma_chan *chan)
@@ -670,7 +668,6 @@ index fa2019d..c82f9ed 100644
  }
  EXPORT_SYMBOL_GPL(dma_release_channel);
 diff --git a/include/linux/dmaengine.h b/include/linux/dmaengine.h
-index 99efe2b..30a9806 100644
 --- a/include/linux/dmaengine.h
 +++ b/include/linux/dmaengine.h
 @@ -431,6 +431,8 @@ enum dma_slave_buswidth {
@@ -709,7 +706,6 @@ index 99efe2b..30a9806 100644
  	struct list_head global_node;
  	struct dma_filter filter;
 diff --git a/include/sound/dmaengine_pcm.h b/include/sound/dmaengine_pcm.h
-index 9472f0a..c2f129b 100644
 --- a/include/sound/dmaengine_pcm.h
 +++ b/include/sound/dmaengine_pcm.h
 @@ -113,6 +113,11 @@ int snd_dmaengine_pcm_refine_runtime_hwparams(
@@ -760,7 +756,6 @@ index 9472f0a..c2f129b 100644
  	const struct snd_dmaengine_pcm_config *config;
  	struct snd_soc_component component;
 diff --git a/sound/core/pcm_dmaengine.c b/sound/core/pcm_dmaengine.c
-index f0c1750..3bfaaea 100644
 --- a/sound/core/pcm_dmaengine.c
 +++ b/sound/core/pcm_dmaengine.c
 @@ -173,7 +173,7 @@ static int dmaengine_pcm_prepare_and_submit(struct snd_pcm_substream *substream)
@@ -773,7 +768,6 @@ index f0c1750..3bfaaea 100644
  
  /**
 diff --git a/sound/soc/soc-generic-dmaengine-pcm.c b/sound/soc/soc-generic-dmaengine-pcm.c
-index a63e942..572e6b8 100644
 --- a/sound/soc/soc-generic-dmaengine-pcm.c
 +++ b/sound/soc/soc-generic-dmaengine-pcm.c
 @@ -3,7 +3,9 @@

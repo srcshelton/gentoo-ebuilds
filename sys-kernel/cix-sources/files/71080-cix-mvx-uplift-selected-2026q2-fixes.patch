@@ -1,3 +1,7 @@
+Adapt selected MVX fixes from the CIX 2026Q2 P1 v2.0.0 release to the
+local in-tree driver.
+https://github.com/cixtech/cix_opensource__vpu_driver/commit/c324a64674b0cc459548aee9a2bb1abcf794b4a4
+
 diff --git a/drivers/media/platform/cix/dev/mvx_dev.c b/drivers/media/platform/cix/dev/mvx_dev.c
 --- a/drivers/media/platform/cix/dev/mvx_dev.c
 +++ b/drivers/media/platform/cix/dev/mvx_dev.c

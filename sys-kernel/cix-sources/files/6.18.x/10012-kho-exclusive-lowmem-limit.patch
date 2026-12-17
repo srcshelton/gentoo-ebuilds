@@ -11,7 +11,6 @@ This does not make a partially occupied range available. Do not change
 other low allocators' contracts or relax any alignment requirement.
 ---
 diff --git a/kernel/liveupdate/kexec_handover.c b/kernel/liveupdate/kexec_handover.c
-index efd93e378f1476d7eed855388ca0e555d14acbbf..ada29c4d9854a1f26969cedd86447dc782d208ee 100644
 --- a/kernel/liveupdate/kexec_handover.c
 +++ b/kernel/liveupdate/kexec_handover.c
 @@ -569,6 +569,18 @@ static int __init kho_parse_scratch_size(char *p)

@@ -20,6 +20,9 @@
  *     OEM Revision     0x00000001 (1)
  *     Compiler ID      "INTL"
  *     Compiler Version 0x20200925 (538970405)
+ *
+ * Radxa platform source for the stock firmware described above:
+ * https://github.com/radxa/edk2-platforms/commit/cfa81cfc0fbdb72302e0e436fb42f6a01e84b9c1
  */
 DefinitionBlock ("", "SSDT", 2, "RADXA", "ORIONO6N", 0x00000002)
 {

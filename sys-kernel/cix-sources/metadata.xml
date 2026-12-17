@@ -2,8 +2,8 @@
 <!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
 <pkgmetadata>
 	<use>
-		<flag name="acpi-table-upgrade">Install supplemental ACPI profiles for board resources, thermal management and device discovery, including CPU cache topology on supported kernels. Select the matching board and firmware when configuring the kernel.</flag>
-		<flag name="acpi-table-upgrade-dsdt">Also install full ACPI profiles for supported boards and firmware, including replacement display, PCIe, USB and audio descriptions. O6N firmware 1.3 full support is best-effort on recent kernel trees.</flag>
+		<flag name="acpi-table-upgrade">Install supplemental ACPI profiles for board resources, thermal management and device discovery, including CPU cache topology. Select the matching board and firmware when configuring the kernel.</flag>
+		<flag name="acpi-table-upgrade-dsdt">Also install full ACPI profiles for supported boards and firmware, including replacement display, PCIe, USB and audio descriptions. O6N firmware 1.3 full support is best-effort.</flag>
 		<flag name="acpi-table-upgrade-iort-httu">Include PCIe SMMU hardware access and dirty-bit update attributes in the optional IORT for firmware-1.2 full profiles.</flag>
 		<flag name="acpi-table-upgrade-iort-msi">Include PCIe MSI interrupt translation mappings in the optional IORT for firmware-1.2 full profiles.</flag>
 		<flag name="experimental">Apply the experimental patch set on supported kernel versions, including alternate schedulers.</flag>

@@ -1,3 +1,6 @@
+Restrict direct NPU register access to callers with CAP_SYS_RAWIO and
+check the register width and range.
+
 diff --git a/drivers/misc/armchina-npu/aipu.c b/drivers/misc/armchina-npu/aipu.c
 --- a/drivers/misc/armchina-npu/aipu.c
 +++ b/drivers/misc/armchina-npu/aipu.c

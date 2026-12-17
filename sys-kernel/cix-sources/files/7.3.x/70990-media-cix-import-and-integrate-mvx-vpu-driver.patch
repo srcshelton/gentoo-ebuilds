@@ -1,3 +1,8 @@
+Adapt the CIX Linlon MVX driver distributed by Sky1-Linux in
+patches-rc/0015. Integrate it as amvx and include the V4L2 and VB2
+dependency fixes.
+https://github.com/Sky1-Linux/linux-sky1/commit/57e018a398248d7e5e4d798610df79a557c0629f
+
 diff --git a/drivers/media/platform/Kconfig b/drivers/media/platform/Kconfig
 --- a/drivers/media/platform/Kconfig
 +++ b/drivers/media/platform/Kconfig

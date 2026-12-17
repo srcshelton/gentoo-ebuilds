@@ -1,3 +1,7 @@
+Keep the actual SCMI performance provider alive while a client uses the
+power domain. Synchronize detach with provider removal and unwind failed
+attachments.
+
 diff --git a/drivers/firmware/arm_scmi/common.h b/drivers/firmware/arm_scmi/common.h
 --- a/drivers/firmware/arm_scmi/common.h
 +++ b/drivers/firmware/arm_scmi/common.h

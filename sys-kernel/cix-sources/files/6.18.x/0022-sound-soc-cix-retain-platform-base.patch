@@ -6,6 +6,10 @@ Retain the 0022 platform source from vendor bc078a3 for the maintained
 73050 and 73060 hardening series. The replacement vendor DP audio
 series changes the card and provider model.
 
+Source for the original Sky1 ASoC platform integration (CIX 0022). The
+downstream stream and DMA changes are separate.
+https://github.com/cixtech/cix-linux-main/commit/bc078a383042a6c14b05c56e12390e422f893088
+
 diff --git a/sound/soc/Kconfig b/sound/soc/Kconfig
 --- a/sound/soc/Kconfig
 +++ b/sound/soc/Kconfig
