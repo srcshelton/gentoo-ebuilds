@@ -1,3 +1,7 @@
+Translate MVX devfreq requests to SCMI performance levels through genpd.
+Check active transitions against provider state before reporting a new
+frequency.
+
 diff --git a/drivers/media/platform/cix/dev/mvx_dev.c b/drivers/media/platform/cix/dev/mvx_dev.c
 --- a/drivers/media/platform/cix/dev/mvx_dev.c
 +++ b/drivers/media/platform/cix/dev/mvx_dev.c

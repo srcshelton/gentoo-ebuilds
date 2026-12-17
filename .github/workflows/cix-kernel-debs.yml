@@ -1,26 +1,36 @@
-name: Build CIX kernel Debian packages
+name: Build and verify Orion kernels
 
 on:
   push:
+    branches: [master, cix-sources-dev]
     paths:
+      - ".github/**/*.md"
+      - ".github/Makefile"
       - ".github/fallbacks/cix-external-inputs/**"
       - ".github/scripts/**"
-      - ".github/workflows/cix-external-inputs.yml"
-      - ".github/workflows/cix-kernel-debs.yml"
+      - ".github/workflows/cix-*.yml"
+      - "sys-kernel/cix-headers/files/**"
+      - "eclass/kernel-2.eclass"
+      - "eclass/toolchain-funcs.eclass"
       - "sys-kernel/cix-sources/**"
   pull_request:
+    branches: [master, cix-sources-dev]
     paths:
+      - ".github/**/*.md"
+      - ".github/Makefile"
       - ".github/fallbacks/cix-external-inputs/**"
       - ".github/scripts/**"
-      - ".github/workflows/cix-external-inputs.yml"
-      - ".github/workflows/cix-kernel-debs.yml"
+      - ".github/workflows/cix-*.yml"
+      - "sys-kernel/cix-headers/files/**"
+      - "eclass/kernel-2.eclass"
+      - "eclass/toolchain-funcs.eclass"
       - "sys-kernel/cix-sources/**"
   workflow_dispatch:
     inputs:
-      publish_release:
-        description: "Create a draft GitHub Release containing the built .deb files"
-        required: false
+      packages:
         type: boolean
+        description: Assemble distribution packages for review (no release or tag)
+        required: false
         default: false
 
 concurrency:
@@ -40,21 +50,37 @@ env:
 
 jobs:
   discover:
-    name: Select latest cix-sources ebuilds
+    name: Select maintained cix-sources ebuilds
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     outputs:
+      build_required: ${{ steps.changes.outputs.build_required }}
       build_matrix: ${{ steps.matrix.outputs.build_matrix }}
       ubuntu_config_matrix: ${{ steps.matrix.outputs.ubuntu_config_matrix }}
       validation_matrix: ${{ steps.matrix.outputs.validation_matrix }}
     steps:
       - name: Check out overlay
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Select build work
+        id: changes
+        env:
+          CHANGE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 .github/scripts/cix-build-changes.py --base "${CHANGE_BASE}" --github-output "${GITHUB_OUTPUT}"
 
       - name: Build matrix
         id: matrix
         shell: bash
-        run: .github/scripts/discover-cix-matrix.py --github-output "${GITHUB_OUTPUT}"
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          args=()
+          if [[ $PACKAGES != true ]]; then
+            args+=(--o6-ssdt-qualification --o6n-full-qualification)
+          fi
+          .github/scripts/discover-cix-matrix.py "${args[@]}" --github-output "${GITHUB_OUTPUT}"
 
   preflight:
     name: Validate workflow helpers
@@ -86,6 +112,10 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Checkout's safe.directory entry lives under its temporary HOME.
+          # Trust this checkout in the container step's HOME as well.
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+
           python3 - <<'PY'
           from pathlib import Path
           import yaml
@@ -97,103 +127,32 @@ jobs:
                   raise SystemExit(f"{workflow}: missing jobs mapping")
               workflows[workflow] = parsed
 
-          expected_act_actions = {
-              (
-                  Path(".github/workflows/cix-external-inputs.yml"),
-                  "refresh",
-                  "Upload retained external inputs under act",
-              ): (
-                  "actions/upload-artifact@"
-                  "330a01c490aca151604b8cf639adc76d48f6c5d4"
-              ),
-              (
-                  Path(".github/workflows/cix-kernel-debs.yml"),
-                  "external-inputs",
-                  "Upload current-run external inputs under act",
-              ): (
-                  "actions/upload-artifact@"
-                  "330a01c490aca151604b8cf639adc76d48f6c5d4"
-              ),
-              (
-                  Path(".github/workflows/cix-kernel-debs.yml"),
-                  "ubuntu-configs",
-                  "Download retained external inputs under act",
-              ): (
-                  "actions/download-artifact@"
-                  "37930b1c2abaa49bbe596cd826c3c89aef350131"
-              ),
-              (
-                  Path(".github/workflows/cix-kernel-debs.yml"),
-                  "ubuntu-configs",
-                  "Upload frozen Ubuntu configs under act",
-              ): (
-                  "actions/upload-artifact@"
-                  "330a01c490aca151604b8cf639adc76d48f6c5d4"
-              ),
-              (
-                  Path(".github/workflows/cix-kernel-debs.yml"),
-                  "build",
-                  "Download frozen Ubuntu arm64 configs under act",
-              ): (
-                  "actions/download-artifact@"
-                  "37930b1c2abaa49bbe596cd826c3c89aef350131"
-              ),
-              (
-                  Path(".github/workflows/cix-kernel-debs.yml"),
-                  "build",
-                  "Download retained external metadata under act",
-              ): (
-                  "actions/download-artifact@"
-                  "37930b1c2abaa49bbe596cd826c3c89aef350131"
-              ),
-              (
-                  Path(".github/workflows/cix-kernel-debs.yml"),
-                  "build",
-                  "Upload Debian package artifact under act",
-              ): (
-                  "actions/upload-artifact@"
-                  "330a01c490aca151604b8cf639adc76d48f6c5d4"
-              ),
-              (
-                  Path(".github/workflows/cix-kernel-debs.yml"),
-                  "assemble",
-                  "Download variant packages under act",
-              ): (
-                  "actions/download-artifact@"
-                  "37930b1c2abaa49bbe596cd826c3c89aef350131"
-              ),
-              (
-                  Path(".github/workflows/cix-kernel-debs.yml"),
-                  "assemble",
-                  "Upload assembled packages under act",
-              ): (
-                  "actions/upload-artifact@"
-                  "330a01c490aca151604b8cf639adc76d48f6c5d4"
-              ),
+          # Official act's local artifact server still needs upload v5 and download v7.
+          local = {
+              "actions/upload-artifact": "330a01c490aca151604b8cf639adc76d48f6c5d4",
+              "actions/download-artifact": "37930b1c2abaa49bbe596cd826c3c89aef350131",
           }
-          for (
-              workflow,
-              job_name,
-              step_name,
-          ), expected_action in expected_act_actions.items():
-              steps = workflows[workflow]["jobs"][job_name]["steps"]
-              matches = [step for step in steps if step.get("name") == step_name]
-              if len(matches) != 1:
-                  raise SystemExit(
-                      f"{workflow}: expected one {step_name!r} step in {job_name}"
-                  )
-              step = matches[0]
-              if step.get("uses") != expected_action:
-                  raise SystemExit(
-                      f"{workflow}: {step_name!r} must remain pinned to "
-                      f"{expected_action} until the linked act artifact-server "
-                      "issues are fixed"
-                  )
-              expected_condition = "$" + "{{ env.ACT == 'true' }}"
-              if step.get("if") != expected_condition:
-                  raise SystemExit(
-                      f"{workflow}: {step_name!r} must be restricted to act"
-                  )
+          import re
+          for workflow, config in workflows.items():
+              for job, spec in config["jobs"].items():
+                  pairs = {}
+                  for step in spec.get("steps", []):
+                      if "uses" not in step:
+                          continue
+                      action, _, pin = step["uses"].partition("@")
+                      if not re.fullmatch("[0-9a-f]{40}", pin):
+                          raise SystemExit(f"{workflow}: unpinned {action}")
+                      if action not in local:
+                          continue
+                      condition = step.get("if", "")
+                      offline = pin == local[action]
+                      guard = "env.ACT == 'true'" if offline else "env.ACT != 'true'"
+                      if guard not in condition:
+                          raise SystemExit(f"{workflow}: check {action} act guard or compatibility pin")
+                      key = (action, condition.replace(guard, "ACT"), yaml.safe_dump(step["with"]))
+                      pairs[key] = pairs.get(key, 0) + (1 if offline else -1)
+                  if any(pairs.values()):
+                      raise SystemExit(f"{workflow}: missing or inconsistent act artifact fallback in {job}")
 
           package = Path("sys-kernel/cix-sources")
           for ebuild in package.glob("cix-sources-*.ebuild"):
@@ -210,21 +169,16 @@ jobs:
               raise SystemExit("Manifest retains the removed Sky1 archive")
           PY
 
-          bash -n \
+          for input in .github/scripts/*.sh .github/scripts/cix-{sources,headers}/*.sh \
+              sys-kernel/cix-{headers,sources}/*.ebuild; do
+            bash -n "$input"
+          done
+          shellcheck -x \
             .github/scripts/fetch-ubuntu-configs.sh \
             .github/scripts/restore-cix-external-inputs.sh \
             .github/scripts/validate-cix-configs.sh \
             .github/scripts/cix-headers/validate-cix-headers.sh \
-            .github/scripts/cix-sources/create-patched-kernel.sh \
-            .github/scripts/cix-sources/validate-cix-uapi.sh
-          bash -n \
-            sys-kernel/cix-headers/cix-headers-*.ebuild \
-            sys-kernel/cix-sources/cix-sources-*.ebuild
-          shellcheck \
-            .github/scripts/fetch-ubuntu-configs.sh \
-            .github/scripts/restore-cix-external-inputs.sh \
-            .github/scripts/validate-cix-configs.sh \
-            .github/scripts/cix-headers/validate-cix-headers.sh \
+            .github/scripts/cix-sources/qualify-usb-arm64.sh \
             .github/scripts/cix-sources/create-patched-kernel.sh \
             .github/scripts/cix-sources/validate-cix-uapi.sh
           python3 -m py_compile \
@@ -237,8 +191,20 @@ jobs:
             .github/scripts/test-kconfig-update.py \
             .github/scripts/validate-cix-external-inputs.py \
             sys-kernel/cix-sources/files/kconfig_update.py
+          python3 -m py_compile .github/scripts/cix_repo.py \
+            .github/scripts/check-cix-patch-layout.py \
+            .github/scripts/check-markdown-staleness.py \
+            .github/scripts/cix-build-changes.py \
+            .github/scripts/test-cix-repo-checks.py
+          python3 .github/scripts/test-cix-repo-checks.py
+          python3 .github/scripts/test-cix-smmu-mappings.py
+          python3 .github/scripts/test-cix-vendor-freshness.py
+          python3 .github/scripts/check-cix-patch-layout.py
+          python3 .github/scripts/check-markdown-staleness.py
+          python3 .github/scripts/cix-sources/test-patch-policy.py
           python3 .github/scripts/test-kconfig-update.py
           python3 .github/scripts/test-cix-external-inputs.py
+          python3 .github/scripts/cix-sources/test-strict-iasl.py
           python3 .github/scripts/test-cix-deb-packaging.py
           .github/scripts/validate-cix-external-inputs.py \
             .github/fallbacks/cix-external-inputs
@@ -254,105 +220,14 @@ jobs:
             --work-dir "${external_input_test}/work"
           rm -rf "${external_input_test}"
 
-          matrix_json=$(mktemp)
-          trap 'rm -f "${matrix_json}"' EXIT
-          .github/scripts/discover-cix-matrix.py > "${matrix_json}"
-          python3 - "${matrix_json}" <<'PY'
-          import json
-          import sys
-
-          with open(sys.argv[1], encoding="utf-8") as matrix_file:
-              matrices = json.load(matrix_file)
-
-          versions = {
-              entry["line"]: entry["version"]
-              for entry in matrices["validation"]["include"]
-          }
-          expected_seeds = {
-              "6.18": "6.17",
-              "7.2": "7.0",
-          }
-          expected_artifacts = {
-              "6.17": "cix-ubuntu-config-6.17",
-              "7.0": "cix-ubuntu-config-7.0",
-          }
-          validation_seeds = {
-              entry["line"]: entry["ubuntu_config_seed"]
-              for entry in matrices["validation"]["include"]
-          }
-          if versions.keys() != expected_seeds.keys():
-              raise SystemExit(f"unexpected retained lines: {versions}")
-          if validation_seeds != expected_seeds:
-              raise SystemExit(
-                  f"unexpected Ubuntu config seed mapping: {validation_seeds}"
-              )
-
-          build = matrices["build"]["include"]
-          signatures = {
-              (
-                  entry["line"],
-                  entry["board_profile"],
-                  entry["firmware"],
-                  entry["config_flavour"],
-              )
-              for entry in build
-          }
-          if len(build) != 16 or len(signatures) != 16:
-              raise SystemExit("build matrix does not cover every board/profile/flavour")
-          if any(
-              entry["ubuntu_config_seed"] != expected_seeds[entry["line"]]
-              or entry["ubuntu_config_artifact"]
-              != expected_artifacts[entry["ubuntu_config_seed"]]
-              for entry in build
-          ):
-              raise SystemExit(
-                  "build matrix has an inconsistent Ubuntu config seed/artifact"
-              )
-
-          ubuntu_configs = matrices["ubuntu_config"]["include"]
-          expected_configs = [
-              {
-                  "seed": "6.17",
-                  "artifact": "cix-ubuntu-config-6.17",
-                  "consumers": "6.18",
-              },
-              {
-                  "seed": "7.0",
-                  "artifact": "cix-ubuntu-config-7.0",
-                  "consumers": "7.2",
-              },
-          ]
-          if ubuntu_configs != expected_configs:
-              raise SystemExit(
-                  f"unexpected Ubuntu config export matrix: {ubuntu_configs}"
-              )
-          print("retained CIX source lines:", versions)
-          print("Ubuntu adjacent config seeds:", validation_seeds)
-          PY
-
-          upstream_versions=$(mktemp)
-          trap 'rm -f "${matrix_json}" "${upstream_versions}"' EXIT
-          python3 - "${upstream_versions}" <<'PY'
-          import json
-          import sys
-          from pathlib import Path
-
-          names = [
-              {"name": path.name.replace("cix-sources-", "gentoo-sources-")}
-              for path in Path("sys-kernel/cix-sources").glob(
-                  "cix-sources-*.ebuild"
-              )
-          ]
-          Path(sys.argv[1]).write_text(json.dumps(names), encoding="utf-8")
-          PY
-          .github/scripts/check-cix-source-versions.py \
-            --upstream-json "${upstream_versions}"
-
   external-inputs:
     name: Prepare last-known-good external workflow inputs
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
-    needs: preflight
+    needs: [preflight, discover]
+    # Both long-lived branches run source/configuration checks on push.
+    # Build images on PRs and explicit runs before publishing the same commit.
+    if: github.event_name != 'push' && needs.discover.outputs.build_required == 'true'
     steps:
       - name: Check out overlay
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -367,7 +242,7 @@ jobs:
 
       - name: Upload current-run external inputs
         if: ${{ env.ACT != 'true' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cix-external-inputs
           path: ${{ runner.temp }}/cix-external-inputs
@@ -408,7 +283,7 @@ jobs:
 
       - name: Download retained external inputs
         if: ${{ env.ACT != 'true' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cix-external-inputs
           path: ${{ runner.temp }}/cix-external-inputs
@@ -483,7 +358,7 @@ jobs:
                   f"- Resolved commit date: `{metadata['resolved_commit_date']}`\n"
               )
               summary.write(
-                  f"- Declared adjacent seed: `{metadata['declared_seed']}` "
+                  f"- Declared seed: `{metadata['declared_seed']}` "
                   f"(source `{metadata['source_kernel_version']}`)\n"
               )
               summary.write(
@@ -500,7 +375,7 @@ jobs:
 
       - name: Upload frozen Ubuntu configs
         if: ${{ env.ACT != 'true' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}
           path: artifacts/ubuntu-configs/${{ matrix.seed }}
@@ -522,6 +397,7 @@ jobs:
           retention-days: 14
 
   source-validation:
+    if: needs.discover.outputs.build_required == 'true'
     name: Validate ${{ matrix.version }} CIX configs
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
@@ -591,7 +467,7 @@ jobs:
           set -euo pipefail
 
           case "${KERNEL_LINE}" in
-            7.2)
+            7.3)
               version=23.1.0-rc3
               sha256=85fda70d68d80d2c88408dbabc6fc98a5d1bbe722a1cabec6238d6b1de6d41a3
               ;;
@@ -642,10 +518,80 @@ jobs:
             --distdir "${distdir}" \
             "${KERNEL_EBUILD}" \
             "${uapi_preimage_dir}"
+          if [[ ${KERNEL_LINE} == 6.18 || ${KERNEL_LINE} == 7.3 ]]; then
+            python3 .github/scripts/cix-sources/test-linlondp-acpi-components.py "${source_dir}"
+            python3 .github/scripts/test-cix-dpu-sequencing.py \
+              --kernel-tree "${source_dir}" --work-dir "${work_root}/dpu-tests"
+            python3 .github/scripts/test-cix-trm-restrictions.py \
+              --kernel-tree "${source_dir}" --work-dir "${work_root}/trm-tests"
+            python3 .github/scripts/cix-sources/test-usb-resume.py "${source_dir}" "${KERNEL_LINE}"
+            python3 .github/scripts/cix-sources/test-camera-clkt.py "${source_dir}"
+            python3 .github/scripts/cix-sources/test-sensor-supplies.py "${source_dir}"
+          fi
+
+          if grep -Fq '/70204-drm-cix-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-dptx-adapter.py "${source_dir}"
+          fi
+
+          if grep -Fq '/70205-drm-cix-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-dptx-hpd.py "${source_dir}"
+          fi
+
+          if grep -Fq '/40053-pinctrl-acpi-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-pinctrl-config-path.py "${source_dir}"
+          fi
+
+          if grep -Fq '/73068-asoc-cix-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-dma350-request.py \
+              "${source_dir}/drivers/dma/arm-dma350.c" "${source_dir}/drivers/dma/dmaengine.c"
+            python3 .github/scripts/cix-sources/test-dma350-pcm.py "${source_dir}"
+            python3 .github/scripts/cix-sources/test-dma350-fifo.py "${source_dir}"
+          fi
+
+          if grep -Fq '/73069-dmaengine-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-dma350-mem-client.py "${source_dir}"
+          fi
+
+          if grep -Fq '/30222-dmaengine-arm-dma350-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-dma350-final-release.py "${source_dir}/drivers/dma/arm-dma350.c"
+          fi
+
+          if grep -Fq '/30221-dmaengine-arm-dma350-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-dma350-direct-irq.py "${source_dir}/drivers/dma/arm-dma350.c"
+          fi
+
+          if grep -Fq '/30220-dmaengine-arm-dma350-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/test-cix-dma350-channel-admission.py \
+              "${source_dir}/drivers/dma/arm-dma350.c"
+          fi
+
+          if grep -Eq '/(80021-rtw89-|80036-r8126-)' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-realtek-mmio.py "${source_dir}"
+          fi
+
+          if grep -Fq '/30129a-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-sky1-thermal.py "${source_dir}"
+          fi
+
+          if grep -Fq '/30126c-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-orion-acpi-firmware-veto.py "${source_dir}"
+          fi
+
+          if grep -Fq -- '-arm64-preserve-orion-hifi5-aperture-compatibly.patch' "${KERNEL_EBUILD}"; then
+            cc -std=gnu11 -Wall -Wextra -Werror -I"${source_dir}/include" \
+              .github/scripts/cix-sources/test-orion-hifi5-policy.c -o "${work_root}/test-orion-hifi5"
+            "${work_root}/test-orion-hifi5"
+            python3 .github/scripts/cix-sources/test-orion-hifi5-dt.py "${source_dir}"
+          fi
+
+          if grep -Fq '60065-usb-cdns3-sky1-keep-wrapper-powered-for-bound-child-at-shutdown.patch' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-usb-sky1-shutdown.py "${source_dir}"
+          fi
+
           expected_uapi=()
-          [[ ${KERNEL_LINE} != 7.2 ]] || expected_uapi=(
-            sys-kernel/cix-headers/files/7.1-cix-sof-topology-tokens.patch
-          )
+          if [[ ${KERNEL_LINE} == 7.3 ]]; then
+            expected_uapi=(sys-kernel/cix-headers/files/7.1-cix-sof-topology-tokens.patch)
+          fi
           .github/scripts/cix-sources/validate-cix-uapi.sh \
             "${uapi_preimage_dir}" \
             "${source_dir}" \
@@ -660,9 +606,9 @@ jobs:
             "${NPU_ABI}"
 
   build:
-    name: Build ${{ matrix.version }} ${{ matrix.board_profile }} ${{ matrix.config_flavour }} firmware ${{ matrix.firmware }} debs
+    name: Build ${{ matrix.version }} ${{ matrix.board_package }} debs
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 180
+    timeout-minutes: 240
     needs:
       - discover
       - external-inputs
@@ -693,19 +639,19 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Reclaim runner disk space
-        uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
+        uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
-          tool-cache: true
+          preinstalled-runtimes: true
           android: true
           dotnet: true
           haskell: true
           large-packages: true
           docker-images: true
-          swap-storage: true
+          swap-storage: true # defaults to false since v2.0.0
 
       - name: Download frozen Ubuntu arm64 configs
         if: ${{ env.ACT != 'true' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ matrix.ubuntu_config_artifact }}
           path: ${{ runner.temp }}/ubuntu-config-${{ matrix.ubuntu_config_seed }}
@@ -723,7 +669,7 @@ jobs:
 
       - name: Download retained external metadata
         if: ${{ env.ACT != 'true' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cix-external-inputs
           path: ${{ runner.temp }}/cix-external-inputs
@@ -835,31 +781,22 @@ jobs:
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
 
-      - name: Install current ACPICA iasl
+      - name: Install selected ACPICA iasl
         shell: bash
         run: |
           set -euo pipefail
 
-          read -r acpica_url acpica_archive < <(
-            python3 - \
-              "${RUNNER_TEMP}/cix-external-inputs/acpica/latest-release.json" <<'PY'
-          import json
-          import re
+          acpica_source=$(PYTHONPATH=.github/scripts python3 - \
+            "${RUNNER_TEMP}/cix-external-inputs" <<'PY'
           import sys
+          from pathlib import Path
 
-          with open(sys.argv[1], encoding="utf-8") as release_file:
-              release = json.load(release_file)
+          from cix_external_inputs import acpica_source
 
-          for asset in release.get("assets", []):
-              if re.fullmatch(r"acpica-unix-\d{8}\.tar\.gz", asset.get("name", "")):
-                  print(asset["browser_download_url"], asset["name"])
-                  break
-          else:
-              raise SystemExit(1)
+          print(*acpica_source(Path(sys.argv[1])))
           PY
           )
-          acpica_version="${acpica_archive#acpica-unix-}"
-          acpica_version="${acpica_version%.tar.gz}"
+          read -r acpica_version acpica_archive acpica_url <<< "${acpica_source}"
 
           echo "Building ACPICA iasl ${acpica_version}"
           curl -fL --retry 5 --retry-connrefused --connect-timeout 30 \
@@ -889,7 +826,9 @@ jobs:
           rm -rf "${work_root}"
           mkdir -p "${build_dir}"
 
-          .github/scripts/cix-sources/create-patched-kernel.sh \
+          PATH="${GITHUB_WORKSPACE}/.github/scripts/cix-sources/strict-iasl:${PATH}" \
+            CIX_REAL_IASL=/usr/local/bin/iasl \
+            .github/scripts/cix-sources/create-patched-kernel.sh \
             --force \
             --compile-acpi-tables \
             --acpi-table-profile "${ACPI_TABLE_UPGRADE_MODE}" \
@@ -899,6 +838,11 @@ jobs:
             --distdir "${work_root}/distfiles" \
             "${KERNEL_EBUILD}" \
             "${source_dir}"
+
+          if [[ $BOARD_PROFILE == o6-acpi && $FIRMWARE_PROFILE == 1.2 &&
+                $KERNEL_CONFIG_FLAVOUR == generic ]] && grep -Fq '/30126f-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-orion-acpi-firmware-veto.py --archives "${source_dir}"
+          fi
 
           acpi_table_upgrade_initramfs_source=""
           if [[ "${BOARD_PROFILE}" == "o6-acpi" || "${BOARD_PROFILE}" == "o6n-acpi" ]]; then
@@ -949,10 +893,8 @@ jobs:
           kernel_line = sys.argv[4]
           flavour = sys.argv[5]
           summary_path = Path(sys.argv[6])
-          expected_seed_by_line = {
-              "6.18": "6.17",
-              "7.2": "7.0",
-          }
+          sys.path.insert(0, ".github/scripts")
+          from cix_repo import UBUNTU_CONFIG_SEED_BY_LINE as expected_seed_by_line
 
           if expected_seed_by_line.get(kernel_line) != expected_seed:
               raise SystemExit(
@@ -1014,9 +956,18 @@ jobs:
             --hardware-profile full
             --cix-patches yes
             --with-npu
+            --with-edp
             --require-npu-abi "${NPU_ABI}"
             --apply
           )
+          # The Ubuntu seed predates the split of resctrl from the MPAM driver.
+          # Building the filesystem leaves allocation policy to the administrator.
+          if [[ ${KERNEL_LINE} == 7.3 ]]; then
+            kconfig_update_args+=(--mpam on)
+          fi
+          if grep -Fq -- '-arm64-preserve-orion-hifi5-aperture-compatibly.patch' "${KERNEL_EBUILD}"; then
+            kconfig_update_args+=(--enable-hifi5-dsp xaf)
+          fi
           if [[ -n "${acpi_table_upgrade_initramfs_source}" ]]; then
             kconfig_update_args+=(
               --firmware "${FIRMWARE_PROFILE}"
@@ -1030,6 +981,8 @@ jobs:
             "${build_dir}/.config"
 
           "${source_dir}/scripts/config" --file "${build_dir}/.config" \
+            --disable ARM_SCMI_RAW_MODE_SUPPORT \
+            --disable ARM_SCMI_RAW_MODE_SUPPORT_COEX \
             --disable DEBUG_INFO \
             --disable DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT \
             --disable DEBUG_INFO_DWARF4 \
@@ -1089,8 +1042,53 @@ jobs:
               ;;
           esac
 
+          guards=()
+          board=${BOARD_PROFILE%%-*}
+          for family in 12 13; do
+            for model in O6 O6N; do
+              guards+=("ACPI_CIX_${model}_FW${family}_UPGRADE_GUARD"
+                       "ACPI_CIX_${model}_FW${family}_SUPPLEMENTAL_GUARD")
+            done
+          done
+          case "${ACPI_TABLE_UPGRADE_MODE}" in
+            dsdt) kind=UPGRADE ;;
+            ssdt) kind=SUPPLEMENTAL ;;
+            *) echo "::error::Unknown packaged ACPI mode" >&2; exit 1 ;;
+          esac
+          expected_guard="ACPI_CIX_${board^^}_FW${FIRMWARE_PROFILE/./}_${kind}_GUARD"
+          require_config 'CONFIG_ACPI_CIX_ORION_NATIVE_GUARD=y'
+          require_config 'CONFIG_CRYPTO_LIB_SHA256=y'
+          require_config "CONFIG_${expected_guard}=y"
+          for guard in "${guards[@]}"; do
+            if [[ "${guard}" != "${expected_guard}" ]]; then
+              reject_enabled_config "${guard}"
+            fi
+          done
+
+          if [[ ${KERNEL_LINE} == 7.3 ]]; then
+            require_config 'CONFIG_ARM64_MPAM=y'
+            require_config 'CONFIG_ACPI_MPAM=y'
+            require_config 'CONFIG_ARM64_MPAM_DRIVER=y'
+            require_config 'CONFIG_RESCTRL_FS=y'
+            require_config 'CONFIG_ARM64_MPAM_RESCTRL_FS=y'
+          fi
+
+          if grep -Fq '30126b-acpi-honor-orion-firmware-veto.patch' "${KERNEL_EBUILD}"; then
+            require_config "CONFIG_INITRAMFS_SOURCE=\"${acpi_table_upgrade_initramfs_source}\""
+            require_config 'CONFIG_ACPI_CIX_ORION_PACKAGED_UPGRADE=y'
+          fi
+
+          if grep -Fq -- '-arm64-preserve-orion-hifi5-aperture-compatibly.patch' "${KERNEL_EBUILD}"; then
+            require_config 'CONFIG_CIX_DSP_RPROC=m'
+            if [[ ${KERNEL_LINE} == 7.3 ]]; then
+              require_config 'CONFIG_CIX_HIFI5_FIRMWARE_XAF=y'
+              reject_enabled_config SND_SOC_SOF_CIX_SKY1
+            fi
+          fi
+
           for expected in \
             CONFIG_ARCH_CIX=y \
+            CONFIG_CIX_ORION_HIFI5_EARLY_RESERVE=y \
             "CONFIG_${board_symbol}=y" \
             CONFIG_CIX_RADXA_ORION_ACPI=y \
             CONFIG_CIX_RADXA_ESSENTIAL=y \
@@ -1132,6 +1130,8 @@ jobs:
           # Both states provide the required userspace governor.
           require_enabled_config DEVFREQ_GOV_USERSPACE
           for symbol in \
+            PWM_SKY1 \
+            BACKLIGHT_PWM \
             REGULATOR_FIXED_VOLTAGE \
             MEDIA_SUPPORT \
             VIDEO_DEV \
@@ -1139,6 +1139,8 @@ jobs:
             require_enabled_config "${symbol}"
           done
           for symbol in \
+            ARM_SCMI_RAW_MODE_SUPPORT \
+            ARM_SCMI_RAW_MODE_SUPPORT_COEX \
             "${opposite_board_symbol}" \
             CIX_RADXA_ORION_DT \
             ARMCHINA_NPU_ARCH_V1 \
@@ -1186,9 +1188,20 @@ jobs:
             package_root="$(mktemp -d "${RUNNER_TEMP}/linux-image-deb.XXXXXX")"
             dpkg-deb -R "${image_deb}" "${package_root}"
 
-            install -D -m 0755 \
+            if grep -Fq -- '-arm64-preserve-orion-hifi5-aperture-compatibly.patch' "${KERNEL_EBUILD}"; then
+              if ! find "${package_root}" -type f -path '*/lib/modules/*/kernel/drivers/remoteproc/cix_dsp_rproc.ko*' -print -quit | grep -q .; then
+                echo "::error::Missing XAF remoteproc module in ${image_deb}" >&2
+                exit 1
+              fi
+            fi
+
+            image_package="$(dpkg-deb -f "${image_deb}" Package)"
+            [[ $image_package == linux-image-* && $image_package != */* ]]
+            install -D -m 0644 \
               "${GITHUB_WORKSPACE}/sys-kernel/cix-sources/files/kconfig_update.py" \
-              "${package_root}/usr/local/bin/kconfig_update.py"
+              "${package_root}/usr/share/${image_package}/kconfig_update.py"
+            install -Dm644 -t "${package_root}/usr/share/doc/${image_package}" \
+              "${GITHUB_WORKSPACE}/sys-kernel/cix-sources/files/"{README,PATCHES,ACPI_TABLE_UPGRADE}.md
 
             python3 - "${package_root}/DEBIAN/control" <<'PY'
           import sys
@@ -1260,11 +1273,41 @@ jobs:
           test -n "$(find "${artifact_dir}" -maxdepth 1 -type f -name "linux-image-*cix-${BOARD_PACKAGE}*.deb" -print -quit)"
           test -n "$(find "${artifact_dir}" -maxdepth 1 -type f -name "linux-headers-*cix-${BOARD_PACKAGE}*.deb" -print -quit)"
 
+          (
+            cd "${artifact_dir}"
+            sha256sum -- *.deb > SHA256SUMS
+            sha256sum -c SHA256SUMS
+            if [[ ${{ inputs.packages || false }} != true ]]; then rm -- *.deb; fi
+          )
+
           rm -rf "${source_dir}" "${build_dir}" "${work_root}"
 
-      - name: Upload Debian package artifact
+      - name: Upload package checksums
         if: ${{ env.ACT != 'true' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cix-kernel-checksums-${{ matrix.version }}-${{ matrix.board_package }}
+          path: artifacts/${{ matrix.version }}-${{ matrix.board_package }}/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload package checksums under act
+        if: ${{ env.ACT == 'true' }}
+        # https://github.com/nektos/act/issues/6021
+        # https://github.com/nektos/act/pull/6099
+        # https://github.com/nektos/act/issues/6022
+        # https://github.com/nektos/act/issues/6114
+        # https://github.com/nektos/act/pull/6115
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: cix-kernel-checksums-${{ matrix.version }}-${{ matrix.board_package }}
+          path: artifacts/${{ matrix.version }}-${{ matrix.board_package }}/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload Debian package artifact
+        if: ${{ inputs.packages && env.ACT != 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cix-kernel-build-${{ matrix.version }}-${{ matrix.board_package }}
           path: artifacts/${{ matrix.version }}-${{ matrix.board_package }}/*.deb
@@ -1272,7 +1315,7 @@ jobs:
           retention-days: 7
 
       - name: Upload Debian package artifact under act
-        if: ${{ env.ACT == 'true' }}
+        if: ${{ inputs.packages && env.ACT == 'true' }}
         # https://github.com/nektos/act/issues/6021
         # https://github.com/nektos/act/pull/6099
         # https://github.com/nektos/act/issues/6022
@@ -1286,13 +1329,11 @@ jobs:
           retention-days: 7
 
   assemble:
+    if: inputs.packages
     name: Share common headers and verify userspace packages
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     needs: [discover, build]
-    permissions:
-      contents: read
-      actions: write
     env:
       BUILD_MATRIX: ${{ needs.discover.outputs.build_matrix }}
     steps:
@@ -1301,7 +1342,7 @@ jobs:
 
       - name: Download variant packages
         if: ${{ env.ACT != 'true' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: package-inputs
           pattern: cix-kernel-build-*
@@ -1310,7 +1351,7 @@ jobs:
 
       - name: Download variant packages under act
         if: ${{ env.ACT == 'true' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v6
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           path: package-inputs
           pattern: cix-kernel-build-*
@@ -1328,12 +1369,13 @@ jobs:
             --output-dir artifacts/packages \
             --work-dir "${work_parent}/packages" \
             --matrix "${work_parent}/matrix.json"
+          (cd artifacts/packages && sha256sum -- *.deb package-sharing.json > SHA256SUMS && sha256sum -c SHA256SUMS)
           cat artifacts/packages/package-sharing.json >> "${GITHUB_STEP_SUMMARY}"
           rm -rf "${work_parent}" package-inputs
 
       - name: Upload assembled packages
         if: ${{ env.ACT != 'true' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cix-kernel-debs
           path: artifacts/packages/*
@@ -1348,43 +1390,3 @@ jobs:
           path: artifacts/packages/*
           if-no-files-found: error
           retention-days: 7
-
-      - name: Remove intermediate variant artifacts after successful assembly
-        if: ${{ env.ACT != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          artifact_ids=$(gh api --paginate \
-            "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" \
-            --jq '.artifacts[] | select(.name | startswith("cix-kernel-build-")) | .id')
-          while IFS= read -r artifact_id; do
-            [[ -n "${artifact_id}" ]] || continue
-            gh api --method DELETE \
-              "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}"
-          done <<< "${artifact_ids}"
-
-  release:
-    name: Create draft release
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
-    needs: assemble
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
-    permissions:
-      contents: write
-    steps:
-      - name: Download built package artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          path: release-assets
-          name: cix-kernel-debs
-
-      - name: Create draft GitHub Release
-        uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3
-        with:
-          tag_name: cix-kernel-debs-${{ github.run_number }}
-          name: CIX kernel Debian packages ${{ github.run_number }}
-          draft: true
-          fail_on_unmatched_files: true
-          files: release-assets/*.deb

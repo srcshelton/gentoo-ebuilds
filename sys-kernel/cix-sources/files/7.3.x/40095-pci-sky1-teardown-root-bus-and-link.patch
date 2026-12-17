@@ -1,0 +1,22 @@
+Stop Sky1 PCIe link training after failed host setup or after upstream root-bus
+removal, before freeing the ECAM mapping.
+
+diff --git a/drivers/pci/controller/cadence/pci-sky1.c b/drivers/pci/controller/cadence/pci-sky1.c
+--- a/drivers/pci/controller/cadence/pci-sky1.c
++++ b/drivers/pci/controller/cadence/pci-sky1.c
+@@ -205,6 +205,7 @@ static int sky1_pcie_probe(struct platform_device *pdev)
+ 
+ 	ret = cdns_pcie_hpa_host_setup(rc);
+ 	if (ret < 0) {
++		cdns_pcie_stop_link(cdns_pcie);
+ 		pci_ecam_free(pcie->cfg);
+ 		return ret;
+ 	}
+@@ -225,6 +226,7 @@ static void sky1_pcie_remove(struct platform_device *pdev)
+ 
+ 	rc = container_of(pcie->cdns_pcie, struct cdns_pcie_rc, pcie);
+ 	cdns_pcie_hpa_host_disable(rc);
++	cdns_pcie_stop_link(pcie->cdns_pcie);
+ 
+ 	pci_ecam_free(pcie->cfg);
+ }

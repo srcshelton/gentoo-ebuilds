@@ -1,0 +1,80 @@
+Subject: [PATCH 2/2] kho: use an exclusive low-memory end for counting and placement
+
+ARM64 publishes the last address as arm64_dma_phys_limit - 1. The
+memblock size and search helpers take the first excluded address.
+Passing 0xffffffff prevents an otherwise exact allocation of 512 MiB
+at 0xe0000000. Apply the conversion once to each use, saturate rather
+than wrap, and keep tiny limits away from memblock's special sentinels.
+Include effective size and end on allocation failure.
+
+This does not make a partially occupied range available. Do not change
+other low allocators' contracts or relax any alignment requirement.
+---
+diff --git a/kernel/liveupdate/kexec_handover.c b/kernel/liveupdate/kexec_handover.c
+--- a/kernel/liveupdate/kexec_handover.c
++++ b/kernel/liveupdate/kexec_handover.c
+@@ -569,6 +569,18 @@ static int __init kho_parse_scratch_size(char *p)
+ }
+ early_param("kho_scratch", kho_parse_scratch_size);
+ 
++/*
++ * ARCH_LOW_ADDRESS_LIMIT is the last address, whereas memblock counts
++ * and allocates up to an exclusive end. Never wrap the maximum address
++ * to zero: that value means MEMBLOCK_ALLOC_ACCESSIBLE to the allocator.
++ */
++static phys_addr_t __init kho_lowmem_end(void)
++{
++	phys_addr_t last = ARCH_LOW_ADDRESS_LIMIT;
++
++	return last == PHYS_ADDR_MAX ? last : last + 1;
++}
++
+ static phys_addr_t __init reserved_mem_size(phys_addr_t limit, int nid)
+ {
+ 	return memblock_reserved_kern_size(limit, nid);
+@@ -580,7 +592,7 @@ static phys_addr_t __init scratch_scale_size(phys_addr_t size)
+ }
+ 
+ /*
+- * The lowmem area covers allocations below ARCH_LOW_ADDRESS_LIMIT, per-node
++ * The lowmem area covers allocations through ARCH_LOW_ADDRESS_LIMIT. Per-node
+  * areas cover allocations above it on each node and the global area covers
+  * allocations that are not bound to any node.
+  *
+@@ -598,10 +610,10 @@ static void __init scratch_size_update(void)
+ 	int nid;
+ 
+ 	if (scratch_scale) {
+-		phys_addr_t low_limit = ARCH_LOW_ADDRESS_LIMIT;
++		phys_addr_t low_limit = kho_lowmem_end();
+ 		phys_addr_t lowmem, global, size;
+ 
+-		if (low_limit >= memblock_end_of_DRAM() - 1)
++		if (low_limit >= memblock_end_of_DRAM())
+ 			low_limit = 0;
+ 
+ 		lowmem = reserved_mem_size(low_limit, NUMA_NO_NODE);
+@@ -673,8 +685,8 @@ static int __init kho_reserve_scratch_area(phys_addr_t size, phys_addr_t end,
+  */
+ static void __init kho_reserve_scratch(void)
+ {
++	phys_addr_t size, low_end = kho_lowmem_end();
+ 	int nid, max_nr_scratch;
+-	phys_addr_t size;
+ 
+ 	if (!kho_enable)
+ 		return;
+@@ -694,9 +706,10 @@ static void __init kho_reserve_scratch(void)
+ 	 * reserve scratch area in low memory for lowmem allocations in the
+ 	 * next kernel
+ 	 */
+-	if (kho_reserve_scratch_area(scratch_size_lowmem, ARCH_LOW_ADDRESS_LIMIT,
+-				     NUMA_NO_NODE)) {
+-		pr_err("Failed to reserve lowmem scratch\n");
++	if ((scratch_size_lowmem && low_end <= PAGE_SIZE) ||
++	    kho_reserve_scratch_area(scratch_size_lowmem, low_end, NUMA_NO_NODE)) {
++		pr_err("Failed to reserve %pa bytes of lowmem scratch below %pa\n",
++		       &scratch_size_lowmem, &low_end);
+ 		goto err_free_scratch_desc;
+ 	}
+ 

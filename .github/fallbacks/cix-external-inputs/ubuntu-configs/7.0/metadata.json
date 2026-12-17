@@ -3,7 +3,7 @@
     "path": "debian.master/config/annotations",
     "sha256": "24fca7a8f5c19f3f92f6492d0b64e4491ce61926e72782782722ab7d221c3cc0"
   },
-  "compatibility_note": "Ubuntu 7.0 seed for CIX Linux 7.2; this is an adjacent-series configuration",
+  "compatibility_note": "Ubuntu 7.0 seed for CIX Linux 7.2 and 7.3; both inherit the retained seed",
   "configs": {
     "arm64-generic-64k.config": {
       "lines": 13421,
@@ -15,7 +15,8 @@
     }
   },
   "consumer_lines": [
-    "7.2"
+    "7.2",
+    "7.3"
   ],
   "debian_directory": "debian.master",
   "declared_seed": "7.0",

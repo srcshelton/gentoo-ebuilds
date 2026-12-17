@@ -1,0 +1,40 @@
+pinctrl: ACPI: retain controller paths for deferred pin configuration
+
+PinConfig and PinGroupConfig are aggregated during the resource walk and
+converted afterwards. Own one pathname per aggregated controller/pin map
+and release it on both successful conversion and errors.
+
+diff --git a/drivers/pinctrl/pinctrl-acpi.c b/drivers/pinctrl/pinctrl-acpi.c
+--- a/drivers/pinctrl/pinctrl-acpi.c
++++ b/drivers/pinctrl/pinctrl-acpi.c
+@@ -40,7 +40,7 @@ struct pin_config_lookup_info {
+  * @nconfigs: number of configs
+  */
+ struct config_map_info {
+-	const char *pinctrl_acpi;
++	char *pinctrl_acpi;
+ 	unsigned int pin;
+ 	struct list_head configs;
+ 	struct list_head node;
+@@ -275,7 +275,12 @@ static int add_to_config_map(struct list_head *config_maps,
+ 		goto err_free_config_node;
+ 
+ 	config_map->pin = pin;
+-	config_map->pinctrl_acpi = pinctrl_acpi;
++	/* The resource walk releases the source pathname before map conversion. */
++	config_map->pinctrl_acpi = kstrdup(pinctrl_acpi, GFP_KERNEL);
++	if (!config_map->pinctrl_acpi) {
++		kfree(config_map);
++		goto err_free_config_node;
++	}
+ 	config_map->nconfigs = 1;
+ 	INIT_LIST_HEAD(&config_map->node);
+ 	INIT_LIST_HEAD(&config_map->configs);
+@@ -713,6 +718,7 @@ static void free_config_maps(struct list_head *config_maps)
+ 	list_for_each_entry_safe(config_map, tmp, config_maps, node) {
+ 		list_del(&config_map->node);
+ 		free_config_nodes(&config_map->configs);
++		kfree(config_map->pinctrl_acpi);
+ 		kfree(config_map);
+ 	}
+ }

@@ -5,59 +5,15 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 from pathlib import Path
 
 
-EBUILD_PATTERN = re.compile(
-    r"^cix-sources-(\d+)\.(\d+)\.(\d+)(?:-r(\d+))?\.ebuild$"
-)
-REQUIRED_LINES = {"6.18", "7.2"}
-NPU_ABI_BY_LINE = {
-    "6.18": "separate",
-    "7.2": "separate",
-}
-UAPI_PREIMAGE_BOUNDARY_BY_LINE = {
-    "6.18": "0001-mailbox-cix-add-audited-acpi-support.patch",
-    "7.2": "0001-mailbox-cix-add-audited-acpi-support.patch",
-}
-UBUNTU_CONFIG_SEED_BY_LINE = {
-    "6.18": "6.17",
-    "7.2": "7.0",
-}
-UBUNTU_CONFIG_ARTIFACT_BY_SEED = {
-    "6.17": "cix-ubuntu-config-6.17",
-    "7.0": "cix-ubuntu-config-7.0",
-}
-UBUNTU_CONFIG_CONSUMERS_BY_SEED = {
-    "6.17": "6.18",
-    "7.0": "7.2",
-}
+from cix_repo import MAINTAINED_LINES, UBUNTU_CONFIG_SEED_BY_LINE, release_ebuilds
 
-BOARD_PROFILES = (
-    {
-        "board_profile": "o6-acpi",
-        "board_package_base": "o6-acpi",
-    },
-    {
-        "board_profile": "o6n-acpi",
-        "board_package_base": "o6n-acpi",
-    },
-)
-FIRMWARE_PROFILES = (
-    {
-        "firmware": "1.2",
-        "firmware_package": "fw1.2",
-        "acpi_table_upgrade": "dsdt",
-        "acpi_initramfs_profile": "initramfs-dsdt",
-    },
-    {
-        "firmware": "1.3",
-        "firmware_package": "fw1.3",
-        "acpi_table_upgrade": "ssdt",
-        "acpi_initramfs_profile": "initramfs",
-    },
-)
+
+# Both maintained stacks expose the separate NPU backends. The source
+# validator verifies the ABI and stops UAPI replay at this exact patch.
+UAPI_PREIMAGE_BOUNDARY = "0001-mailbox-cix-add-audited-acpi-support.patch"
 CONFIG_FLAVOURS = (
     {
         "config_flavour": "generic",
@@ -83,123 +39,81 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="also append compact matrix values to this GitHub output file",
     )
+    parser.add_argument("--o6-ssdt-qualification", action="store_true",
+                        help="also build the firmware 1.2 O6 64 KiB supplemental qualification images")
+    parser.add_argument("--o6n-full-qualification", action="store_true",
+                        help="also validate firmware 1.3 O6N 64 KiB full-profile images")
     return parser.parse_args()
 
 
 def select_ebuilds(package_dir: Path) -> list[dict[str, object]]:
-    selected: dict[str, dict[str, object]] = {}
-
-    for ebuild in package_dir.glob("cix-sources-*.ebuild"):
-        match = EBUILD_PATTERN.fullmatch(ebuild.name)
-        if not match:
-            if ebuild.name != "cix-sources-9999.ebuild":
-                raise SystemExit(f"Unrecognised cix-sources ebuild name: {ebuild}")
-            continue
-
-        major, minor, patch, revision = match.groups()
-        major_i = int(major)
-        minor_i = int(minor)
-        patch_i = int(patch)
-        revision_i = int(revision or 0)
-
-        if (major_i, minor_i) < (6, 18):
-            continue
-
-        line = f"{major_i}.{minor_i}"
-        if line not in NPU_ABI_BY_LINE:
-            raise SystemExit(
-                f"Linux {line} has no declared NPU ABI; add an explicit mapping "
-                "when onboarding the new kernel line"
-            )
-        if line not in UAPI_PREIMAGE_BOUNDARY_BY_LINE:
-            raise SystemExit(
-                f"Linux {line} has no declared UAPI preimage boundary; add an "
-                "explicit boundary when onboarding the new kernel line"
-            )
+    ebuilds = release_ebuilds(package_dir)
+    selected = []
+    for line in MAINTAINED_LINES:
         if line not in UBUNTU_CONFIG_SEED_BY_LINE:
-            raise SystemExit(
-                f"Linux {line} has no declared Ubuntu configuration seed; add "
-                "an explicit adjacent-series mapping when onboarding the new "
-                "kernel line"
-            )
+            raise SystemExit(f"Linux {line} has no declared Ubuntu configuration seed")
 
-        ubuntu_config_seed = UBUNTU_CONFIG_SEED_BY_LINE[line]
-        try:
-            ubuntu_config_artifact = UBUNTU_CONFIG_ARTIFACT_BY_SEED[
-                ubuntu_config_seed
-            ]
-        except KeyError:
-            raise SystemExit(
-                f"Ubuntu configuration seed {ubuntu_config_seed} for Linux "
-                f"{line} has no artifact mapping"
-            ) from None
-
-        pv = f"{major_i}.{minor_i}.{patch_i}"
-        version = pv if revision_i == 0 else f"{pv}-r{revision_i}"
-        key = (major_i, minor_i, patch_i, revision_i)
-        candidate: dict[str, object] = {
-            "key": key,
+        seed = UBUNTU_CONFIG_SEED_BY_LINE[line]
+        (major, minor, patch, revision), ebuild = ebuilds[line]
+        pv = f"{major}.{minor}.{patch}"
+        selected.append({
             "line": line,
             "pv": pv,
-            "version": version,
-            "pr": "r0" if revision_i == 0 else f"r{revision_i}",
-            "deb_revision": revision_i + 1,
-            "deb_version": f"{pv}-{revision_i + 1}",
+            "version": pv if revision == 0 else f"{pv}-r{revision}",
+            "pr": f"r{revision}",
+            "deb_revision": revision + 1,
+            "deb_version": f"{pv}-{revision + 1}",
             "ebuild": ebuild.as_posix(),
-            "npu_abi": NPU_ABI_BY_LINE[line],
-            "uapi_preimage_boundary": UAPI_PREIMAGE_BOUNDARY_BY_LINE[line],
-            "ubuntu_config_seed": ubuntu_config_seed,
-            "ubuntu_config_artifact": ubuntu_config_artifact,
-        }
-        current = selected.get(line)
-        if current is None or key > current["key"]:
-            selected[line] = candidate
-
-    missing = REQUIRED_LINES - selected.keys()
-    if missing:
-        raise SystemExit(
-            "Missing required maintained cix-sources line(s): "
-            + ", ".join(sorted(missing))
-        )
-
-    result = []
-    for line in sorted(selected, key=lambda value: tuple(map(int, value.split(".")))):
-        entry = dict(selected[line])
-        del entry["key"]
-        result.append(entry)
-    return result
+            "npu_abi": "separate",
+            "uapi_preimage_boundary": UAPI_PREIMAGE_BOUNDARY,
+            "ubuntu_config_seed": seed,
+            "ubuntu_config_artifact": f"cix-ubuntu-config-{seed}",
+        })
+    return selected
 
 
-def expand_build_matrix(selected: list[dict[str, object]]) -> dict[str, object]:
+def expand_build_matrix(
+    selected: list[dict[str, object]], *, o6_ssdt_qualification: bool = False,
+    o6n_full_qualification: bool = False,
+) -> dict[str, object]:
     include = []
     for kernel in selected:
-        for board in BOARD_PROFILES:
-            for firmware in FIRMWARE_PROFILES:
+        tables = Path(kernel["ebuild"]).parent / "files/acpi-table-upgrade"
+        for board in ("o6", "o6n"):
+            for firmware in ("1.2", "1.3"):
+                profile = tables / board / firmware
+                if not (profile / "ssdt").is_dir():
+                    raise SystemExit(f"missing Orion ACPI profile: {profile}")
+                # Keep the prebuilt O6N 1.3 default supplemental during review.
+                full = (board, firmware) != ("o6n", "1.3") and (profile / "dsdt").is_dir()
                 for flavour in CONFIG_FLAVOURS:
                     entry = dict(kernel)
                     entry.update(
-                        {
-                            "board_profile": board["board_profile"],
-                            "board_package": (
-                                f"{board['board_package_base']}-"
-                                f"{firmware['firmware_package']}-"
-                                f"{flavour['config_package']}"
-                            ),
-                        }
+                        board_profile=f"{board}-acpi",
+                        board_package=f"{board}-acpi-fw{firmware}-{flavour['config_package']}",
+                        firmware=firmware,
+                        firmware_package=f"fw{firmware}",
+                        acpi_table_upgrade="dsdt" if full else "ssdt",
+                        acpi_initramfs_profile="initramfs-dsdt" if full else "initramfs",
                     )
-                    entry.update(firmware)
-                    if (
-                        board["board_profile"] == "o6-acpi"
-                        and firmware["firmware"] == "1.3"
-                    ):
-                        entry.update(
-                            {
-                                "acpi_table_upgrade": "dsdt",
-                                "acpi_initramfs_profile": "initramfs-dsdt",
-                            }
-                        )
                     entry.update(flavour)
                     include.append(entry)
+    for enabled, base, suffix, mode in (
+        (o6_ssdt_qualification, "o6-acpi-fw1.2-arm64-64k", "ssdt", "ssdt"),
+        (o6n_full_qualification, "o6n-acpi-fw1.3-arm64-64k", "full", "dsdt"),
+    ):
+        if not enabled:
+            continue
+        candidates = [row for row in include if row["board_package"] == base]
+        if {row["line"] for row in candidates} != set(MAINTAINED_LINES):
+            raise SystemExit(f"{base} qualification requires one variant per maintained line")
+        for row in candidates:
+            if mode == "dsdt":
+                tables = Path(row["ebuild"]).parent / "files/acpi-table-upgrade"
+                if not (tables / "o6n/1.3/dsdt/DSDT.asl").is_file():
+                    raise SystemExit("O6N 1.3 full qualification requires its replacement DSDT")
+            include.append(dict(row, board_package=f"{base}-{suffix}", acpi_table_upgrade=mode,
+                                acpi_initramfs_profile="initramfs-dsdt" if mode == "dsdt" else "initramfs"))
     return {"include": include}
 
 
@@ -207,10 +121,12 @@ def expand_ubuntu_config_matrix(
     selected: list[dict[str, object]],
 ) -> dict[str, object]:
     artifacts: dict[str, str] = {}
+    consumers: dict[str, list[str]] = {}
     for kernel in selected:
         seed = str(kernel["ubuntu_config_seed"])
         artifact = str(kernel["ubuntu_config_artifact"])
         existing = artifacts.setdefault(seed, artifact)
+        consumers.setdefault(seed, []).append(str(kernel["line"]))
         if existing != artifact:
             raise SystemExit(
                 f"Ubuntu configuration seed {seed} maps to conflicting "
@@ -221,7 +137,7 @@ def expand_ubuntu_config_matrix(
         {
             "seed": seed,
             "artifact": artifacts[seed],
-            "consumers": UBUNTU_CONFIG_CONSUMERS_BY_SEED[seed],
+            "consumers": ",".join(consumers[seed]),
         }
         for seed in sorted(
             artifacts,
@@ -235,7 +151,10 @@ def main() -> None:
     args = parse_args()
     selected = select_ebuilds(args.package_dir)
     matrices = {
-        "build": expand_build_matrix(selected),
+        "build": expand_build_matrix(
+            selected, o6_ssdt_qualification=args.o6_ssdt_qualification,
+            o6n_full_qualification=args.o6n_full_qualification,
+        ),
         "validation": {"include": selected},
         "ubuntu_config": expand_ubuntu_config_matrix(selected),
     }

@@ -7,7 +7,7 @@ usage() {
 Usage: fetch-ubuntu-configs.sh --seed MAJOR.MINOR --output-dir DIR --work-dir DIR
 
 Export frozen arm64 generic and generic-64k configurations from the official
-Ubuntu kernel repository appropriate to the declared adjacent kernel seed.
+Ubuntu kernel repository appropriate to the declared kernel seed.
 EOF
 }
 
@@ -70,8 +70,8 @@ case $seed in
 		)
 		;;
 	7.0)
-		compatibility_note="Ubuntu 7.0 seed for CIX Linux 7.2; this is an adjacent-series configuration"
-		consumers_json='["7.2"]'
+		compatibility_note="Ubuntu 7.0 seed for CIX Linux 7.2 and 7.3; both inherit the retained seed"
+		consumers_json='["7.2","7.3"]'
 		candidates=(
 			"Ubuntu Resolute|https://git.launchpad.net/~ubuntu-kernel/ubuntu/+source/linux/+git/resolute|master-next|resolute"
 			"Ubuntu Noble HWE 7.0|https://git.launchpad.net/~ubuntu-kernel/ubuntu/+source/linux/+git/noble|hwe-7.0-next|noble"

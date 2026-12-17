@@ -1,0 +1,1410 @@
+drm: cix: sequence DPU clocks, reset and transmitter recovery
+
+Poll the actual mode and bus activity before gating shared clocks.
+Coordinate reset with a full cluster modeset and propagate transmitter
+reset failures. Require a successful runtime PM acquisition before
+recovery MMIO. Quiesce shared IRQ accesses before suspending a DPU,
+including configurations with fixed clocks.
+
+diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx.c b/drivers/gpu/drm/cix/dptx/trilin_dptx.c
+--- a/drivers/gpu/drm/cix/dptx/trilin_dptx.c
++++ b/drivers/gpu/drm/cix/dptx/trilin_dptx.c
+@@ -2521,15 +2521,23 @@ static int reset_dp_and_reinit(struct trilin_dp *dp)
+ 	DP_DEBUG("enter");
+ 
+ 	if (!IS_ERR(dp->reset)) {
+-		reset_control_assert(dp->reset);
++		rc = reset_control_assert(dp->reset);
++		if (rc)
++			return rc;
+ 		usleep_range(10, 20);
+-		reset_control_deassert(dp->reset);
++		rc = reset_control_deassert(dp->reset);
++		if (rc)
++			return rc;
+ 	}
+ 
+ 	if (!IS_ERR(dp->phy_reset)) {
+-		reset_control_assert(dp->phy_reset);
++		rc = reset_control_assert(dp->phy_reset);
++		if (rc)
++			return rc;
+ 		usleep_range(10, 20);
+-		reset_control_deassert(dp->phy_reset);
++		rc = reset_control_deassert(dp->phy_reset);
++		if (rc)
++			return rc;
+ 		phy->state = trilin_phy_power_off;
+ 	}
+ 
+@@ -3071,6 +3079,32 @@ void trilin_dp_dump_regs(struct seq_file *m, struct trilin_dp *dp)
+ 	}
+ }
+ 
++/* One transmitter reset per cluster recovery, before its first SST/MST stream. */
++int trilin_dp_prepare_recovery(struct trilin_dp *dp, u64 reset_seq)
++{
++	int rc = 0;
++
++	mutex_lock(&dp->session_lock);
++	if (dp->dpu_reset_seq != reset_seq) {
++		if (dp->active_stream_cnt) {
++			rc = -EBUSY;
++			goto out;
++		}
++		dp->state &= ~DPTX_STATE_ENABLED;
++		dp->enabled_by_gop = 0;
++		if (dp->state & DPTX_STATE_INITIALIZED)
++			rc = reset_dp_and_reinit(dp);
++		else
++			rc = trilin_dp_host_init(dp);
++		if (rc)
++			goto out;
++		dp->dpu_reset_seq = reset_seq;
++	}
++out:
++	mutex_unlock(&dp->session_lock);
++	return rc ?: trilin_dp_prepare(dp);
++}
++
+ int trilin_dp_prepare(struct trilin_dp *dp)
+ {
+ 	int rc = 0;
+@@ -3093,7 +3127,9 @@ int trilin_dp_prepare(struct trilin_dp *dp)
+ 			goto end;
+ 		}
+ 	} else if (dp->state & DPTX_STATE_INIT_TRAIN){
+-		reset_dp_and_reinit(dp); //enable dp reset...
++		rc = reset_dp_and_reinit(dp);
++		if (rc)
++			goto end;
+ 		usleep_range(100, 200);
+ 	}
+ 
+diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx.h b/drivers/gpu/drm/cix/dptx/trilin_dptx.h
+--- a/drivers/gpu/drm/cix/dptx/trilin_dptx.h
++++ b/drivers/gpu/drm/cix/dptx/trilin_dptx.h
+@@ -428,6 +428,7 @@ struct trilin_dp_psr {
+  * @support_d3_cmd:  whether dp-device support D3 cmd, yes: support no: not support
+  */
+ struct trilin_dp {
++	u64 dpu_reset_seq;
+ 	struct trilin_encoder encoder; //for sst
+ 	struct trilin_connector connector; //for sst
+ 	struct drm_panel *edp_panel;
+@@ -556,6 +557,7 @@ int trilin_dp_host_init(struct trilin_dp *dp);
+ 
+ bool trilin_dp_get_hpd_state(struct trilin_dp *dp);
+ int trilin_dp_prepare(struct trilin_dp *dp);
++int trilin_dp_prepare_recovery(struct trilin_dp *dp, u64 reset_seq);
+ int trilin_dp_enable(struct trilin_dp *dp, struct trilin_dp_panel *dp_panel);
+ int trilin_dp_post_enable(struct trilin_dp *dp,
+ 			  struct trilin_dp_panel *dp_panel);
+diff --git a/drivers/gpu/drm/cix/dptx/trilin_drm.c b/drivers/gpu/drm/cix/dptx/trilin_drm.c
+--- a/drivers/gpu/drm/cix/dptx/trilin_drm.c
++++ b/drivers/gpu/drm/cix/dptx/trilin_drm.c
+@@ -687,8 +687,16 @@ static void trilin_dp_encoder_enable(struct drm_encoder *encoder,
+ 	struct trilin_dp_panel *dp_panel = &dp->dp_panel;
+ 	struct trilin_connector *conn = dp_panel->connector;
+ 
++	struct drm_crtc *crtc = get_crtc_from_encoder(encoder, state);
+ 	int rc = 0;
+ 
++	if (!crtc || READ_ONCE(to_kdev(crtc->dev)->recovery_failed) ||
++	    !to_kcrtc(crtc)->prepared ||
++	    READ_ONCE(to_kcrtc(crtc)->master->mdev->reset_pending)) {
++		DP_ERR("DPU is not ready; leaving transmitter disabled\n");
++		return;
++	}
++
+ 	if (trilin_dp_handle_psr_disable(encoder, state)) {
+ 		//DP_DEBUG("Not a full enable, just disable PSR and continue\n");
+ 		return;
+@@ -711,7 +719,7 @@ static void trilin_dp_encoder_enable(struct drm_encoder *encoder,
+ 	}
+ 
+ 	/*link trainning*/
+-	rc = trilin_dp_prepare(dp);
++	rc = trilin_dp_prepare_recovery(dp, to_kdev(crtc->dev)->reset_seq);
+ 	if (rc) {
+ 		DP_ERR("DP display prepare failed, rc=%d\n", rc);
+ 		return;
+diff --git a/drivers/gpu/drm/cix/dptx/trilin_drm_mst.c b/drivers/gpu/drm/cix/dptx/trilin_drm_mst.c
+--- a/drivers/gpu/drm/cix/dptx/trilin_drm_mst.c
++++ b/drivers/gpu/drm/cix/dptx/trilin_drm_mst.c
+@@ -31,6 +31,8 @@
+ #include "trilin_phy.h"
+ #include "trilin_dptx.h"
+ #include "trilin_drm_mst.h"
++#include "../linlon-dp/linlondp_dev.h"
++#include "../linlon-dp/linlondp_kms.h"
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)
+ #include <drm/drm_fixed.h>
+ #endif
+@@ -700,10 +702,18 @@ static void trilin_mst_encoder_enable(struct drm_encoder *encoder)
+ 	struct trilin_dp_mst_private *mst = &dp->mst.private_info;
+ 	int rc = 0;
+ 
++	if (!encoder->crtc ||
++	    READ_ONCE(to_kdev(encoder->crtc->dev)->recovery_failed) ||
++	    !to_kcrtc(encoder->crtc)->prepared ||
++	    READ_ONCE(to_kcrtc(encoder->crtc)->master->mdev->reset_pending)) {
++		DP_ERR("DPU is not ready; leaving MST stream disabled\n");
++		return;
++	}
++
+ 	DP_MST_DEBUG("enter panel=%p\n", dp_panel);
+ 	mutex_lock(&mst->mst_lock);
+ 	/*link trainning*/
+-	rc = trilin_dp_prepare(dp);
++	rc = trilin_dp_prepare_recovery(dp, to_kdev(encoder->crtc->dev)->reset_seq);
+ 	if (rc) {
+ 		DP_ERR("[%d] DP display prepare failed, rc=%d\n",
+ 		       mst_encoder->id, rc);
+diff --git a/drivers/gpu/drm/cix/linlon-dp/hw/dp_dev.c b/drivers/gpu/drm/cix/linlon-dp/hw/dp_dev.c
+--- a/drivers/gpu/drm/cix/linlon-dp/hw/dp_dev.c
++++ b/drivers/gpu/drm/cix/linlon-dp/hw/dp_dev.c
+@@ -291,7 +291,7 @@ static int dp_change_opmode(struct linlondp_dev *mdev, int new_mode)
+ 	linlondp_write32_mask(dp->gcu_addr, BLK_CONTROL, 0x7, opmode);
+ 
+ 	ret = dp_wait_cond(
+-		((linlondp_read32(dp->gcu_addr, BLK_CONTROL) & 0x7) == opmode),
++		(GCU_STATUS_MODE(linlondp_read32(dp->gcu_addr, BLK_STATUS)) == opmode),
+ 		100, 1000, 10000);
+ 
+ 	return ret;
+@@ -307,26 +307,37 @@ static void dp_flush(struct linlondp_dev *mdev, int master_pipe,
+ 	linlondp_write32(dp->gcu_addr, reg_offset, GCU_CONFIG_CVAL);
+ }
+ 
+-static void dpu_sw_reset(struct linlondp_dev *mdev)
++static int dp_wait_for_idle(struct linlondp_dev *mdev)
+ {
+ 	struct dp_dev *dp = mdev->chip_data;
+-	u32 __iomem *gcu = dp->gcu_addr;
++	int ret;
+ 
+-	linlondp_write32_mask(gcu, BLK_CONTROL, GCU_CONTROL_SRST, GCU_CONTROL_SRST);
++	ret = dp_wait_cond(!(linlondp_read32(dp->gcu_addr, BLK_STATUS) &
++			     GCU_STATUS_ACTIVE) &&
++			   GCU_STATUS_MODE(linlondp_read32(dp->gcu_addr,
++						     BLK_STATUS)) == INACTIVE_MODE,
++			   100, 1000, 10000);
++	if (ret || !dp->adu_addr)
++		return ret;
++
++	/* GCU reset does not reset the independently controlled ADU. */
++	return dp_wait_cond(!(linlondp_read32(dp->adu_addr, BLK_STATUS) &
++			      BIT(31)), 100, 1000, 10000);
+ }
+ 
+-static int dp_reset(struct dp_dev *dp)
++static int dpu_sw_reset(struct linlondp_dev *mdev)
+ {
++	struct dp_dev *dp = mdev->chip_data;
+ 	u32 __iomem *gcu = dp->gcu_addr;
+ 	int ret;
+ 
+ 	linlondp_write32(gcu, BLK_CONTROL, GCU_CONTROL_SRST);
+-
+ 	ret = dp_wait_cond(!(linlondp_read32(gcu, BLK_CONTROL) &
+-			     GCU_CONTROL_SRST),
+-			   100, 1000, 10000);
++			     GCU_CONTROL_SRST), 100, 1000, 10000);
++	if (ret)
++		return ret;
+ 
+-	return ret;
++	return dp_wait_for_idle(mdev);
+ }
+ 
+ void dp_read_block_header(u32 __iomem *reg, struct block_header *blk)
+@@ -377,13 +388,6 @@ static int dp_enum_resources(struct linlondp_dev *mdev)
+ 	dp->gcu_addr = mdev->reg_base;
+ 	dp->periph_addr = mdev->reg_base + (DP_BLOCK_OFFSET_PERIPH >> 2);
+ 
+-	if (!mdev->enabled_by_gop) {
+-		err = dp_reset(dp);
+-		if (err) {
+-			DRM_ERROR("Fail to reset dp device.\n");
+-			goto err_cleanup;
+-		}
+-	}
+ 
+ 	/* probe GCU */
+ 	value = linlondp_read32(dp->gcu_addr, GLB_CORE_INFO);
+@@ -466,6 +470,8 @@ static int dp_enum_resources(struct linlondp_dev *mdev)
+ 		blk_base = mdev->reg_base + (offset >> 2);
+ 
+ 		dp_read_block_header(blk_base, &blk);
++		if (BLOCK_INFO_BLK_TYPE(blk.block_info) == DP_BLK_TYPE_AEU)
++			dp->adu_addr = blk_base;
+ 		if (BLOCK_INFO_BLK_TYPE(blk.block_info) !=
+ 		    DP_BLK_TYPE_RESERVED) {
+ 			err = dp_probe_block(dp, &blk, blk_base);
+@@ -672,6 +678,7 @@ static const struct linlondp_dev_funcs dp_chip_funcs = {
+ 	.close_gop = dp_close_gop,
+ 	.gop_mode_changed = dp_gop_mode_changed,
+ 	.dpu_reset = dpu_sw_reset,
++	.wait_for_idle = dp_wait_for_idle,
+ };
+ 
+ const struct linlondp_dev_funcs *dp_identify(u32 __iomem *reg_base,
+diff --git a/drivers/gpu/drm/cix/linlon-dp/hw/dp_dev.h b/drivers/gpu/drm/cix/linlon-dp/hw/dp_dev.h
+--- a/drivers/gpu/drm/cix/linlon-dp/hw/dp_dev.h
++++ b/drivers/gpu/drm/cix/linlon-dp/hw/dp_dev.h
+@@ -34,6 +34,7 @@ struct dp_dev {
+ 
+ 	/* global register blocks */
+ 	u32 __iomem *gcu_addr;
++	u32 __iomem *adu_addr;
+ 	/* scaling coeffs table */
+ 	u32 __iomem *glb_scl_coeff_addr[DP_MAX_GLB_SCL_COEFF];
+ 	u32 __iomem *periph_addr;
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_crtc.c b/drivers/gpu/drm/cix/linlon-dp/linlondp_crtc.c
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_crtc.c
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_crtc.c
+@@ -65,7 +65,7 @@ linlondp_crtc_update_clock_ratio(struct linlondp_crtc_state *kcrtc_st)
+ 	}
+ 
+ 	pxlclk = kcrtc_st->base.adjusted_mode.crtc_clock * 1000ULL;
+-	aclk = linlondp_crtc_get_aclk(kcrtc_st);
++	aclk = kcrtc_st->aclk_rate ?: linlondp_crtc_get_aclk(kcrtc_st);
+ 
+ 	kcrtc_st->clock_ratio = div64_u64(aclk << 32, pxlclk);
+ }
+@@ -119,109 +119,125 @@ static int linlondp_crtc_atomic_check(struct drm_crtc *crtc,
+ 	return 0;
+ }
+ 
+-/* For active a crtc, mainly need two parts of preparation
+- * 1. adjust display operation mode.
+- * 2. enable needed clk
+- */
+ static int linlondp_crtc_prepare(struct linlondp_crtc *kcrtc)
+ {
+ 	struct linlondp_dev *mdev = kcrtc->master->mdev;
+ 	struct linlondp_pipeline *master = kcrtc->master;
+-	struct linlondp_crtc_state *kcrtc_st = to_kcrtc_st(kcrtc->base.state);
+ #if !IS_ENABLED(CONFIG_DRM_LINLONDP_CLOCK_FIXED)
+-	struct drm_display_mode *mode = &kcrtc_st->base.adjusted_mode;
++	struct linlondp_crtc_state *st = to_kcrtc_st(kcrtc->base.state);
++	unsigned long rate = st->aclk_rate ?: linlondp_crtc_get_aclk(st);
+ #endif
+ 	u32 new_mode;
+-	int err;
++	int err = 0;
+ 
+ 	mutex_lock(&mdev->lock);
+-
+-	new_mode = mdev->dpmode | BIT(master->id);
+-	if (WARN_ON(new_mode == mdev->dpmode)) {
+-		err = 0;
++	if (READ_ONCE(mdev->reset_pending)) {
++		err = -EIO;
+ 		goto unlock;
+ 	}
+-
+-	err = mdev->funcs->change_opmode(mdev, new_mode);
+-	if (err) {
+-		DRM_ERROR("failed to change opmode: 0x%x -> 0x%x.\n,",
+-			  mdev->dpmode, new_mode);
++	if (kcrtc->prepared)
++		goto unlock;
++	new_mode = mdev->dpmode | BIT(master->id);
++	if (WARN_ON(new_mode == mdev->dpmode)) {
++		err = -EBUSY;
+ 		goto unlock;
+ 	}
+ 
+-	mdev->dpmode = new_mode;
+-	/* Only need to enable aclk on single display mode, but no need to
+-	 * enable aclk it on dual display mode, since the dual mode always
+-	 * switch from single display mode, the aclk already enabled, no need
+-	 * to enable it again.
+-	 */
+-	if (new_mode != LINLONDP_MODE_DUAL_DISP) {
+-		mdev->aclk_freq = linlondp_crtc_get_aclk(kcrtc_st);
+ #if !IS_ENABLED(CONFIG_DRM_LINLONDP_CLOCK_FIXED)
+-		err = clk_set_rate(mdev->aclk, mdev->aclk_freq);
++	/* Never change the shared ACLK while another output is active. */
++	if (mdev->dpmode == LINLONDP_MODE_INACTIVE) {
++		err = mdev->funcs->change_opmode(mdev, LINLONDP_MODE_INACTIVE);
+ 		if (err)
+-			DRM_ERROR("failed to set aclk.\n");
+-		err = clk_prepare_enable(mdev->aclk);
++			goto unlock;
++		err = mdev->funcs->wait_for_idle(mdev);
+ 		if (err)
+-			DRM_ERROR("failed to enable aclk.\n");
+-#endif
++			goto unlock;
++	} else if (clk_get_rate(mdev->aclk) < rate) {
++		err = -ERANGE;
++		goto unlock;
+ 	}
+-
+-#if !IS_ENABLED(CONFIG_DRM_LINLONDP_CLOCK_FIXED)
+-	/* walk round to solve failing to set clock rate in std scence
+-	 * clk_get_rate will update clock state of ccf
+-	 */
++	/* Serialize debugfs and drain IRQ MMIO before changing clocks. */
++	disable_irq(mdev->irq);
++	if (mdev->dpmode == LINLONDP_MODE_INACTIVE) {
++		err = clk_set_rate(mdev->aclk, rate);
++		if (err)
++			goto enable_irq;
++		mdev->aclk_freq = clk_get_rate(mdev->aclk);
++		if (mdev->aclk_freq < rate) {
++			err = -ERANGE;
++			goto enable_irq;
++		}
++	}
++	/* This output is disabled; the other output's pixel clock is untouched. */
+ 	clk_get_rate(master->pxlclk);
+-
+-	err = clk_set_rate(master->pxlclk, mode->crtc_clock * 1000);
++	err = clk_set_rate(master->pxlclk,
++			   st->base.adjusted_mode.crtc_clock * 1000UL);
+ 	if (err)
+-		DRM_ERROR("failed to set pxlclk for pipe%d\n", master->id);
++		goto enable_irq;
+ 	err = clk_prepare_enable(master->pxlclk);
++enable_irq:
++	enable_irq(mdev->irq);
+ 	if (err)
+-		DRM_ERROR("failed to enable pxl clk for pipe%d.\n", master->id);
++		goto unlock;
+ #endif
++	err = mdev->funcs->change_opmode(mdev, new_mode);
++	if (err) {
++		/* The request may still complete; keep clocks and PM until recovery. */
++		kcrtc->prepared = true;
++		WRITE_ONCE(mdev->reset_pending, true);
++		goto unlock;
++	}
++	mdev->dpmode = new_mode;
++	kcrtc->prepared = true;
+ unlock:
+ 	mutex_unlock(&mdev->lock);
+-
+ 	return err;
+ }
+ 
+ static int linlondp_crtc_unprepare(struct linlondp_crtc *kcrtc)
+ {
+ 	struct linlondp_dev *mdev = kcrtc->master->mdev;
+-	struct linlondp_pipeline *master = kcrtc->master;
+ 	u32 new_mode;
+-	int err;
++	int err = 0;
+ 
+ 	mutex_lock(&mdev->lock);
+-
+-	new_mode = mdev->dpmode & (~BIT(master->id));
+-
+-	if (WARN_ON(new_mode == mdev->dpmode)) {
+-		err = 0;
++	if (!kcrtc->prepared)
+ 		goto unlock;
+-	}
+-
++	new_mode = mdev->dpmode & ~BIT(kcrtc->master->id);
+ 	err = mdev->funcs->change_opmode(mdev, new_mode);
+ 	if (err) {
+-		DRM_ERROR("failed to change opmode: 0x%x -> 0x%x.\n,",
+-			  mdev->dpmode, new_mode);
++		WRITE_ONCE(mdev->reset_pending, true);
+ 		goto unlock;
+ 	}
+-
++	if (new_mode == LINLONDP_MODE_INACTIVE) {
++		err = mdev->funcs->wait_for_idle(mdev);
++		if (err) {
++			WRITE_ONCE(mdev->reset_pending, true);
++			goto unlock;
++		}
++	}
+ 	mdev->dpmode = new_mode;
+ #if !IS_ENABLED(CONFIG_DRM_LINLONDP_CLOCK_FIXED)
+-	clk_disable_unprepare(master->pxlclk);
+-	if (new_mode == LINLONDP_MODE_INACTIVE)
+-		clk_disable_unprepare(mdev->aclk);
++	clk_disable_unprepare(kcrtc->master->pxlclk);
+ #endif
+-	mdev->aclk_freq = 0;
++	kcrtc->prepared = false;
+ unlock:
+ 	mutex_unlock(&mdev->lock);
+-
+ 	return err;
+ }
+ 
++static void linlondp_crtc_complete_event(struct drm_crtc *crtc)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&crtc->dev->event_lock, flags);
++	if (crtc->state->event) {
++		drm_crtc_send_vblank_event(crtc, crtc->state->event);
++		crtc->state->event = NULL;
++	}
++	spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
++}
++
+ void linlondp_crtc_handle_event(struct linlondp_crtc *kcrtc,
+ 				struct linlondp_events *evts)
+ {
+@@ -351,6 +367,11 @@ static void linlondp_crtc_do_flush(struct drm_crtc *crtc,
+ 			 drm_crtc_index(crtc), kcrtc_st->active_pipes,
+ 			 kcrtc_st->affected_pipes);
+ 
++	if (!kcrtc->prepared || READ_ONCE(mdev->reset_pending)) {
++		linlondp_crtc_complete_event(crtc);
++		return;
++	}
++
+ 	/* step 1: update the pipeline/component state to HW */
+ 	if (has_bit(master->id, kcrtc_st->affected_pipes))
+ 		linlondp_pipeline_update(master, old->state);
+@@ -375,51 +396,26 @@ static void linlondp_crtc_atomic_enable(struct drm_crtc *crtc,
+ 	struct drm_crtc_state *old = drm_atomic_get_old_crtc_state(state, crtc);
+ 	struct linlondp_crtc *kcrtc = to_kcrtc(crtc);
+ 	struct linlondp_dev *mdev = kcrtc->master->mdev;
+-	struct linlondp_pipeline *master = kcrtc->master;
+-	struct drm_crtc_state *crtc_state = crtc->state;
+-	struct drm_display_mode *mode = &crtc_state->adjusted_mode;
+ 
+-	if (old && old->self_refresh_active) {
++	/* A failed cluster reset must leave the shared transmitter disabled. */
++	if (READ_ONCE(to_kdev(crtc->dev)->recovery_failed) ||
++	    READ_ONCE(mdev->reset_pending)) {
++		linlondp_crtc_complete_event(crtc);
++		return;
++	}
++
++	if (old && old->self_refresh_active && kcrtc->prepared &&
++	    !READ_ONCE(mdev->reset_pending)) {
+ 		DRM_DEBUG_ATOMIC("%s self_refresh_active, do nothing.\n", __func__);
+ 		drm_crtc_vblank_on(crtc);
+ 		linlondp_crtc_do_flush(crtc, old);
+ 		return;
+ 	}
+ 
+-	if (mdev->enabled_by_gop) {
+-		mdev->enabled_by_gop = 0;
+-		if (mdev->funcs->gop_mode_changed(mdev, mode)) {
+-			mdev->funcs->disable_irq(mdev);
+-			mdev->funcs->close_gop(mdev);
+-
+-			#if !IS_ENABLED(CONFIG_DRM_LINLONDP_CLOCK_FIXED)
+-			err = clk_prepare_enable(master->pxlclk);
+-			if (err)
+-				dev_err(mdev->dev, "%s, failed to enable pxlclk.\n", __func__);
+-			#endif
+-
+-			if (__clk_is_enabled(master->pxlclk)) {
+-				clk_disable_unprepare(master->pxlclk);
+-				dev_dbg(mdev->dev, "%s, succeed to disable pxlclk.\n", __func__);
+-			}
+-
+-			reset_control_assert(mdev->ip_rst);
+-			mdelay(1);
+-			reset_control_deassert(mdev->ip_rst);
+-			mdelay(1);
+-		}
+-	}
+-
+-	err = clk_prepare_enable(mdev->aclk);
+-	if (err)
+-		dev_err(mdev->dev, "%s, failed to enable aclk.\n", __func__);
+-	else
+-		dev_dbg(mdev->dev, "%s, succeed to enable aclk.\n", __func__);
+-
+ 	/*
+ 	 * Do not call pm_runtime_enable() here: unbalanced vs cluster bind and
+ 	 * hides misconfiguration. Cluster must pm_runtime_enable each DPU device;
+-	 * wait until that is visible, then resume via get_sync.
++	 * wait until that is visible, then resume and check the result.
+ 	 */
+ #if IS_ENABLED(CONFIG_PM)
+ 	if (!pm_runtime_enabled(mdev->dev)) {
+@@ -435,19 +431,43 @@ static void linlondp_crtc_atomic_enable(struct drm_crtc *crtc,
+ 			dev_err(mdev->dev,
+ 				"%s: %s runtime PM still disabled after ~2s (crtc=%d). linlon-cluster bind must pm_runtime_enable every DPU; refresh initramfs if module was replaced)\n",
+ 				__func__, dev_name(mdev->dev), drm_crtc_index(crtc));
+-			return;
++			err = -EACCES;
++			goto failed;
+ 		}
+ 	}
+ #endif
+ 
+-	pm_runtime_get_sync(mdev->dev);
+-	//enable irq once more in std scence
+-	mdev->funcs->enable_irq(mdev);
+-	linlondp_crtc_prepare(to_kcrtc(crtc));
++	if (!kcrtc->pm_ref) {
++		err = pm_runtime_resume_and_get(mdev->dev);
++		if (err < 0)
++			goto failed;
++		kcrtc->pm_ref = true;
++	}
++	err = mdev->funcs->enable_irq(mdev);
++	if (err)
++		goto put_pm;
++	err = linlondp_crtc_prepare(kcrtc);
++	if (err)
++		goto put_pm;
+ 	drm_crtc_vblank_on(crtc);
+-	WARN_ON(drm_crtc_vblank_get(crtc));
++	err = drm_crtc_vblank_get(crtc);
++	if (err) {
++		linlondp_crtc_unprepare(kcrtc);
++		drm_crtc_vblank_off(crtc);
++		goto put_pm;
++	}
++	kcrtc->vblank_ref = true;
+ 	linlondp_crtc_do_flush(crtc, old);
+-
++	return;
++put_pm:
++	if (!kcrtc->prepared && kcrtc->pm_ref) {
++		pm_runtime_put(mdev->dev);
++		kcrtc->pm_ref = false;
++	}
++failed:
++	WRITE_ONCE(mdev->reset_pending, true);
++	dev_err(mdev->dev, "pipe%d enable failed: %d\n", kcrtc->master->id, err);
++	linlondp_crtc_complete_event(crtc);
+ }
+ 
+ void linlondp_crtc_flush_and_wait_for_flip_done(
+@@ -490,22 +510,14 @@ void linlondp_crtc_flush_and_wait_for_flip_done(
+ 	if (timeout == 0) {
+ 		dev_err(mdev->dev, "wait pipe%d flip done timeout\n",
+ 			kcrtc->master->id);
+-		mdev->funcs->dpu_reset(mdev);
++		/* Reset is deferred until a full modeset has disabled the transmitters. */
++		WRITE_ONCE(mdev->reset_pending, true);
+ 		if (!input_flip_done) {
+ 			spin_lock_irqsave(&drm->event_lock, flags);
+ 			kcrtc->disable_done = NULL;
+ 			spin_unlock_irqrestore(&drm->event_lock, flags);
+ 		} else {
+-			struct drm_crtc *crtc = &kcrtc->base;
+-			struct drm_pending_vblank_event *event;
+-			event = crtc->state->event;
+-			spin_lock_irqsave(&drm->event_lock, flags);
+-			crtc->state->event = NULL;
+-			if (event) {
+-				drm_crtc_send_vblank_event(crtc, event);
+-				dev_dbg(mdev->dev, "Send vblank event manually\n");
+-			}
+-			spin_unlock_irqrestore(&drm->event_lock, flags);
++			linlondp_crtc_complete_event(&kcrtc->base);
+ 		}
+ 	}
+ }
+@@ -525,6 +537,22 @@ static void linlondp_crtc_atomic_disable(struct drm_crtc *crtc,
+ 	bool needs_phase2 = false;
+ 	bool needs_slave_phase2 = false;
+ 
++	if (READ_ONCE(mdev->reset_pending)) {
++		/* Recovery owns the retained PM and pixel clock references. */
++		if (kcrtc->vblank_ref) {
++			drm_crtc_vblank_put(crtc);
++			kcrtc->vblank_ref = false;
++		}
++		drm_crtc_vblank_off(crtc);
++		linlondp_crtc_complete_event(crtc);
++		return;
++	}
++
++	if (!kcrtc->prepared) {
++		linlondp_crtc_complete_event(crtc);
++		return;
++	}
++
+ 	DRM_DEBUG_ATOMIC("CRTC%d_DISABLE: active_pipes: 0x%x, affected: 0x%x\n",
+ 			 drm_crtc_index(crtc), old_st->active_pipes,
+ 			 old_st->affected_pipes);
+@@ -578,11 +606,19 @@ static void linlondp_crtc_atomic_disable(struct drm_crtc *crtc,
+ 		return;
+ 	}
+ 
+-	drm_crtc_vblank_put(crtc);
++	if (kcrtc->vblank_ref) {
++		drm_crtc_vblank_put(crtc);
++		kcrtc->vblank_ref = false;
++	}
+ 	drm_crtc_vblank_off(crtc);
+-	linlondp_crtc_unprepare(kcrtc);
+-	pm_runtime_put(mdev->dev);
+-	clk_disable_unprepare(mdev->aclk);
++	if (linlondp_crtc_unprepare(kcrtc)) {
++		dev_err(mdev->dev, "pipe%d disable failed, retaining clocks\n", master->id);
++		return;
++	}
++	if (kcrtc->pm_ref) {
++		pm_runtime_put(mdev->dev);
++		kcrtc->pm_ref = false;
++	}
+ 
+ }
+ 
+@@ -633,10 +669,10 @@ static unsigned long linlondp_calc_min_aclk_rate(struct linlondp_crtc *kcrtc,
+ 		min_aclk = pxlclk;
+ 
+ 	if (mdev->smart_aclk_freq)
+-		min_aclk = linlondp_smart_aclk_freq(min_aclk);
++		min_aclk = max(min_aclk, linlondp_smart_aclk_freq(min_aclk));
+ 
+ 	if (mdev->aclk_freq_fixed)
+-		min_aclk = mdev->aclk_freq_fixed;
++		min_aclk = max(min_aclk, mdev->aclk_freq_fixed);
+ 
+ 	return min_aclk;
+ }
+@@ -803,6 +839,7 @@ linlondp_crtc_atomic_duplicate_state(struct drm_crtc *crtc)
+ 
+ 	new->affected_pipes = old->active_pipes;
+ 	new->clock_ratio = old->clock_ratio;
++	new->aclk_rate = old->aclk_rate;
+ 	new->max_slave_zorder = old->max_slave_zorder;
+ 	new->en_protected_mode = old->en_protected_mode;
+ 
+@@ -821,6 +858,8 @@ static int linlondp_crtc_vblank_enable(struct drm_crtc *crtc)
+ 	struct linlondp_crtc *kcrtc = to_kcrtc(crtc);
+ 	struct linlondp_dev *mdev = kcrtc->master->mdev;
+ 
++	if (READ_ONCE(mdev->reset_pending))
++		return -EIO;
+ 	mdev->funcs->on_off_vblank(mdev, kcrtc->master->id, true);
+ 	return 0;
+ }
+@@ -830,7 +869,8 @@ static void linlondp_crtc_vblank_disable(struct drm_crtc *crtc)
+ 	struct linlondp_crtc *kcrtc = to_kcrtc(crtc);
+ 	struct linlondp_dev *mdev = kcrtc->master->mdev;
+ 
+-	mdev->funcs->on_off_vblank(mdev, kcrtc->master->id, false);
++	if (!READ_ONCE(mdev->reset_pending))
++		mdev->funcs->on_off_vblank(mdev, kcrtc->master->id, false);
+ }
+ 
+ static int linlondp_crtc_atomic_get_property(struct drm_crtc *crtc,
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_dev.c b/drivers/gpu/drm/cix/linlon-dp/linlondp_dev.c
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_dev.c
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_dev.c
+@@ -7,6 +7,7 @@
+ #include <linux/arm-smccc.h>
+ #include <linux/io.h>
+ #include <linux/iommu.h>
++#include <linux/interrupt.h>
+ #include <linux/of_device.h>
+ #include <linux/of_graph.h>
+ #include <linux/of_reserved_mem.h>
+@@ -52,11 +53,14 @@ fwnode_graph_get_remote_node(const struct fwnode_handle *fwnode, u32 port_id,
+ static int linlondp_register_show(struct seq_file *sf, void *x)
+ {
+ 	struct linlondp_dev *mdev = sf->private;
+-	int i;
++	int i, err;
+ 
+ 	seq_puts(sf, "\n====== Linlondp register dump =========\n");
+ 
+-	pm_runtime_get_sync(mdev->dev);
++	err = pm_runtime_resume_and_get(mdev->dev);
++	if (err < 0)
++		return err;
++	mutex_lock(&mdev->lock);
+ 
+ 	if (mdev->funcs->dump_register)
+ 		mdev->funcs->dump_register(mdev, sf);
+@@ -64,6 +68,7 @@ static int linlondp_register_show(struct seq_file *sf, void *x)
+ 	for (i = 0; i < mdev->n_pipelines; i++)
+ 		linlondp_pipeline_dump_register(mdev->pipelines[i], sf);
+ 
++	mutex_unlock(&mdev->lock);
+ 	pm_runtime_put(mdev->dev);
+ 
+ 	return 0;
+@@ -415,6 +420,7 @@ struct linlondp_dev *linlondp_dev_create(struct device *dev)
+ 	linlondp_identify_func linlondp_identify;
+ 	struct linlondp_dev *mdev;
+ 	int err = 0;
++	bool pm_ref = false;
+ 
+ 	linlondp_identify = device_get_match_data(dev);
+ 
+@@ -450,11 +456,15 @@ struct linlondp_dev *linlondp_dev_create(struct device *dev)
+ 	}
+ 
+ 	err = clk_prepare_enable(mdev->aclk);
+-	if (err)
+-		return ERR_PTR(dev_err_probe(dev, err,
+-					     "failed to enable aclk\n"));
++	if (err) {
++		dev_err_probe(dev, err, "failed to enable aclk\n");
++		goto err_cleanup;
++	}
+ #endif
+-	pm_runtime_get_sync(mdev->dev);
++	mdev->aclk_enabled = true;
++	/* Driver data and runtime callbacks are not available until bind. */
++	pm_runtime_get_noresume(mdev->dev);
++	pm_ref = true;
+ 	mdev->funcs = linlondp_identify(mdev->reg_base, &mdev->chip);
+ 	if (!mdev->funcs) {
+ 		DRM_ERROR("Failed to identify the HW.\n");
+@@ -491,6 +501,12 @@ struct linlondp_dev *linlondp_dev_create(struct device *dev)
+ 		goto disable_clk;
+ 	}
+ 
++	if (!mdev->enabled_by_gop) {
++		err = linlondp_dev_reset(mdev);
++		if (err)
++			goto disable_clk;
++	}
++
+ 	if (mdev->funcs->init_hw) {
+ 		err = mdev->funcs->init_hw(mdev);
+ 		if (err) {
+@@ -525,16 +541,15 @@ struct linlondp_dev *linlondp_dev_create(struct device *dev)
+ 		goto err_cleanup;
+ 	}
+ 
++	WRITE_ONCE(mdev->irq_accessible, true);
+ 	pm_runtime_put(mdev->dev);
+ 
+ 	return mdev;
+ 
+ disable_clk:
+-#if !IS_ENABLED(CONFIG_DRM_LINLONDP_CLOCK_FIXED)
+-	clk_disable_unprepare(mdev->aclk);
+-#endif
+ err_cleanup:
+-	pm_runtime_put(mdev->dev);
++	if (pm_ref)
++		pm_runtime_put_noidle(mdev->dev);
+ 	linlondp_dev_destroy(mdev);
+ 	return ERR_PTR(err);
+ }
+@@ -549,10 +564,6 @@ void linlondp_dev_destroy(struct linlondp_dev *mdev)
+ 
+ #ifdef CONFIG_DEBUG_FS
+ 	debugfs_remove_recursive(mdev->debugfs_root);
+-#endif
+-#if !IS_ENABLED(CONFIG_DRM_LINLONDP_CLOCK_FIXED)
+-	if (mdev->aclk)
+-		clk_prepare_enable(mdev->aclk);
+ #endif
+ 	for (i = 0; i < mdev->n_pipelines; i++) {
+ 		linlondp_pipeline_destroy(mdev, mdev->pipelines[i]);
+@@ -572,7 +583,8 @@ void linlondp_dev_destroy(struct linlondp_dev *mdev)
+ 	}
+ #if !IS_ENABLED(CONFIG_DRM_LINLONDP_CLOCK_FIXED)
+ 	if (mdev->aclk) {
+-		clk_disable_unprepare(mdev->aclk);
++		if (mdev->aclk_enabled && !READ_ONCE(mdev->reset_pending))
++			clk_disable_unprepare(mdev->aclk);
+ 		devm_clk_put(dev, mdev->aclk);
+ 		mdev->aclk = NULL;
+ 	}
+@@ -580,51 +592,171 @@ void linlondp_dev_destroy(struct linlondp_dev *mdev)
+ 	devm_kfree(dev, mdev);
+ }
+ 
+-int linlondp_dev_resume(struct linlondp_dev *mdev)
++/* Caller must keep ACLK powered and all transmitters disabled. */
++int linlondp_dev_reset(struct linlondp_dev *mdev)
+ {
+-	int err = 0;
++	int err;
++#if !IS_ENABLED(CONFIG_DRM_LINLONDP_CLOCK_FIXED)
++	int i;
++#endif
+ 
+-	if (!mdev || !mdev->dev) {
+-		WARN_ON_ONCE(1);
++	if (WARN_ON_ONCE(!mdev || !mdev->dev))
+ 		return -EINVAL;
+-	}
+ 
++	mutex_lock(&mdev->lock);
+ #if !IS_ENABLED(CONFIG_DRM_LINLONDP_CLOCK_FIXED)
+-	err = clk_prepare_enable(mdev->aclk);
+-	if (err) {
+-		dev_err(mdev->dev, "failed to enable aclk: %d\n", err);
+-		return err;
++	/* Both pixel clocks must keep running throughout GCU software reset. */
++	for (i = 0; i < mdev->n_pipelines; i++) {
++		if (mdev->reset_clocks & BIT(i))
++			continue;
++		err = clk_prepare_enable(mdev->pipelines[i]->pxlclk);
++		if (err)
++			goto out;
++		mdev->reset_clocks |= BIT(i);
+ 	}
+ #endif
+-	mdev->funcs->enable_irq(mdev);
+-
+-	if (mdev->iommu && mdev->funcs->connect_iommu)
+-		if (mdev->funcs->connect_iommu(mdev))
+-			DRM_ERROR("connect iommu failed.\n");
+-
+-	if (mdev->funcs->init_hw) {
+-		err = mdev->funcs->init_hw(mdev);
++	err = mdev->funcs->disable_irq(mdev);
++	if (err)
++		goto out;
++	err = mdev->funcs->dpu_reset(mdev);
++	if (err)
++		goto out;
++	if (mdev->iommu && mdev->funcs->connect_iommu) {
++		err = mdev->funcs->connect_iommu(mdev);
+ 		if (err)
+-			DRM_ERROR("Initialize hardware failed!\n");
++			goto out;
++	}
++	err = mdev->funcs->init_hw(mdev);
++	if (err)
++		goto out;
++	err = mdev->funcs->change_opmode(mdev, LINLONDP_MODE_INACTIVE);
++	if (err)
++		goto out;
++	err = mdev->funcs->wait_for_idle(mdev);
++	if (err)
++		goto out;
++	mdev->dpmode = LINLONDP_MODE_INACTIVE;
++	WRITE_ONCE(mdev->reset_pending, false);
++#if !IS_ENABLED(CONFIG_DRM_LINLONDP_CLOCK_FIXED)
++	for (i = 0; i < mdev->n_pipelines; i++) {
++		if (mdev->reset_clocks & BIT(i))
++			clk_disable_unprepare(mdev->pipelines[i]->pxlclk);
+ 	}
++	mdev->reset_clocks = 0;
++#endif
++out:
++	if (err) {
++		/* A timed-out reset may still be running: retain every clock. */
++		WRITE_ONCE(mdev->reset_pending, true);
++		dev_err(mdev->dev, "DPU reset failed, retaining clocks: %d\n", err);
++	}
++	mutex_unlock(&mdev->lock);
++	return err;
++}
+ 
+-	return 0;
++/*
++ * The IRQ is shared and belongs to the current KMS component bind. It can
++ * arrive after the block interrupt is masked, even with a fixed ACLK.
++ * Wait for readers that observed the previous value before power is lost.
++ */
++static void linlondp_quiesce_irq(struct linlondp_dev *mdev)
++{
++	WRITE_ONCE(mdev->irq_accessible, false);
++	synchronize_irq(mdev->irq);
+ }
+ 
+-int linlondp_dev_suspend(struct linlondp_dev *mdev)
++int linlondp_dev_resume(struct linlondp_dev *mdev)
+ {
+-	if (!mdev || !mdev->dev) {
+-		WARN_ON_ONCE(1);
+-		return -EINVAL;
+-	}
++	int err, cleanup;
+ 
+-	if (mdev->iommu && mdev->funcs->disconnect_iommu)
+-		if (mdev->funcs->disconnect_iommu(mdev))
+-			DRM_ERROR("disconnect iommu failed.\n");
++	if (!mdev || !mdev->dev)
++		return -EINVAL;
+ 
++	mutex_lock(&mdev->lock);
++#if !IS_ENABLED(CONFIG_DRM_LINLONDP_CLOCK_FIXED)
++	if (!mdev->aclk_enabled) {
++		err = clk_prepare_enable(mdev->aclk);
++		if (err)
++			goto out;
++		mdev->aclk_enabled = true;
++	}
++#endif
++	if (READ_ONCE(mdev->reset_pending)) {
++		err = -EIO;
++		goto out;
++	}
++	if (mdev->iommu && mdev->funcs->connect_iommu) {
++		err = mdev->funcs->connect_iommu(mdev);
++		if (err)
++			goto retain_clocks;
++	}
++	err = mdev->funcs->init_hw(mdev);
++	if (err)
++		goto disconnect;
++	WRITE_ONCE(mdev->irq_accessible, true);
++	err = mdev->funcs->enable_irq(mdev);
++	if (!err)
++		goto out;
++disconnect:
++	linlondp_quiesce_irq(mdev);
++	if (mdev->iommu && mdev->funcs->disconnect_iommu) {
++		cleanup = mdev->funcs->disconnect_iommu(mdev);
++		if (cleanup)
++			goto retain_clocks;
++	}
++	cleanup = mdev->funcs->change_opmode(mdev, LINLONDP_MODE_INACTIVE);
++	if (cleanup || mdev->funcs->wait_for_idle(mdev))
++		goto retain_clocks;
+ 	mdev->funcs->disable_irq(mdev);
+ #if !IS_ENABLED(CONFIG_DRM_LINLONDP_CLOCK_FIXED)
++	WRITE_ONCE(mdev->aclk_enabled, false);
+ 	clk_disable_unprepare(mdev->aclk);
+ #endif
+-	return 0;
++	goto out;
++retain_clocks:
++	WRITE_ONCE(mdev->reset_pending, true);
++out:
++	mutex_unlock(&mdev->lock);
++	if (err)
++		dev_err(mdev->dev, "DPU resume failed: %d\n", err);
++	return err;
++}
++
++int linlondp_dev_suspend(struct linlondp_dev *mdev)
++{
++	int err;
++
++	if (!mdev || !mdev->dev)
++		return -EINVAL;
++
++	mutex_lock(&mdev->lock);
++	if (mdev->dpmode != LINLONDP_MODE_INACTIVE ||
++	    mdev->enabled_by_gop || READ_ONCE(mdev->reset_pending)) {
++		err = -EBUSY;
++		goto out;
++	}
++	err = mdev->funcs->wait_for_idle(mdev);
++	if (err)
++		goto out;
++	if (mdev->iommu && mdev->funcs->disconnect_iommu) {
++		err = mdev->funcs->disconnect_iommu(mdev);
++		if (err)
++			goto out;
++	}
++	err = mdev->funcs->change_opmode(mdev, LINLONDP_MODE_INACTIVE);
++	if (err)
++		goto out;
++	err = mdev->funcs->disable_irq(mdev);
++	if (err)
++		goto out;
++	linlondp_quiesce_irq(mdev);
++#if !IS_ENABLED(CONFIG_DRM_LINLONDP_CLOCK_FIXED)
++	if (mdev->aclk_enabled) {
++		WRITE_ONCE(mdev->aclk_enabled, false);
++		clk_disable_unprepare(mdev->aclk);
++	}
++#endif
++out:
++	mutex_unlock(&mdev->lock);
++	return err;
+ }
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_dev.h b/drivers/gpu/drm/cix/linlon-dp/linlondp_dev.h
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_dev.h
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_dev.h
+@@ -165,7 +165,8 @@ struct linlondp_dev_funcs {
+ 	bool (*gop_mode_changed)(struct linlondp_dev *mdev,
+ 				 struct drm_display_mode *mode);
+ 	/** @reset_dpu: sw reset linlon_dp */
+-	void (*dpu_reset)(struct linlondp_dev *mdev);
++	int (*dpu_reset)(struct linlondp_dev *mdev);
++	int (*wait_for_idle)(struct linlondp_dev *mdev);
+ };
+ 
+ /*
+@@ -213,6 +214,10 @@ struct linlondp_dev {
+ 	struct clk *aclk;
+ 	/** @aclk_freq: HW main engine clk frequency(hz) */
+ 	unsigned long aclk_freq;
++	bool aclk_enabled;
++	bool irq_accessible;
++	bool reset_pending;
++	u32 reset_clocks;
+ 	/** @aclk_freq_fixed: HW main engine clk frequency(hz) specified by dts or sysfs */
+ 	unsigned long aclk_freq_fixed;
+ 	/** @smart_aclk_freq: select HW main engine clk frequency from lut */
+@@ -306,6 +311,7 @@ int linlondp_dpu_add_graph_slaves(struct device *master,
+ 				  struct component_match **match,
+ 				  struct fwnode_handle *dpu);
+ 
++int linlondp_dev_reset(struct linlondp_dev *mdev);
+ int linlondp_dev_resume(struct linlondp_dev *mdev);
+ int linlondp_dev_suspend(struct linlondp_dev *mdev);
+ 
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_drv.c b/drivers/gpu/drm/cix/linlon-dp/linlondp_drv.c
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_drv.c
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_drv.c
+@@ -135,8 +135,11 @@ static int linlondp_bind(struct device *dev)
+ 		goto free_mdrv;
+ 	}
+ 
+-	if (!pm_runtime_enabled(dev))
+-		linlondp_dev_resume(mdrv->mdev);
++	if (!pm_runtime_enabled(dev)) {
++		err = linlondp_dev_resume(mdrv->mdev);
++		if (err)
++			goto destroy_mdev;
++	}
+ 
+ 	mdrv->kms = linlondp_kms_attach(mdrv->mdev);
+ 	if (IS_ERR(mdrv->kms)) {
+@@ -458,13 +461,16 @@ static int __maybe_unused linlondp_rt_pm_resume(struct device *dev)
+ static int __maybe_unused linlondp_pm_suspend(struct device *dev)
+ {
+ 	struct linlondp_drv *mdrv = dev_get_drvdata(dev);
+-	int res;
++	int res, err;
+ 
+ 	if (linlondp_drvdata_is_direct_mdev(dev)) {
+ 		struct linlondp_dev *mdev = dev_get_drvdata(dev);
+ 
+-		if (!pm_runtime_status_suspended(dev))
+-			linlondp_dev_suspend(mdev);
++		if (!pm_runtime_status_suspended(dev)) {
++			err = linlondp_dev_suspend(mdev);
++			if (err)
++				return err;
++		}
+ 		mdev->enabled_by_gop = 0;
+ 		return 0;
+ 	}
+@@ -476,8 +482,16 @@ static int __maybe_unused linlondp_pm_suspend(struct device *dev)
+ 
+ 	res = linlondp_pm_suspend_capture(dev, &mdrv->kms->base, &mdrv->pm);
+ 
+-	if (!pm_runtime_status_suspended(dev))
+-		linlondp_dev_suspend(mdrv->mdev);
++	if (res)
++		return res;
++	if (!pm_runtime_status_suspended(dev)) {
++		err = linlondp_dev_suspend(mdrv->mdev);
++		if (err) {
++			/* System suspend was aborted: restore the captured DRM state. */
++			linlondp_pm_resume_check(dev, &mdrv->kms->base, &mdrv->pm);
++			return err;
++		}
++	}
+ 
+ 	mdrv->mdev->enabled_by_gop = 0;
+ 
+@@ -487,12 +501,13 @@ static int __maybe_unused linlondp_pm_suspend(struct device *dev)
+ static int __maybe_unused linlondp_pm_resume(struct device *dev)
+ {
+ 	struct linlondp_drv *mdrv = dev_get_drvdata(dev);
++	int err;
+ 
+ 	if (linlondp_drvdata_is_direct_mdev(dev)) {
+ 		struct linlondp_dev *mdev = dev_get_drvdata(dev);
+ 
+ 		if (!pm_runtime_status_suspended(dev))
+-			linlondp_dev_resume(mdev);
++			return linlondp_dev_resume(mdev);
+ 		return 0;
+ 	}
+ 
+@@ -501,8 +516,11 @@ static int __maybe_unused linlondp_pm_resume(struct device *dev)
+ 		return 0;
+ 	}
+ 
+-	if (!pm_runtime_status_suspended(dev))
+-		linlondp_dev_resume(mdrv->mdev);
++	if (!pm_runtime_status_suspended(dev)) {
++		err = linlondp_dev_resume(mdrv->mdev);
++		if (err)
++			return err;
++	}
+ 
+ 	return linlondp_pm_resume_check(dev, &mdrv->kms->base, &mdrv->pm);
+ }
+@@ -511,6 +529,7 @@ static int __maybe_unused linlondp_pm_restore(struct device *dev)
+ {
+ 	struct linlondp_drv *mdrv = dev_get_drvdata(dev);
+ 	u32 gop;
++	int err;
+ 
+ 	if (linlondp_drvdata_is_direct_mdev(dev)) {
+ 		struct linlondp_dev *mdev = dev_get_drvdata(dev);
+@@ -518,7 +537,7 @@ static int __maybe_unused linlondp_pm_restore(struct device *dev)
+ 		if (device_property_read_u32(dev, "enabled_by_gop", &gop) == 0)
+ 			mdev->enabled_by_gop = gop;
+ 		if (!pm_runtime_status_suspended(dev))
+-			linlondp_dev_resume(mdev);
++			return linlondp_dev_resume(mdev);
+ 		return 0;
+ 	}
+ 
+@@ -528,8 +547,11 @@ static int __maybe_unused linlondp_pm_restore(struct device *dev)
+ 	if (device_property_read_u32(dev, "enabled_by_gop", &gop) == 0)
+ 		mdrv->mdev->enabled_by_gop = gop;
+ 
+-	if (!pm_runtime_status_suspended(dev))
+-		linlondp_dev_resume(mdrv->mdev);
++	if (!pm_runtime_status_suspended(dev)) {
++		err = linlondp_dev_resume(mdrv->mdev);
++		if (err)
++			return err;
++	}
+ 
+ 	return drm_mode_config_helper_resume(&mdrv->kms->base);
+ }
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c b/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c
+@@ -7,6 +7,7 @@
+ #include <linux/component.h>
+ #include <linux/interrupt.h>
+ #include <linux/iommu.h>
++#include <linux/pm_runtime.h>
+ 
+ #include <drm/drm_atomic.h>
+ #include <drm/drm_atomic_helper.h>
+@@ -264,6 +265,9 @@ static irqreturn_t linlondp_kms_irq_handler(int irq, void *data)
+ 	u32 i;
+ 
+ 	memset(&evts, 0, sizeof(evts));
++	/* A shared IRQ can arrive while this DPU is runtime suspended. */
++	if (!READ_ONCE(mdev->irq_accessible) || READ_ONCE(mdev->reset_pending))
++		return IRQ_NONE;
+ 	status = mdev->funcs->irq_handler(mdev, &evts);
+ 
+ 	linlondp_print_events(&evts, drm, mdev);
+@@ -322,12 +326,92 @@ static void linlondp_kms_atomic_commit_hw_done(struct drm_atomic_commit *state)
+ 	drm_atomic_helper_commit_hw_done(state);
+ }
+ 
++/* Called between the DRM transmitter-disable and transmitter-enable phases. */
++static unsigned long linlondp_kms_recover(struct drm_atomic_commit *state)
++{
++	struct linlondp_kms_dev *kms = to_kdev(state->dev);
++	struct drm_crtc_state *old, *new;
++	struct linlondp_dev *mdev;
++	unsigned long refs = 0;
++	bool all_disabled = true, recovered = false;
++	int i, j, err;
++
++	/* A shared MST transmitter may span DPUs: require a full cluster modeset. */
++	for (i = 0; i < kms->n_crtcs; i++) {
++		struct linlondp_crtc *crtc = &kms->crtcs[i];
++
++		old = drm_atomic_get_old_crtc_state(state, &crtc->base);
++		new = drm_atomic_get_new_crtc_state(state, &crtc->base);
++		if ((crtc->prepared || crtc->base.state->active) &&
++		    (!old || !new || !drm_atomic_crtc_needs_modeset(new) ||
++		     new->self_refresh_active))
++			all_disabled = false;
++		if (old && (old->active || old->self_refresh_active) &&
++		    (!new || !drm_atomic_crtc_needs_modeset(new) ||
++		     new->self_refresh_active))
++			all_disabled = false;
++	}
++	if (!all_disabled)
++		return 0;
++
++	for (i = 0; i < kms->n_hw_mdevs; i++) {
++		mdev = kms->hw_mdevs[i];
++		if (!mdev->enabled_by_gop && !READ_ONCE(mdev->reset_pending))
++			continue;
++		err = pm_runtime_resume_and_get(mdev->dev);
++		if (err < 0) {
++			WRITE_ONCE(mdev->reset_pending, true);
++			dev_err_ratelimited(mdev->dev, "cannot power DPU for recovery: %d\n", err);
++			continue;
++		}
++		refs |= BIT(i);
++		disable_irq(mdev->irq);
++		if (mdev->enabled_by_gop) {
++			mdev->funcs->close_gop(mdev);
++			mdev->enabled_by_gop = 0;
++		}
++		err = linlondp_dev_reset(mdev);
++		enable_irq(mdev->irq);
++		if (err)
++			continue;
++		recovered = true;
++		/* Release references retained by a failed disable, after reset completes. */
++		for (j = 0; j < kms->n_crtcs; j++) {
++			struct linlondp_crtc *crtc = &kms->crtcs[j];
++
++			if (crtc->master->mdev != mdev)
++				continue;
++			if (crtc->prepared) {
++#if !IS_ENABLED(CONFIG_DRM_LINLONDP_CLOCK_FIXED)
++				clk_disable_unprepare(crtc->master->pxlclk);
++#endif
++				crtc->prepared = false;
++			}
++			if (crtc->pm_ref) {
++				pm_runtime_put(mdev->dev);
++				crtc->pm_ref = false;
++			}
++		}
++	}
++	if (recovered)
++		kms->reset_seq++;
++	WRITE_ONCE(kms->recovery_failed, false);
++	for (i = 0; i < kms->n_hw_mdevs; i++)
++		if (READ_ONCE(kms->hw_mdevs[i]->reset_pending))
++			WRITE_ONCE(kms->recovery_failed, true);
++	return refs;
++}
++
+ static void linlondp_kms_commit_tail(struct drm_atomic_commit *old_state)
+ {
+ 	struct drm_device *dev = old_state->dev;
++	struct linlondp_kms_dev *kms = to_kdev(dev);
++	unsigned long recovery_refs;
++	unsigned int i;
+ 	bool fence_cookie = dma_fence_begin_signalling();
+ 
+ 	drm_atomic_helper_commit_modeset_disables(dev, old_state);
++	recovery_refs = linlondp_kms_recover(old_state);
+ 
+ 	drm_atomic_helper_commit_planes(dev, old_state,
+ 					DRM_PLANE_COMMIT_ACTIVE_ONLY);
+@@ -341,6 +425,9 @@ static void linlondp_kms_commit_tail(struct drm_atomic_commit *old_state)
+ 	dma_fence_end_signalling(fence_cookie);
+ 
+ 	drm_atomic_helper_cleanup_planes(dev, old_state);
++	for (i = 0; i < kms->n_hw_mdevs; i++)
++		if (recovery_refs & BIT(i))
++			pm_runtime_put(kms->hw_mdevs[i]->dev);
+ }
+ 
+ static const struct drm_mode_config_helper_funcs linlondp_mode_config_helpers = {
+@@ -576,6 +663,67 @@ bool linlondp_kms_fixup_inactive_suspend_state(struct drm_device *drm)
+ 	return true;
+ }
+ 
++static int linlondp_kms_check_clocks(struct linlondp_kms_dev *kms,
++				     struct drm_atomic_commit *state)
++{
++	struct drm_crtc_state *st;
++	struct linlondp_crtc *crtc;
++	struct linlondp_dev *mdev;
++	unsigned long rate;
++	bool affected, change_clock, reset = false;
++	int i, j;
++
++	for (i = 0; i < kms->n_hw_mdevs; i++)
++		reset |= READ_ONCE(kms->hw_mdevs[i]->reset_pending) ||
++			 READ_ONCE(kms->hw_mdevs[i]->enabled_by_gop);
++
++	for (i = 0; i < kms->n_hw_mdevs; i++) {
++		mdev = kms->hw_mdevs[i];
++		affected = reset;
++		for (j = 0; j < kms->n_crtcs; j++) {
++			crtc = &kms->crtcs[j];
++			if (crtc->master->mdev == mdev &&
++			    drm_atomic_get_new_crtc_state(state, &crtc->base))
++				affected = true;
++		}
++		if (!affected)
++			continue;
++		rate = 0;
++		/* Lock every CRTC sharing ACLK and calculate the prospective maximum. */
++		for (j = 0; j < kms->n_crtcs; j++) {
++			crtc = &kms->crtcs[j];
++			if (crtc->master->mdev != mdev)
++				continue;
++			st = drm_atomic_get_crtc_state(state, &crtc->base);
++			if (IS_ERR(st))
++				return PTR_ERR(st);
++			if (st->active)
++				rate = max(rate, linlondp_crtc_get_aclk(to_kcrtc_st(st)));
++		}
++		change_clock = false;
++#if !IS_ENABLED(CONFIG_DRM_LINLONDP_CLOCK_FIXED)
++		change_clock = rate > READ_ONCE(mdev->aclk_freq);
++		/* Keep an already sufficient engine rate while any output is active. */
++		if (READ_ONCE(mdev->dpmode) != LINLONDP_MODE_INACTIVE && !change_clock)
++			rate = READ_ONCE(mdev->aclk_freq);
++#endif
++		for (j = 0; j < kms->n_crtcs; j++) {
++			crtc = &kms->crtcs[j];
++			if (crtc->master->mdev != mdev)
++				continue;
++			st = drm_atomic_get_new_crtc_state(state, &crtc->base);
++			to_kcrtc_st(st)->aclk_rate = rate;
++			/* Disable all shared outputs before changing an active engine clock. */
++			to_kcrtc_st(st)->force_full_modeset = reset || change_clock;
++			if (to_kcrtc_st(st)->force_full_modeset) {
++				st->mode_changed = true;
++				st->self_refresh_active = false;
++			}
++		}
++	}
++	return 0;
++}
++
+ static int linlondp_kms_check(struct drm_device *dev,
+ 			      struct drm_atomic_commit *state)
+ {
+@@ -592,6 +740,14 @@ static int linlondp_kms_check(struct drm_device *dev,
+ 			return -ENODEV;
+ 	}
+ 
++	err = drm_atomic_helper_check_modeset(dev, state);
++	if (err)
++		return err;
++
++	err = linlondp_kms_check_clocks(kms, state);
++	if (err)
++		return err;
++	/* Re-run after adding shared CRTCs and forcing their full modesets. */
+ 	err = drm_atomic_helper_check_modeset(dev, state);
+ 	if (err)
+ 		return err;
+@@ -602,7 +758,8 @@ static int linlondp_kms_check(struct drm_device *dev,
+ 	 */
+ 
+ 	for_each_oldnew_crtc_in_state(state, crtc, old_crtc_st, new_crtc_st, i) {
+-		if (new_crtc_st->mode_changed &&
++		if (!to_kcrtc_st(new_crtc_st)->force_full_modeset &&
++		    new_crtc_st->mode_changed &&
+ 			(old_crtc_st->vrr_enabled || new_crtc_st->vrr_enabled) &&
+ 			linlondp_vrr_match_mode(&old_crtc_st->mode, &new_crtc_st->mode)) {
+ 			new_crtc_st->mode_changed = false;
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.h b/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.h
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.h
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.h
+@@ -223,6 +223,10 @@ struct linlondp_crtc {
+ 
+ 	/** @disable_done: this flip_done is for tracing the disable */
+ 	struct completion *disable_done;
++	/* Owned clock/runtime-PM references, independent of DRM logical state. */
++	bool prepared;
++	bool pm_ref;
++	bool vblank_ref;
+ 	/* protected mode property */
+ 	struct drm_property *protected_mode_property;
+ 	/* ctm ext properties */
+@@ -252,6 +256,8 @@ struct linlondp_crtc_state {
+ 
+ 	/** @clock_ratio: ratio of (aclk << 32)/pxlclk */
+ 	u64 clock_ratio;
++	unsigned long aclk_rate;
++	bool force_full_modeset;
+ 
+ 	/** @max_slave_zorder: the maximum of slave zorder */
+ 	u32 max_slave_zorder;
+@@ -284,6 +290,8 @@ struct linlondp_kms_dev {
+ 	/* Snapshot taken at atomic_check when CRTC goes active->inactive (user blank). */
+ 	struct drm_atomic_commit *pre_blank_state;
+ 	struct mutex pre_blank_lock;
++	u64 reset_seq;
++	bool recovery_failed;
+ };
+ 
+ #define to_kplane(p) container_of(p, struct linlondp_plane, base)

@@ -1,3 +1,6 @@
+Limit private Linlon includes to the driver source directories so
+installed headers cannot shadow the intended DRM headers.
+
 diff --git a/drivers/gpu/drm/cix/linlon-dp/Makefile b/drivers/gpu/drm/cix/linlon-dp/Makefile
 --- a/drivers/gpu/drm/cix/linlon-dp/Makefile
 +++ b/drivers/gpu/drm/cix/linlon-dp/Makefile

@@ -1,0 +1,259 @@
+usb: cdnsp: preserve PCI function lifetimes across driver rebind
+
+The second PCI function to probe owns the controller. Give each function
+its own zeroed context and copy only the sibling's resources at core
+startup. A managed device link orders core removal and IRQ release ahead
+of supplier unbind and re-probes the consumer when its supplier returns.
+Keep system PM callbacks on the core owner.
+
+Serialize publication of the per-function records without taking a peer
+device lock. Trylock the supplier to verify the binding and acquire the
+link, then drop its lock before core or role initialization. Look up the
+paired PCI function in the same slot to keep distinct controllers separate.
+
+diff --git a/drivers/usb/cdns3/cdnsp-pci.c b/drivers/usb/cdns3/cdnsp-pci.c
+--- a/drivers/usb/cdns3/cdnsp-pci.c
++++ b/drivers/usb/cdns3/cdnsp-pci.c
+@@ -30,19 +30,82 @@
+ 
+ #define CHICKEN_APB_TIMEOUT_VALUE       0x1C20
+ 
++struct cdnsp_pci_function {
++	struct cdns core;
++	struct list_head node;
++	struct pci_dev *pdev;
++};
++
++/* Only this list is accessed across PCI functions without a device lock. */
++static LIST_HEAD(cdnsp_functions);
++static DEFINE_MUTEX(cdnsp_pair_lock);
++
+ static struct pci_dev *cdnsp_get_second_fun(struct pci_dev *pdev)
+ {
+-	/*
+-	 * Gets the second function.
+-	 * Platform has two function. The fist keeps resources for
+-	 * Host/Device while the secon keeps resources for DRD/OTG.
+-	 */
+-	if (pdev->device == PCI_DEVICE_ID_CDNS_USBSSP)
+-		return pci_get_device(pdev->vendor, PCI_DEVICE_ID_CDNS_USBSS, NULL);
+-	if (pdev->device == PCI_DEVICE_ID_CDNS_USBSS)
+-		return pci_get_device(pdev->vendor, PCI_DEVICE_ID_CDNS_USBSSP, NULL);
++	struct pci_dev *peer;
++	u16 id = pdev->device == PCI_DEVICE_ID_CDNS_USBSSP ?
++		 PCI_DEVICE_ID_CDNS_USBSS : PCI_DEVICE_ID_CDNS_USBSSP;
++
++	peer = pci_get_slot(pdev->bus, pdev->devfn ^ 1);
++	if (peer && (peer->vendor != pdev->vendor || peer->device != id)) {
++		pci_dev_put(peer);
++		return NULL;
++	}
++	return peer;
++}
++
++/*
++ * The second function to bind owns the controller. Its peer supplies BARs
++ * and an IRQ until driver core unbinds the consumer. Both probes already own
++ * their PCI device lock; defer if the supplier is being probed or removed.
++ */
++static int cdnsp_pci_start(struct pci_dev *pdev, struct pci_dev *func,
++			   struct cdns *cdnsp)
++{
++	struct device *dev = &pdev->dev;
++	struct device_link *link;
++	struct cdns *peer;
++	int ret = -EPROBE_DEFER;
++
++	if (!device_trylock(&func->dev))
++		return ret;
++	if (!device_is_bound(&func->dev) || func->dev.driver != dev->driver)
++		goto unlock;
++	peer = pci_get_drvdata(func);
++	if (!peer)
++		goto unlock;
++
++	link = device_link_add(dev, &func->dev, DL_FLAG_AUTOPROBE_CONSUMER);
++	if (!link) {
++		ret = -EINVAL;
++		goto unlock;
++	}
++	/* A supplier dropping its lock to unbind other consumers may still be bound. */
++	if (READ_ONCE(link->status) != DL_STATE_CONSUMER_PROBE)
++		goto unlock;
+ 
+-	return NULL;
++	if (pdev->devfn == PCI_DEV_FN_HOST_DEVICE) {
++		cdnsp->otg_res = peer->otg_res;
++		cdnsp->otg_irq = peer->otg_irq;
++	} else {
++		cdnsp->dev_regs = peer->dev_regs;
++		cdnsp->dev_irq = peer->dev_irq;
++		memcpy(cdnsp->xhci_res, peer->xhci_res, sizeof(cdnsp->xhci_res));
++	}
++	device_unlock(&func->dev);
++
++	cdnsp->dev = dev;
++	cdnsp->gadget_init = cdnsp_gadget_init;
++	ret = cdns_init(cdnsp);
++	if (!ret) {
++		ret = cdns_register_role_switch(cdnsp);
++		if (ret)
++			cdns_remove(cdnsp);
++	}
++	return ret;
++unlock:
++	device_unlock(&func->dev);
++	return ret;
+ }
+ 
+ static int cdnsp_pci_probe(struct pci_dev *pdev,
+@@ -51,7 +114,9 @@ static int cdnsp_pci_probe(struct pci_dev *pdev,
+ 	struct device *dev = &pdev->dev;
+ 	struct pci_dev *func;
+ 	struct resource *res;
++	struct cdnsp_pci_function *function, *peer;
+ 	struct cdns *cdnsp;
++	bool second = false;
+ 	int ret;
+ 
+ 	/*
+@@ -79,16 +144,15 @@ static int cdnsp_pci_probe(struct pci_dev *pdev,
+ 	}
+ 
+ 	pci_set_master(pdev);
+-	if (pci_is_enabled(func)) {
+-		cdnsp = pci_get_drvdata(func);
+-	} else {
+-		cdnsp = kzalloc(sizeof(*cdnsp), GFP_KERNEL);
+-		if (!cdnsp) {
+-			ret = -ENOMEM;
+-			goto put_pci;
+-		}
++	function = devm_kzalloc(dev, sizeof(*function), GFP_KERNEL);
++	if (!function) {
++		ret = -ENOMEM;
++		goto put_pci;
+ 	}
+ 
++	function->pdev = pdev;
++	cdnsp = &function->core;
++
+ 	/* For GADGET device function number is 0. */
+ 	if (pdev->devfn == 0) {
+ 		resource_size_t rsrc_start, rsrc_len;
+@@ -101,14 +165,14 @@ static int cdnsp_pci_probe(struct pci_dev *pdev,
+ 		if (!res) {
+ 			dev_dbg(dev, "controller already in use\n");
+ 			ret = -EBUSY;
+-			goto free_cdnsp;
++			goto put_pci;
+ 		}
+ 
+ 		cdnsp->dev_regs = devm_ioremap(dev, rsrc_start, rsrc_len);
+ 		if (!cdnsp->dev_regs) {
+ 			dev_dbg(dev, "error mapping memory\n");
+ 			ret = -EFAULT;
+-			goto free_cdnsp;
++			goto put_pci;
+ 		}
+ 
+ 		cdnsp->dev_irq = pdev->irq;
+@@ -147,20 +211,24 @@ static int cdnsp_pci_probe(struct pci_dev *pdev,
+ 	 * controller from L1 state.
+ 	 */
+ 	cdnsp->override_apb_timeout = CHICKEN_APB_TIMEOUT_VALUE;
++	mutex_lock(&cdnsp_pair_lock);
++	list_for_each_entry(peer, &cdnsp_functions, node) {
++		if (peer->pdev == func) {
++			second = true;
++			break;
++		}
++	}
++	list_add(&function->node, &cdnsp_functions);
+ 	pci_set_drvdata(pdev, cdnsp);
+-
+-	if (pci_is_enabled(func)) {
+-		cdnsp->dev = dev;
+-		cdnsp->gadget_init = cdnsp_gadget_init;
+-
+-		ret = cdns_init(cdnsp);
+-		if (ret)
+-			goto free_cdnsp;
+-
+-		ret = cdns_register_role_switch(cdnsp);
++	mutex_unlock(&cdnsp_pair_lock);
++	if (second) {
++		ret = cdnsp_pci_start(pdev, func, cdnsp);
+ 		if (ret) {
+-			cdns_remove(cdnsp);
+-			goto free_cdnsp;
++			mutex_lock(&cdnsp_pair_lock);
++			list_del(&function->node);
++			pci_set_drvdata(pdev, NULL);
++			mutex_unlock(&cdnsp_pair_lock);
++			goto put_pci;
+ 		}
+ 	}
+ 
+@@ -168,12 +236,7 @@ static int cdnsp_pci_probe(struct pci_dev *pdev,
+ 	if (pci_dev_run_wake(pdev))
+ 		pm_runtime_put_noidle(&pdev->dev);
+ 
+-	return 0;
+-
+-free_cdnsp:
+-	if (!pci_is_enabled(func))
+-		kfree(cdnsp);
+-
++	ret = 0;
+ put_pci:
+ 	pci_dev_put(func);
+ 
+@@ -182,29 +245,26 @@ put_pci:
+ 
+ static void cdnsp_pci_remove(struct pci_dev *pdev)
+ {
+-	struct cdns *cdnsp;
+-	struct pci_dev *func;
+-
+-	func = cdnsp_get_second_fun(pdev);
+-	cdnsp = (struct cdns *)pci_get_drvdata(pdev);
++	struct cdns *cdnsp = pci_get_drvdata(pdev);
++	struct cdnsp_pci_function *function = container_of(cdnsp, struct cdnsp_pci_function, core);
+ 
+ 	if (pci_dev_run_wake(pdev))
+ 		pm_runtime_get_noresume(&pdev->dev);
+ 
+-	if (pci_is_enabled(func)) {
++	if (cdnsp->dev)
+ 		cdns_remove(cdnsp);
+-	} else {
+-		kfree(cdnsp);
+-	}
+ 
+-	pci_dev_put(func);
++	mutex_lock(&cdnsp_pair_lock);
++	list_del(&function->node);
++	pci_set_drvdata(pdev, NULL);
++	mutex_unlock(&cdnsp_pair_lock);
+ }
+ 
+ static int __maybe_unused cdnsp_pci_suspend(struct device *dev)
+ {
+ 	struct cdns *cdns = dev_get_drvdata(dev);
+ 
+-	return cdns_suspend(cdns);
++	return cdns->dev ? cdns_suspend(cdns) : 0;
+ }
+ 
+ static int __maybe_unused cdnsp_pci_resume(struct device *dev)
+@@ -212,6 +272,9 @@ static int __maybe_unused cdnsp_pci_resume(struct device *dev)
+ 	struct cdns *cdns = dev_get_drvdata(dev);
+ 	int ret;
+ 
++	if (!cdns->dev)
++		return 0;
++
+ 	ret = cdns_resume(cdns);
+ 	if (ret)
+ 		return ret;

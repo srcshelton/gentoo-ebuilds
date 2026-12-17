@@ -1,0 +1,752 @@
+An ACPI cluster can probe while a DPU has yet to enumerate or while its
+clock, reset, power domain or IOMMU supplier has deferred initialization.
+Require every present, enabled DPU as a component before registering KMS.
+A failed DPU retains its own probe error and leaves the aggregate waiting
+for a successful component registration.
+
+Bind-time IRQs and DRM ownership must be released when the aggregate falls
+apart, including when only one DPU disappears. Keep the existing GEM/DMA
+device and IOMMU mapping policy.
+
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_cluster.c b/drivers/gpu/drm/cix/linlon-dp/linlondp_cluster.c
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_cluster.c
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_cluster.c
+@@ -68,6 +68,9 @@
+ struct linlondp_cluster {
+ 	struct linlondp_kms_dev *kms;
+ 	struct linlondp_dev *mdevs[LINLONDP_MAX_CLUSTER_DPUS];
++#if IS_ENABLED(CONFIG_ACPI)
++	struct acpi_device *acpi_dpus[LINLONDP_MAX_CLUSTER_DPUS];
++#endif
+ 	struct device_link *dpu_links[LINLONDP_MAX_CLUSTER_DPUS];
+ 	unsigned int n_mdevs;
+ 	struct linlondp_pm_state pm;
+@@ -107,24 +110,53 @@ static int linlondp_cluster_dpu_links_add(struct device *dev,
+ 	return 0;
+ }
+ 
+-/*
+- * Cluster expects each DPU device to be probed as "slave" and store
+- * struct linlondp_dev directly in drvdata. If ACPI slave detection mismatches
+- * (e.g. unexpected cluster HID), drvdata may be struct linlondp_drv instead.
+- */
+-static bool linlondp_cluster_is_direct_mdev(struct device *dev,
+-					    struct linlondp_dev *mdev)
++#if IS_ENABLED(CONFIG_ACPI)
++static int linlondp_cluster_get_acpi_mdevs(struct device *dev,
++					  struct linlondp_cluster *cl)
+ {
+-	return mdev && !IS_ERR(mdev) && mdev->dev == dev;
++	unsigned int i;
++
++	/* component_del() cannot destroy a matched DPU while bind runs. */
++	for (i = 0; i < cl->n_mdevs; i++) {
++		struct device *dpu;
++		struct linlondp_dev *mdev;
++
++		dpu = bus_find_device_by_acpi_dev(&platform_bus_type,
++						 cl->acpi_dpus[i]);
++		if (!dpu)
++			return -ENODEV;
++
++		mdev = dev_get_drvdata(dpu);
++		if (!IS_ERR(mdev) && (!mdev || mdev->dev != dpu))
++			mdev = ERR_PTR(-ENODEV);
++		put_device(dpu);
++		if (IS_ERR(mdev))
++			return PTR_ERR(mdev);
++		cl->mdevs[i] = mdev;
++	}
++
++	dev_info(dev, "linlon-cluster: binding all %u enabled DPUs\n",
++		 cl->n_mdevs);
++	return 0;
+ }
++#endif
+ 
+ static int linlondp_cluster_bind(struct device *dev)
+ {
+ 	struct linlondp_cluster *cl = dev_get_drvdata(dev);
+-	struct device *d0 = cl->mdevs[0]->dev;
++	struct device *d0;
+ 	unsigned int i;
+ 	int err;
+ 
++#if IS_ENABLED(CONFIG_ACPI)
++	if (has_acpi_companion(dev)) {
++		err = linlondp_cluster_get_acpi_mdevs(dev, cl);
++		if (err)
++			return dev_err_probe(dev, err, "missing matched DPU slave\n");
++	}
++#endif
++	d0 = cl->mdevs[0]->dev;
++
+ 	/* Remove existing drivers that may own the framebuffer memory. */
+ 	err = aperture_remove_all_conflicting_devices("linlondp");
+ 	if (err) {
+@@ -132,18 +164,11 @@ static int linlondp_cluster_bind(struct device *dev)
+ 		return err;
+ 	}
+ 
+-	/*
+-	 * Cluster DPUs are slaves: linlondp_dpu_slave_probe() already calls
+-	 * pm_runtime_enable() before linlondp_dev_create() (same order as master /
+-	 * DPTSW-13544). Only enable here if not yet enabled (older probe path).
+-	 * atomic_enable still requires pm_runtime_enabled() on every mdev.
+-	 */
+-	for (i = 0; i < cl->n_mdevs; i++) {
+-		if (!pm_runtime_enabled(cl->mdevs[i]->dev)) {
+-			pm_runtime_enable(cl->mdevs[i]->dev);
+-			dev_notice(dev,
+-				   "linlon-cluster: pm_runtime_enable DPU%u %s\n", i,
+-				   dev_name(cl->mdevs[i]->dev));
++	/* ACPI slave components own runtime PM through probe and remove. */
++	if (!has_acpi_companion(dev)) {
++		for (i = 0; i < cl->n_mdevs; i++) {
++			if (!pm_runtime_enabled(cl->mdevs[i]->dev))
++				pm_runtime_enable(cl->mdevs[i]->dev);
+ 		}
+ 	}
+ 
+@@ -156,9 +181,11 @@ static int linlondp_cluster_bind(struct device *dev)
+ 		err = PTR_ERR(cl->kms);
+ 		cl->kms = NULL;
+ 		linlondp_cluster_dpu_links_del(cl);
+-		for (i = 0; i < cl->n_mdevs; i++) {
+-			if (pm_runtime_enabled(cl->mdevs[i]->dev))
+-				pm_runtime_disable(cl->mdevs[i]->dev);
++		if (!has_acpi_companion(dev)) {
++			for (i = 0; i < cl->n_mdevs; i++) {
++				if (pm_runtime_enabled(cl->mdevs[i]->dev))
++					pm_runtime_disable(cl->mdevs[i]->dev);
++			}
+ 		}
+ 		return err;
+ 	}
+@@ -186,13 +213,15 @@ static void linlondp_cluster_unbind(struct device *dev)
+ 	if (!cl)
+ 		return;
+ 
+-	linlondp_cluster_dpu_links_del(cl);
+-
+ 	if (cl->kms) {
+ 		linlondp_kms_detach(cl->kms);
+ 		cl->kms = NULL;
+ 	}
+ 
++	linlondp_cluster_dpu_links_del(cl);
++	if (has_acpi_companion(dev))
++		return;
++
+ 	for (i = 0; i < cl->n_mdevs; i++) {
+ 		if (pm_runtime_enabled(cl->mdevs[i]->dev))
+ 			pm_runtime_disable(cl->mdevs[i]->dev);
+@@ -212,174 +241,124 @@ MODULE_DEVICE_TABLE(acpi, linlondp_cluster_acpi_match);
+ 
+ #if IS_ENABLED(CONFIG_ACPI)
+ struct linlondp_cluster_acpi_ctx {
+-	struct device *cluster_dev;
++	struct device *dev;
+ 	struct linlondp_cluster *cl;
+ 	struct component_match **match;
+-	unsigned int idx;
+ };
+ 
+-static int linlondp_cluster_acpi_child_cb(struct acpi_device *child, void *data)
++static int linlondp_cluster_compare_acpi_dpu(struct device *dev, void *data)
+ {
+-	struct linlondp_cluster_acpi_ctx *ctx = data;
+-	struct linlondp_dev *mdev;
+-	struct device *phys;
+-	int err;
++	return dev_is_platform(dev) && ACPI_COMPANION(dev) == data;
++}
+ 
+-	if (!acpi_dev_hid_uid_match(child, "CIXH5010", NULL))
+-		return 0;
++static void linlondp_cluster_release_acpi_dpu(struct device *dev, void *data)
++{
++	acpi_put_acpi_dev(data);
++}
+ 
+-	if (ctx->idx >= LINLONDP_MAX_CLUSTER_DPUS)
+-		return -EINVAL;
++static int linlondp_cluster_add_acpi_dpu(struct linlondp_cluster_acpi_ctx *ctx,
++					acpi_handle handle, const char *name)
++{
++	const unsigned int available = ACPI_STA_DEVICE_PRESENT |
++				       ACPI_STA_DEVICE_ENABLED;
++	struct linlondp_cluster *cl = ctx->cl;
++	struct device *dev = ctx->dev;
++	struct acpi_device *adev;
++	unsigned long long sta;
++	unsigned int i;
++	int ret;
+ 
+-	phys = acpi_get_first_physical_node(child);
+-	if (!phys) {
+-		dev_warn(ctx->cluster_dev,
+-			 "ACPI cluster: skip child %s, no physical node (trimmed?)\n",
+-			 dev_name(&child->dev));
++	/* Evaluate _STA even if Linux has no device for this firmware node. */
++	if (ACPI_FAILURE(acpi_bus_get_status_handle(handle, &sta)))
++		return dev_err_probe(dev, -EIO, "cannot read DPU status: %s\n", name);
++	if ((sta & available) != available)
+ 		return 0;
++
++	adev = acpi_get_acpi_dev(handle);
++	if (!adev)
++		return dev_err_probe(dev, driver_deferred_probe_check_state(dev),
++				     "ACPI device not enumerated: %s\n", name);
++
++	if (!acpi_dev_hid_uid_match(adev, "CIXH5010", NULL) ||
++	    (acpi_dev_parent(adev) != ACPI_COMPANION(dev) &&
++	     !fwnode_property_present(acpi_fwnode_handle(adev),
++				      "cix,linlon-dpu-slave"))) {
++		ret = dev_err_probe(dev, -EINVAL, "not an ACPI DPU slave: %s\n", name);
++		goto put_adev;
+ 	}
+ 
+-	if (!dev_is_platform(phys)) {
+-		dev_warn(ctx->cluster_dev,
+-			 "ACPI cluster: skip child %s, non-platform physical node %s\n",
+-			 dev_name(&child->dev), dev_name(phys));
+-		put_device(phys);
+-		return 0;
++	for (i = 0; i < cl->n_mdevs; i++) {
++		if (cl->acpi_dpus[i] == adev) {
++			ret = dev_err_probe(dev, -EINVAL, "duplicate ACPI DPU: %s\n", name);
++			goto put_adev;
++		}
++	}
++	if (cl->n_mdevs == ARRAY_SIZE(cl->acpi_dpus)) {
++		ret = dev_err_probe(dev, -EINVAL, "too many enabled ACPI DPUs\n");
++		goto put_adev;
+ 	}
+ 
+-	mdev = platform_get_drvdata(to_platform_device(phys));
+-	if (!linlondp_cluster_is_direct_mdev(phys, mdev)) {
+-		dev_warn(ctx->cluster_dev,
+-			 "ACPI cluster: skip child %s, invalid DPU drvdata on %s (not slave mdev)\n",
+-			 dev_name(&child->dev), dev_name(phys));
+-		put_device(phys);
+-		return 0;
++	/* The match takes the ACPI reference on success. */
++	component_match_add_release(dev, ctx->match,
++				    linlondp_cluster_release_acpi_dpu,
++				    linlondp_cluster_compare_acpi_dpu, adev);
++	if (IS_ERR(*ctx->match)) {
++		ret = PTR_ERR(*ctx->match);
++		goto put_adev;
+ 	}
+-	put_device(phys);
+ 
+-	ctx->cl->mdevs[ctx->idx] = mdev;
+-	err = linlondp_dpu_add_graph_slaves(ctx->cluster_dev, ctx->match, mdev->dev);
+-	if (err) {
+-		dev_warn(ctx->cluster_dev,
+-			 "ACPI cluster: skip child %s, add_graph_slaves failed: %d\n",
+-			 dev_name(&child->dev), err);
++	cl->acpi_dpus[cl->n_mdevs++] = adev;
++	return linlondp_dpu_add_graph_slaves(dev, ctx->match,
++					     acpi_fwnode_handle(adev));
++
++put_adev:
++	acpi_put_acpi_dev(adev);
++	return ret;
++}
++
++static int linlondp_cluster_acpi_child_cb(struct acpi_device *child, void *data)
++{
++	if (!acpi_dev_hid_uid_match(child, "CIXH5010", NULL))
+ 		return 0;
+-	}
+-	ctx->idx++;
+-	return 0;
++
++	return linlondp_cluster_add_acpi_dpu(data, child->handle,
++					    dev_name(&child->dev));
+ }
+ 
+-/* Returns DPU count, -ENOENT if property absent, else error. */
+-static int linlondp_cluster_collect_dpus_acpi_paths(struct device *dev,
+-						    struct linlondp_cluster *cl,
+-						    struct component_match **match)
++static int
++linlondp_cluster_collect_dpus_acpi_paths(struct linlondp_cluster_acpi_ctx *ctx)
+ {
++	struct device *dev = ctx->dev;
++	char *paths, *p, *token;
+ 	const char *buf;
+-	char *kbuf, *p, *token;
+-	int n = 0, err;
+-	acpi_handle h;
+-	struct acpi_device *adev;
+-	struct device *phys;
+-
+-	if (!device_property_present(dev, "cix,dpu-acpi-paths"))
+-		return -ENOENT;
++	int ret;
+ 
+-	if (device_property_read_string(dev, "cix,dpu-acpi-paths", &buf))
+-		return -EINVAL;
++	ret = device_property_read_string(dev, "cix,dpu-acpi-paths", &buf);
++	if (ret)
++		return ret;
+ 
+-	kbuf = kstrdup(buf, GFP_KERNEL);
+-	if (!kbuf)
++	paths = kstrdup(buf, GFP_KERNEL);
++	if (!paths)
+ 		return -ENOMEM;
+ 
+-	p = kbuf;
++	p = paths;
+ 	while ((token = strsep(&p, ","))) {
+-		const char *path = token;
++		acpi_handle handle;
+ 
+-		while (*token == ' ' || *token == '\t')
+-			token++;
++		token = strim(token);
+ 		if (!*token)
+ 			continue;
+ 
+-		if (n >= LINLONDP_MAX_CLUSTER_DPUS) {
+-			kfree(kbuf);
+-			return -EINVAL;
+-		}
+-
+-		if (ACPI_FAILURE(acpi_get_handle(ACPI_ROOT_OBJECT, token, &h))) {
+-			dev_warn(dev,
+-				 "linlon-cluster: skip bad ACPI path \"%s\"\n", path);
+-			continue;
+-		}
+-
+-		adev = acpi_fetch_acpi_dev(h);
+-		if (!adev) {
+-			dev_warn(dev,
+-				 "linlon-cluster: skip ACPI path \"%s\", no acpi_device\n",
+-				 path);
+-			continue;
+-		}
+-
+-		phys = acpi_get_first_physical_node(adev);
+-		if (!phys) {
+-			dev_warn(dev,
+-				 "linlon-cluster: skip ACPI path \"%s\", no physical node (trimmed?)\n",
+-				 path);
+-			continue;
+-		}
+-
+-		if (!dev_is_platform(phys)) {
+-			dev_warn(dev,
+-				 "linlon-cluster: skip ACPI path \"%s\", non-platform node %s\n",
+-				 path, dev_name(phys));
+-			put_device(phys);
+-			continue;
+-		}
+-
+-		cl->mdevs[n] = platform_get_drvdata(to_platform_device(phys));
+-		if (!linlondp_cluster_is_direct_mdev(phys, cl->mdevs[n])) {
+-			dev_warn(dev,
+-				 "linlon-cluster: skip ACPI path \"%s\", invalid DPU drvdata on %s (not slave mdev)\n",
+-				 path, dev_name(phys));
+-			put_device(phys);
+-			continue;
+-		}
+-		put_device(phys);
+-
+-		err = linlondp_dpu_add_graph_slaves(dev, match, cl->mdevs[n]->dev);
+-		if (err) {
+-			dev_warn(dev,
+-				 "linlon-cluster: skip ACPI path \"%s\", add_graph_slaves failed: %d\n",
+-				 path, err);
+-			continue;
++		if (ACPI_FAILURE(acpi_get_handle(ACPI_ROOT_OBJECT, token, &handle))) {
++			ret = dev_err_probe(dev, -EINVAL, "invalid ACPI DPU path: %s\n", token);
++			break;
+ 		}
+-		n++;
++		ret = linlondp_cluster_add_acpi_dpu(ctx, handle, token);
++		if (ret)
++			break;
+ 	}
+-
+-	kfree(kbuf);
+-	if (!n)
+-		return -EINVAL;
+-	return n;
+-}
+-
+-static int linlondp_cluster_collect_dpus_acpi_children(struct acpi_device *parent,
+-						       struct device *cluster_dev,
+-						       struct linlondp_cluster *cl,
+-						       struct component_match **match)
+-{
+-	struct linlondp_cluster_acpi_ctx ctx = {
+-		.cluster_dev = cluster_dev,
+-		.cl = cl,
+-		.match = match,
+-		.idx = 0,
+-	};
+-	int ret;
+-
+-	ret = acpi_dev_for_each_child(parent, linlondp_cluster_acpi_child_cb, &ctx);
+-	if (ret)
+-		return ret;
+-	if (!ctx.idx)
+-		return -ENOENT;
+-	return ctx.idx;
++	kfree(paths);
++	return ret;
+ }
+ 
+ static int linlondp_cluster_probe_acpi(struct platform_device *pdev)
+@@ -388,8 +367,8 @@ static int linlondp_cluster_probe_acpi(struct platform_device *pdev)
+ 	struct acpi_device *cluster_adev = ACPI_COMPANION(dev);
+ 	struct linlondp_cluster *cl;
+ 	struct component_match *match = NULL;
+-	const char *hid;
+-	int n, err;
++	struct linlondp_cluster_acpi_ctx ctx = { .dev = dev, .match = &match };
++	int err;
+ 
+ 	if (!cluster_adev)
+ 		return -ENODEV;
+@@ -397,27 +376,21 @@ static int linlondp_cluster_probe_acpi(struct platform_device *pdev)
+ 	cl = devm_kzalloc(dev, sizeof(*cl), GFP_KERNEL);
+ 	if (!cl)
+ 		return -ENOMEM;
++	ctx.cl = cl;
+ 
+-	hid = acpi_device_hid(cluster_adev);
+-	dev_info(dev,
+-		 "linlon-cluster: ACPI cluster HID %s (%s) — match CIXH50C0 / cix,dpu-acpi-paths or child CIXH5010\n",
+-		 hid ? hid : "?", dev_name(dev));
+-
+-	n = linlondp_cluster_collect_dpus_acpi_paths(dev, cl, &match);
+-	if (n == -ENOENT)
+-		n = linlondp_cluster_collect_dpus_acpi_children(cluster_adev, dev,
+-								cl, &match);
+-	if (n < 0) {
+-		return dev_err_probe(dev, n == -ENOENT ? -EINVAL : n,
+-				     "ACPI cluster: no DPUs (paths or CIXH5010 children)\n");
+-	}
++	if (device_property_present(dev, "cix,dpu-acpi-paths"))
++		err = linlondp_cluster_collect_dpus_acpi_paths(&ctx);
++	else
++		err = acpi_dev_for_each_child(cluster_adev,
++					      linlondp_cluster_acpi_child_cb, &ctx);
++	if (err)
++		return dev_err_probe(dev, err, "cannot collect ACPI cluster DPUs\n");
++	if (!cl->n_mdevs)
++		return dev_err_probe(dev, -ENODEV, "no enabled ACPI cluster DPUs\n");
+ 
+-	cl->n_mdevs = n;
+ 	dev_set_drvdata(dev, cl);
+-
+-	dev_info(dev,
+-		 "linlon-cluster: registered %u DPU(s) for ACPI cluster %s, component master\n",
+-		 cl->n_mdevs, hid ? hid : "?");
++	dev_info(dev, "linlon-cluster: waiting for %u enabled DPUs and their display components\n",
++		 cl->n_mdevs);
+ 
+ 	/*
+ 	 * Match linlondp_platform_probe() ACPI branch only: OF master does not set
+@@ -481,7 +454,7 @@ static int linlondp_cluster_probe_of(struct platform_device *pdev)
+ 		dev_info(dev, "dpu %d ready: %s\n", i, dev_name(mdev->dev));
+ 
+ 		cl->mdevs[used] = mdev;
+-		err = linlondp_dpu_add_graph_slaves(dev, &match, mdev->dev);
++		err = linlondp_dpu_add_graph_slaves(dev, &match, dev_fwnode(mdev->dev));
+ 		if (err)
+ 			return err;
+ 		used++;
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_dev.h b/drivers/gpu/drm/cix/linlon-dp/linlondp_dev.h
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_dev.h
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_dev.h
+@@ -304,7 +304,7 @@ void linlondp_print_events(struct linlondp_events *evts, struct drm_device *dev,
+ struct component_match;
+ int linlondp_dpu_add_graph_slaves(struct device *master,
+ 				  struct component_match **match,
+-				  struct device *dpu_dev);
++				  struct fwnode_handle *dpu);
+ 
+ int linlondp_dev_resume(struct linlondp_dev *mdev);
+ int linlondp_dev_suspend(struct linlondp_dev *mdev);
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_drv.c b/drivers/gpu/drm/cix/linlon-dp/linlondp_drv.c
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_drv.c
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_drv.c
+@@ -235,16 +235,16 @@ static void linlondp_add_slave(struct device *master,
+ 
+ int linlondp_dpu_add_graph_slaves(struct device *master,
+ 				  struct component_match **match,
+-				  struct device *dpu_dev)
++				  struct fwnode_handle *dpu)
+ {
+-	struct device_node *np = dpu_dev->of_node;
++	struct device_node *np = to_of_node(dpu);
+ 	struct device_node *of_child;
+ 
+-	if (has_acpi_companion(dpu_dev) && dev_fwnode(dpu_dev)) {
++	if (is_acpi_device_node(dpu)) {
+ 		struct fwnode_handle *acpi_child;
+ 		const char *tmp_name = NULL;
+ 
+-		fwnode_for_each_child_node(dev_fwnode(dpu_dev), acpi_child) {
++		fwnode_for_each_child_node(dpu, acpi_child) {
+ 			tmp_name = acpi_child->ops->get_name(acpi_child);
+ 			if (strncmp(tmp_name, "pipeline", 8))
+ 				continue;
+@@ -254,7 +254,7 @@ int linlondp_dpu_add_graph_slaves(struct device *master,
+ 			linlondp_add_acpi_slave(master, match, acpi_child,
+ 						LINLONDP_OF_PORT_OUTPUT, 1);
+ 		}
+-		return 0;
++		return PTR_ERR_OR_ZERO(*match);
+ 	}
+ 
+ 	if (!np)
+@@ -270,16 +270,35 @@ int linlondp_dpu_add_graph_slaves(struct device *master,
+ 				   LINLONDP_OF_PORT_OUTPUT, 1);
+ 	}
+ 
++	return PTR_ERR_OR_ZERO(*match);
++}
++
++/* A DPU is ready at component_add(), with no additional bind-time setup. */
++static int linlondp_dpu_component_bind(struct device *dev, struct device *master,
++				      void *data)
++{
+ 	return 0;
+ }
+ 
++static void linlondp_dpu_component_unbind(struct device *dev,
++					 struct device *master, void *data)
++{
++}
++
++static const struct component_ops linlondp_dpu_component_ops = {
++	.bind = linlondp_dpu_component_bind,
++	.unbind = linlondp_dpu_component_unbind,
++};
++
+ static int linlondp_dpu_slave_probe(struct platform_device *pdev)
+ {
++	struct device *dev = &pdev->dev;
+ 	struct linlondp_dev *mdev;
++	int err;
+ 
+-	mdev = linlondp_dev_create(&pdev->dev);
++	mdev = linlondp_dev_create(dev);
+ 	if (IS_ERR(mdev))
+-		return PTR_ERR(mdev);
++		return dev_err_probe(dev, PTR_ERR(mdev), "failed to initialize DPU slave\n");
+ 
+ 	/*
+ 	 * Enable runtime PM only after identify/init inside create completes.
+@@ -288,10 +307,20 @@ static int linlondp_dpu_slave_probe(struct platform_device *pdev)
+ 	 * the stable probe sequence while allowing runtime_suspend to gate clocks /
+ 	 * GenPD when idle (usage count is 0 after create’s pm_runtime_put).
+ 	 */
+-	pm_runtime_enable(&pdev->dev);
+-	pm_runtime_idle(&pdev->dev);
+-
+ 	platform_set_drvdata(pdev, mdev);
++	pm_runtime_enable(dev);
++	pm_runtime_idle(dev);
++
++	if (!has_acpi_companion(dev))
++		return 0;
++
++	err = component_add(dev, &linlondp_dpu_component_ops);
++	if (err) {
++		pm_runtime_disable(dev);
++		linlondp_dev_destroy(mdev);
++		platform_set_drvdata(pdev, NULL);
++		return dev_err_probe(dev, err, "failed to add DPU component\n");
++	}
+ 	return 0;
+ }
+ 
+@@ -299,6 +328,10 @@ static int linlondp_dpu_slave_remove(struct platform_device *pdev)
+ {
+ 	struct linlondp_dev *mdev = platform_get_drvdata(pdev);
+ 
++	/* Tear down KMS while the DPU and its runtime PM are still usable. */
++	if (has_acpi_companion(&pdev->dev))
++		component_del(&pdev->dev, &linlondp_dpu_component_ops);
++
+ 	if (pm_runtime_enabled(&pdev->dev))
+ 		pm_runtime_disable(&pdev->dev);
+ 	if (mdev)
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c b/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c
+@@ -49,11 +49,11 @@ static void linlondp_cluster_iommu_unmap_mirror(struct linlondp_kms_dev *kms,
+ 	unsigned long off;
+ 	unsigned int i;
+ 
+-	d0 = iommu_get_domain_for_dev(kms->hw_mdevs[0]->dev);
++	d0 = iommu_get_domain_for_dev(kms->hw_devs[0]);
+ 
+ 	for (i = 1; i < kms->n_hw_mdevs; i++) {
+ 		struct iommu_domain *di =
+-			iommu_get_domain_for_dev(kms->hw_mdevs[i]->dev);
++			iommu_get_domain_for_dev(kms->hw_devs[i]);
+ 
+ 		if (!di || di == d0)
+ 			continue;
+@@ -698,28 +698,46 @@ static void linlondp_kms_mode_config_init(struct linlondp_kms_dev *kms,
+ 
+ static int linlondp_kms_register_irqs(struct linlondp_kms_dev *kms)
+ {
+-	struct drm_device *drm = &kms->base;
++	struct device *owner = kms->component_master;
+ 	struct linlondp_irq_bundle *bundles;
+ 	unsigned int i;
+ 	int err;
+ 
+-	bundles = devm_kcalloc(drm->dev, kms->n_hw_mdevs, sizeof(*bundles),
+-			       GFP_KERNEL);
+-	if (!bundles)
++	/* Tie every IRQ to this KMS bind, even when its DPU stays bound. */
++	if (!devres_open_group(owner, kms, GFP_KERNEL))
+ 		return -ENOMEM;
+ 
++	bundles = devm_kcalloc(owner, kms->n_hw_mdevs, sizeof(*bundles),
++			       GFP_KERNEL);
++	if (!bundles) {
++		err = -ENOMEM;
++		goto release;
++	}
++
+ 	for (i = 0; i < kms->n_hw_mdevs; i++) {
+ 		bundles[i].kms = kms;
+ 		bundles[i].mdev = kms->hw_mdevs[i];
+-		err = devm_request_irq(kms->hw_mdevs[i]->dev,
+-				       kms->hw_mdevs[i]->irq,
++		err = devm_request_irq(owner, kms->hw_mdevs[i]->irq,
+ 				       linlondp_kms_irq_handler, IRQF_SHARED,
+-				       dev_name(drm->dev), &bundles[i]);
++				       dev_name(kms->base.dev), &bundles[i]);
+ 		if (err)
+-			return err;
++			goto release;
+ 	}
+-
++	devres_close_group(owner, kms);
+ 	return 0;
++
++release:
++	devres_release_group(owner, kms);
++	return err;
++}
++
++static void linlondp_kms_put_hw_devs(struct drm_device *drm, void *data)
++{
++	struct linlondp_kms_dev *kms = data;
++	unsigned int i;
++
++	for (i = 0; i < kms->n_hw_mdevs; i++)
++		put_device(kms->hw_devs[i]);
+ }
+ 
+ struct linlondp_kms_dev *linlondp_kms_attach(struct linlondp_dev *mdev)
+@@ -738,7 +756,8 @@ linlondp_kms_attach_cluster(struct device *component_master_dev,
+ {
+ 	struct linlondp_kms_dev *kms;
+ 	struct drm_device *drm;
+-	struct device *drm_alloc_dev = mdevs[0]->dev;
++	struct device *drm_alloc_dev;
++	void *drm_group;
+ 	unsigned int i;
+ 	int err;
+ 
+@@ -748,16 +767,29 @@ linlondp_kms_attach_cluster(struct device *component_master_dev,
+ 	if (enable_render)
+ 		linlondp_kms_driver.driver_features |= DRIVER_RENDER;
+ 
++	/* Preserve the first DPU as the DRM/DMA device across cluster binding. */
++	drm_alloc_dev = mdevs[0]->dev;
++	drm_group = devres_open_group(drm_alloc_dev, NULL, GFP_KERNEL);
++	if (!drm_group)
++		return ERR_PTR(-ENOMEM);
+ 	kms = devm_drm_dev_alloc(drm_alloc_dev, &linlondp_kms_driver,
+ 				 struct linlondp_kms_dev, base);
+-	if (IS_ERR(kms))
++	if (IS_ERR(kms)) {
++		devres_release_group(drm_alloc_dev, drm_group);
+ 		return kms;
++	}
++	devres_close_group(drm_alloc_dev, drm_group);
+ 
+ 	drm = &kms->base;
+-
++	kms->drm_group = drm_group;
+ 	kms->n_hw_mdevs = n_mdevs;
+-	for (i = 0; i < n_mdevs; i++)
++	for (i = 0; i < n_mdevs; i++) {
+ 		kms->hw_mdevs[i] = mdevs[i];
++		kms->hw_devs[i] = get_device(mdevs[i]->dev);
++	}
++	err = drmm_add_action_or_reset(drm, linlondp_kms_put_hw_devs, kms);
++	if (err)
++		goto release_drm;
+ 	kms->component_master = component_master_dev;
+ 	mutex_init(&kms->pre_blank_lock);
+ 
+@@ -785,7 +817,7 @@ linlondp_kms_attach_cluster(struct device *component_master_dev,
+ 	if (err)
+ 		goto cleanup_mode_config;
+ 
+-	err = component_bind_all(kms->component_master, kms);
++	err = component_bind_all(kms->component_master, drm);
+ 	if (err)
+ 		goto cleanup_mode_config;
+ 
+@@ -803,12 +835,15 @@ linlondp_kms_attach_cluster(struct device *component_master_dev,
+ 
+ free_interrupts:
+ 	drm_kms_helper_poll_fini(drm);
++	devres_release_group(kms->component_master, kms);
+ free_component_binding:
+ 	component_unbind_all(kms->component_master, drm);
+ cleanup_mode_config:
+ 	drm_mode_config_cleanup(drm);
+ 	linlondp_kms_cleanup_private_objs(kms);
+ 	drm->dev_private = NULL;
++release_drm:
++	devres_release_group(drm_alloc_dev, drm_group);
+ 	return ERR_PTR(err);
+ }
+ 
+@@ -817,11 +852,13 @@ void linlondp_kms_detach(struct linlondp_kms_dev *kms)
+ 	struct drm_device *drm = &kms->base;
+ 
+ 	linlondp_kms_clear_pre_blank_state(drm);
+-	drm_dev_unregister(drm);
++	drm_dev_unplug(drm);
+ 	drm_kms_helper_poll_fini(drm);
+ 	drm_atomic_helper_shutdown(drm);
++	devres_release_group(kms->component_master, kms);
+ 	component_unbind_all(kms->component_master, drm);
+ 	drm_mode_config_cleanup(drm);
+ 	linlondp_kms_cleanup_private_objs(kms);
+ 	drm->dev_private = NULL;
++	devres_release_group(drm->dev, kms->drm_group);
+ }
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.h b/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.h
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.h
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.h
+@@ -272,6 +272,9 @@ struct linlondp_kms_dev {
+ 	 */
+ 	unsigned int n_hw_mdevs;
+ 	struct linlondp_dev *hw_mdevs[LINLONDP_MAX_CLUSTER_DPUS];
++	/* GEM objects may still be released after the DPU drivers unbind. */
++	struct device *hw_devs[LINLONDP_MAX_CLUSTER_DPUS];
++	void *drm_group;
+ 	struct device *component_master;
+ 
+ 	/** @n_crtcs: valid numbers of crtcs in &linlondp_kms_dev.crtcs */

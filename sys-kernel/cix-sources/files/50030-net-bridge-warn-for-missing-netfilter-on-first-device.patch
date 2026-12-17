@@ -1,3 +1,6 @@
+Delay the bridge netfilter advisory until the first relevant bridge
+operation, when the missing hook can actually matter.
+
 diff --git a/net/bridge/br.c b/net/bridge/br.c
 --- a/net/bridge/br.c
 +++ b/net/bridge/br.c
@@ -14,9 +17,9 @@ diff --git a/net/bridge/br.c b/net/bridge/br.c
  			return NOTIFY_DONE;
  		}
  	}
-@@ -468,12 +474,6 @@ static int __init br_init(void)
- 	br_fdb_test_addr_hook = br_fdb_test_addr;
- #endif
+@@ -464,12 +470,6 @@ static int __init br_init(void)
+ 
+ 	brioctl_set(br_ioctl_stub);
  
 -#if IS_MODULE(CONFIG_BRIDGE_NETFILTER)
 -	pr_info("bridge: filtering via arp/ip/ip6tables is no longer available "

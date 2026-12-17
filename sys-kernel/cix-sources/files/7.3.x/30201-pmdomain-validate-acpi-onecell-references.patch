@@ -1,0 +1,47 @@
+pmdomain: validate ACPI onecell references before narrowing domain index
+
+Reject missing arguments and oversized indices before provider lookup.
+Honor a declared one-cell binding and preserve legacy { REF, INT } pairs.
+
+--- a/drivers/pmdomain/core.c
++++ b/drivers/pmdomain/core.c
+@@ -3686,17 +3686,35 @@
+ 					    struct fwnode_reference_args *args)
+ {
+ 	struct fwnode_handle *fwnode = dev_fwnode(dev);
++	u32 cells;
++	int ret;
+ 
+ 	if (!is_acpi_device_node(fwnode))
+ 		return -ENOENT;
+ 
+ 	/*
+-	 * ACPI consumers encode onecell references as Package () { REF, INT }.
+-	 * Unlike DT providers, their referenced nodes need not carry a separate
+-	 * #power-domain-cells property.
++	 * ACPI onecell providers use { REF, INT }. Legacy firmware can
++	 * omit the provider property while still supplying the argument.
+ 	 */
+-	return fwnode_property_get_reference_args(fwnode, "power-domains", NULL,
++	ret = fwnode_property_get_reference_args(fwnode, "power-domains", NULL,
+ 						 1, index, args);
++	if (ret)
++		return ret;
++
++	if (args->nargs != 1 || args->args[0] > U32_MAX)
++		goto invalid;
++
++	if (fwnode_property_present(args->fwnode, "#power-domain-cells") &&
++	    (fwnode_property_count_u32(args->fwnode, "#power-domain-cells") != 1 ||
++	     fwnode_property_read_u32(args->fwnode, "#power-domain-cells", &cells) ||
++	     cells != 1))
++		goto invalid;
++
++	return 0;
++
++invalid:
++	fwnode_handle_put(args->fwnode);
++	return -EINVAL;
+ }
+ 
+ static int genpd_count_acpi_power_domains(struct device *dev)

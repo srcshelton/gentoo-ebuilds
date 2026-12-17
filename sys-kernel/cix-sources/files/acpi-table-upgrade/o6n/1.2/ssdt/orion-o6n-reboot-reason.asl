@@ -6,14 +6,14 @@
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
 
-DefinitionBlock ("", "SSDT", 2, "RADXA", "O6NRBRR", 0x00000002)
+DefinitionBlock ("", "SSDT", 2, "RADXA", "O6NRBRR", 0x00000003)
 {
     Scope (\_SB)
     {
         Device (RBRR)
         {
             Name (_HID, "PRP0001")
-            Name (_UID, Zero)
+            Name (_UID, "RBRR")
             Name (_DSD, Package ()
             {
                 ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301"),

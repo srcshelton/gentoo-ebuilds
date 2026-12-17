@@ -1,0 +1,38 @@
+dmaengine: arm-dma350: report submitted descriptors before issue_pending
+
+Sample the cookie and both queues under the virt-dma lock. A descriptor
+that has been submitted but not issued has its entire transfer remaining.
+Keep the existing error result for an in-progress cookie in neither queue.
+
+Link: https://lore.kernel.org/r/20261117094335.1393735-6-Jelly.Jia@cixtech.com
+
+--- a/drivers/dma/arm-dma350.c
++++ b/drivers/dma/arm-dma350.c
+@@ -774,9 +774,8 @@
+ 	unsigned long flags;
+ 	u32 residue = 0;
+ 
+-	status = dma_cookie_status(chan, cookie, state);
+-
+ 	spin_lock_irqsave(&dch->vc.lock, flags);
++	status = dma_cookie_status(chan, cookie, state);
+ 	if (cookie == dch->cookie) {
+ 		status = dch->status;
+ 		if (dch->desc && dch->desc->cyclic) {
+@@ -804,8 +803,15 @@
+ 
+ 		residue = d350_desc_bytes(desc);
+ 	} else if (status == DMA_IN_PROGRESS) {
+-		/* Somebody else terminated it? */
++		/* vchan_find_desc() searches only issued descriptors. */
+ 		status = DMA_ERROR;
++		list_for_each_entry(vd, &dch->vc.desc_submitted, node) {
++			if (vd->tx.cookie == cookie) {
++				residue = d350_desc_bytes(to_d350_desc(vd));
++				status = DMA_IN_PROGRESS;
++				break;
++			}
++		}
+ 	}
+ 	spin_unlock_irqrestore(&dch->vc.lock, flags);
+ 

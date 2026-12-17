@@ -1,0 +1,365 @@
+The P1 TRM 6.2.4 forbids YUV420 output in SBS/image-merge or 2ppc modes,
+upscaled composition writeback and split images wider
+than 4032 pixels. Reject these during atomic validation and validate output
+format overrides. Preserve the detailed scaler limits of 6x down and 64x up.
+
+Transform LUTs must be loaded while inactive. Force shared-output modesets
+for LUT changes and preload committed component LUTs before activation.
+Restore color controls after reset and use bounded 64-bit downscale arithmetic.
+
+diff --git a/drivers/gpu/drm/cix/linlon-dp/hw/dp_component.c b/drivers/gpu/drm/cix/linlon-dp/hw/dp_component.c
+--- a/drivers/gpu/drm/cix/linlon-dp/hw/dp_component.c
++++ b/drivers/gpu/drm/cix/linlon-dp/hw/dp_component.c
+@@ -218,13 +218,10 @@ static u32 dp_layer_update_color(struct drm_plane_state *st, u32 __iomem *reg,
+ 	struct linlondp_coeffs_table *fgamma = color_st->fgamma;
+ 	u32 ctrl = 0, v = 0;
+ 
+-	if (!kplane_st->color_mgmt_changed)
+-		return 0;
+-
++	/* Restore shadow controls on every update, including after recovery. */
+ 	*mask |= L_IT | L_R2R | L_FT;
+ 
+ 	if (igamma) {
+-		linlondp_coeffs_update(igamma);
+ 		ctrl |= L_IT;
+ 		v = L_ITSEL(igamma->hw_id);
+ 	}
+@@ -239,7 +236,6 @@ static u32 dp_layer_update_color(struct drm_plane_state *st, u32 __iomem *reg,
+ 	}
+ 
+ 	if (fgamma) {
+-		linlondp_coeffs_update(fgamma);
+ 		ctrl |= L_FT;
+ 		v |= L_FTSEL(fgamma->hw_id);
+ 	}
+@@ -442,7 +438,21 @@ static int dp_layer_validate(struct linlondp_component *c,
+ 	return 0;
+ }
+ 
++static void dp_layer_prepare_luts(struct linlondp_component *c,
++				  struct linlondp_component_state *state)
++{
++	struct linlondp_layer_state *st = to_layer_st(state);
++
++	if (st->color_st.igamma)
++		st->color_st.igamma->needs_update = true;
++	linlondp_coeffs_update(st->color_st.igamma);
++	if (st->color_st.fgamma)
++		st->color_st.fgamma->needs_update = true;
++	linlondp_coeffs_update(st->color_st.fgamma);
++}
++
+ static const struct linlondp_component_funcs dp_layer_funcs = {
++	.prepare_luts = dp_layer_prepare_luts,
+ 	.validate = dp_layer_validate,
+ 	.update = dp_layer_update,
+ 	.disable = dp_layer_disable,
+@@ -964,7 +974,7 @@ static int dp_downscaling_clk_check(struct linlondp_pipeline *pipe,
+ 	u32 h_in = dflow->in_w;
+ 	u32 v_in = dflow->in_h;
+ 	u32 v_out = dflow->out_h;
+-	u64 fraction, denominator;
++	u64 fraction, denominator, pixels;
+ 
+ 	/* DP downscaling must satisfy the following equation
+ 	 *
+@@ -985,15 +995,24 @@ static int dp_downscaling_clk_check(struct linlondp_pipeline *pipe,
+ 	 * ------- >= -----------------------------------
+ 	 *  PXLCLK     (h_total -1 ) * v_out -  2 * v_in
+ 	 */
++	if (!h_in || !v_in || !v_out || mode->crtc_clock <= 0)
++		return -EINVAL;
+ 	if (v_in == v_out) {
++		if (mode->hdisplay <= 3)
++			return -EINVAL;
+ 		fraction = h_in;
+ 		denominator = mode->hdisplay - 3;
+ 	} else {
+-		fraction = h_in * v_in;
+-		denominator = (mode->htotal - 1) * v_out - 2 * v_in;
++		if (mode->htotal <= 1)
++			return -EINVAL;
++		fraction = (u64)h_in * v_in;
++		pixels = (u64)(mode->htotal - 1) * v_out;
++		if (pixels <= 2ULL * v_in)
++			return -EINVAL;
++		denominator = pixels - 2ULL * v_in;
+ 	}
+ 
+-	return aclk_rate * denominator >= mode->crtc_clock * 1000 * fraction ?
++	return aclk_rate * denominator >= (u64)mode->crtc_clock * 1000 * fraction ?
+ 		       0 :
+ 		       -EINVAL;
+ }
+@@ -1153,26 +1172,22 @@ static void dp_improc_update(struct linlondp_component *c,
+ 	linlondp_write32(reg, BLK_SIZE, HV_SIZE(st->hsize, st->vsize));
+ 	linlondp_write32(reg, IPS_DEPTH, st->color_depth);
+ 
+-	if (crtc_st->color_mgmt_changed) {
+-		mask |= IPS_CTRL_FT | IPS_CTRL_IT | IPS_CTRL_RGB;
++	/* Restore controls even when the color blobs survived a reset. */
++	mask |= IPS_CTRL_FT | IPS_CTRL_IT | IPS_CTRL_RGB;
+ 
+-		if (crtc_st->degamma_lut) {
+-			ctrl |= IPS_CTRL_IT; /* enable degamma */
+-		}
++	if (crtc_st->degamma_lut) {
++		ctrl |= IPS_CTRL_IT; /* enable degamma */
++	}
+ 
+-		if (crtc_st->gamma_lut) {
+-			linlondp_write_group(pipe->dou_ft_coeff_addr, FT_COEFF0,
+-					     LINLONDP_N_GAMMA_COEFFS,
+-					     st->fgamma_coeffs);
+-			ctrl |= IPS_CTRL_FT; /* enable gamma */
+-		}
++	if (crtc_st->gamma_lut) {
++		ctrl |= IPS_CTRL_FT; /* enable gamma */
++	}
+ 
+-		if (crtc_st->ctm) {
+-			linlondp_write_group(reg, IPS_RGB_RGB_COEFF0,
+-					     LINLONDP_N_CTM_COEFFS,
+-					     st->ctm_coeffs);
+-			ctrl |= IPS_CTRL_RGB; /* enable gamut */
+-		}
++	if (crtc_st->ctm) {
++		linlondp_write_group(reg, IPS_RGB_RGB_COEFF0,
++				     LINLONDP_N_CTM_COEFFS,
++				     st->ctm_coeffs);
++		ctrl |= IPS_CTRL_RGB; /* enable gamut */
+ 	}
+ 
+ 	mask |= IPS_CTRL_IM | IPS_CTRL_SBS | IPS_CTRL_YUV | IPS_CTRL_CHD422 |
+@@ -1249,7 +1264,18 @@ static void dp_improc_dump(struct linlondp_component *c, struct seq_file *sf)
+ 		seq_printf(sf, "IPS_RGB_YUV_COEFF%u:\t0x%X\n", i, v[i]);
+ }
+ 
++static void dp_improc_prepare_luts(struct linlondp_component *c,
++				   struct linlondp_component_state *state)
++{
++	struct linlondp_improc_state *st = to_improc_st(state);
++	struct dp_pipeline *pipe = to_dp_pipeline(c->pipeline);
++
++	linlondp_write_group(pipe->dou_ft_coeff_addr, FT_COEFF0,
++			     LINLONDP_N_GAMMA_COEFFS, st->fgamma_coeffs);
++}
++
+ static const struct linlondp_component_funcs dp_improc_funcs = {
++	.prepare_luts = dp_improc_prepare_luts,
+ 	.update = dp_improc_update,
+ 	.disable = dp_component_disable,
+ 	.dump_register = dp_improc_dump,
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_crtc.c b/drivers/gpu/drm/cix/linlon-dp/linlondp_crtc.c
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_crtc.c
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_crtc.c
+@@ -143,8 +143,6 @@ static int linlondp_crtc_prepare(struct linlondp_crtc *kcrtc)
+ 		goto unlock;
+ 	}
+ 
+-#if !IS_ENABLED(CONFIG_DRM_LINLONDP_CLOCK_FIXED)
+-	/* Never change the shared ACLK while another output is active. */
+ 	if (mdev->dpmode == LINLONDP_MODE_INACTIVE) {
+ 		err = mdev->funcs->change_opmode(mdev, LINLONDP_MODE_INACTIVE);
+ 		if (err)
+@@ -152,7 +150,12 @@ static int linlondp_crtc_prepare(struct linlondp_crtc *kcrtc)
+ 		err = mdev->funcs->wait_for_idle(mdev);
+ 		if (err)
+ 			goto unlock;
+-	} else if (clk_get_rate(mdev->aclk) < rate) {
++	}
++
++#if !IS_ENABLED(CONFIG_DRM_LINLONDP_CLOCK_FIXED)
++	/* Never change the shared ACLK while another output is active. */
++	if (mdev->dpmode != LINLONDP_MODE_INACTIVE &&
++	    clk_get_rate(mdev->aclk) < rate) {
+ 		err = -ERANGE;
+ 		goto unlock;
+ 	}
+@@ -180,6 +183,13 @@ enable_irq:
+ 	if (err)
+ 		goto unlock;
+ #endif
++	if (mdev->dpmode == LINLONDP_MODE_INACTIVE) {
++		int i;
++
++		/* Both outputs share the LUTs: preload all before the first activates. */
++		for (i = 0; i < mdev->n_pipelines; i++)
++			linlondp_pipeline_prepare_luts(mdev->pipelines[i]);
++	}
+ 	err = mdev->funcs->change_opmode(mdev, new_mode);
+ 	if (err) {
+ 		/* The request may still complete; keep clocks and PM until recovery. */
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c b/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_kms.c
+@@ -670,7 +670,10 @@ static int linlondp_kms_check_clocks(struct linlondp_kms_dev *kms,
+ 	struct linlondp_crtc *crtc;
+ 	struct linlondp_dev *mdev;
+ 	unsigned long rate;
+-	bool affected, change_clock, reset = false;
++	bool affected, change_clock, change_lut, reset = false;
++	struct drm_plane *plane;
++	struct drm_plane_state *old_plane, *new_plane;
++	int p;
+ 	int i, j;
+ 
+ 	for (i = 0; i < kms->n_hw_mdevs; i++)
+@@ -679,7 +682,33 @@ static int linlondp_kms_check_clocks(struct linlondp_kms_dev *kms,
+ 
+ 	for (i = 0; i < kms->n_hw_mdevs; i++) {
+ 		mdev = kms->hw_mdevs[i];
+-		affected = reset;
++		change_lut = false;
++		for (j = 0; j < kms->n_crtcs; j++) {
++			struct drm_crtc_state *old;
++
++			crtc = &kms->crtcs[j];
++			if (crtc->master->mdev != mdev)
++				continue;
++			old = drm_atomic_get_old_crtc_state(state, &crtc->base);
++			st = drm_atomic_get_new_crtc_state(state, &crtc->base);
++			if (old && st && (old->gamma_lut != st->gamma_lut ||
++					 (st->active && !old->active && st->gamma_lut)))
++				change_lut = true;
++		}
++		for_each_oldnew_plane_in_state(state, plane, old_plane, new_plane, p) {
++			if (to_kplane(plane)->layer->base.pipeline->mdev != mdev)
++				continue;
++			if (to_kplane_st(old_plane)->degamma_lut !=
++			    to_kplane_st(new_plane)->degamma_lut ||
++			    to_kplane_st(old_plane)->gamma_lut !=
++			    to_kplane_st(new_plane)->gamma_lut ||
++			    (new_plane->crtc && new_plane->fb &&
++			     (old_plane->crtc != new_plane->crtc || !old_plane->fb) &&
++			     (to_kplane_st(new_plane)->gamma_lut ||
++			      to_kplane_st(new_plane)->degamma_lut)))
++				change_lut = true;
++		}
++		affected = reset || change_lut;
+ 		for (j = 0; j < kms->n_crtcs; j++) {
+ 			crtc = &kms->crtcs[j];
+ 			if (crtc->master->mdev == mdev &&
+@@ -714,7 +743,7 @@ static int linlondp_kms_check_clocks(struct linlondp_kms_dev *kms,
+ 			st = drm_atomic_get_new_crtc_state(state, &crtc->base);
+ 			to_kcrtc_st(st)->aclk_rate = rate;
+ 			/* Disable all shared outputs before changing an active engine clock. */
+-			to_kcrtc_st(st)->force_full_modeset = reset || change_clock;
++			to_kcrtc_st(st)->force_full_modeset = reset || change_clock || change_lut;
+ 			if (to_kcrtc_st(st)->force_full_modeset) {
+ 				st->mode_changed = true;
+ 				st->self_refresh_active = false;
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_pipeline.h b/drivers/gpu/drm/cix/linlon-dp/linlondp_pipeline.h
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_pipeline.h
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_pipeline.h
+@@ -65,6 +65,9 @@ struct linlondp_component_funcs {
+ 	/** @update: update is a active update */
+ 	void (*update)(struct linlondp_component *c,
+ 		       struct linlondp_component_state *state);
++	/** @prepare_luts: load direct LUT registers while the DPU is inactive */
++	void (*prepare_luts)(struct linlondp_component *c,
++			     struct linlondp_component_state *state);
+ 	/** @disable: disable component */
+ 	void (*disable)(struct linlondp_component *c);
+ 	/** @dump_register: Optional, dump registers to seq_file */
+@@ -512,6 +515,8 @@ struct linlondp_component *
+ linlondp_pipeline_get_first_component(struct linlondp_pipeline *pipe,
+ 				      u32 comp_mask);
+ 
++void linlondp_pipeline_prepare_luts(struct linlondp_pipeline *pipe);
++
+ void linlondp_pipeline_dump_register(struct linlondp_pipeline *pipe,
+ 				     struct seq_file *sf);
+ 
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_pipeline_state.c b/drivers/gpu/drm/cix/linlon-dp/linlondp_pipeline_state.c
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_pipeline_state.c
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_pipeline_state.c
+@@ -484,6 +484,11 @@ static int linlondp_scaler_check_cfg(struct linlondp_scaler *scaler,
+ 	u32 hsize_in, vsize_in, hsize_out, vsize_out;
+ 	u32 max_upscaling;
+ 
++	/* P1 TRM 6.2.4.2: limit the complete image, not each split half. */
++	if (dflow->en_split &&
++	    (dflow->total_in_w > 4032 || dflow->total_out_w > 4032))
++		return -EINVAL;
++
+ 	hsize_in = dflow->in_w;
+ 	vsize_in = dflow->in_h;
+ 	hsize_out = dflow->out_w;
+@@ -877,6 +882,9 @@ static int linlondp_improc_validate(struct linlondp_improc *improc,
+ 		st->color_format = BIT(__ffs(avail_formats));
+ 
+ 		if (kcrtc_st->output_format) {
++			if (!(avail_formats & kcrtc_st->output_format) ||
++			    !is_power_of_2(kcrtc_st->output_format))
++				return -EINVAL;
+ 			st->color_format = kcrtc_st->output_format;
+ 		}
+ 
+@@ -885,7 +893,8 @@ static int linlondp_improc_validate(struct linlondp_improc *improc,
+ #else
+ 		if ((st->color_format == BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR420)) &&
+ #endif
+-		    (improc->base.pipeline->pixel_per_cycle != 1)) {
++		    (improc->base.pipeline->pixel_per_cycle != 1 ||
++		     to_kcrtc(crtc)->side_by_side)) {
+ 			DRM_DEBUG_ATOMIC(
+ 				"420 with non-1ppc out is not supported\n");
+ 			return -EINVAL;
+@@ -1202,6 +1211,11 @@ int linlondp_build_layer_split_data_flow(struct linlondp_layer *left,
+ 	struct linlondp_data_flow_cfg l_dflow, r_dflow;
+ 	int err;
+ 
++	/* Unscaled split layers never pass through scaler validation. */
++	if ((drm_rotation_90_or_270(dflow->rot) ? dflow->in_h : dflow->in_w) > 4032 ||
++	    dflow->out_w > 4032)
++		return -EINVAL;
++
+ 	if (!right) {
+ 		DRM_DEBUG_ATOMIC("%s has no right layer\n", left->base.name);
+ 		return -EINVAL;
+@@ -1781,3 +1795,18 @@ void linlondp_pipeline_update(struct linlondp_pipeline *pipe,
+ 			c->funcs->disable(c);
+ 	}
+ }
++
++/* Direct LUT registers are not protected by configuration-valid shadowing. */
++void linlondp_pipeline_prepare_luts(struct linlondp_pipeline *pipe)
++{
++	struct linlondp_pipeline_state *st = priv_to_pipe_st(pipe->obj.state);
++	struct linlondp_component *c;
++	unsigned long active = st->active_comps;
++	unsigned int id;
++
++	for_each_set_bit(id, &active, 32) {
++		c = linlondp_pipeline_get_component(pipe, id);
++		if (c->funcs->prepare_luts)
++			c->funcs->prepare_luts(c, priv_to_comp_st(c->obj.state));
++	}
++}
+diff --git a/drivers/gpu/drm/cix/linlon-dp/linlondp_wb_connector.c b/drivers/gpu/drm/cix/linlon-dp/linlondp_wb_connector.c
+--- a/drivers/gpu/drm/cix/linlon-dp/linlondp_wb_connector.c
++++ b/drivers/gpu/drm/cix/linlon-dp/linlondp_wb_connector.c
+@@ -24,6 +24,10 @@ static int linlondp_wb_init_data_flow(struct linlondp_layer *wb_layer,
+ 	/* the write back data comes from the compiz */
+ 	pipeline_composition_size(kcrtc_st, false, &dflow->in_w, &dflow->in_h,
+ 				  false);
++	/* Check before splitters hide the composition-unit source from scalers. */
++	if (dflow->out_w > dflow->in_w || dflow->out_h > dflow->in_h)
++		return -EINVAL;
++
+ 	dflow->input.component = &wb_layer->base.pipeline->compiz->base;
+ 	/* compiz doesn't output alpha */
+ 	dflow->pixel_blend_mode = DRM_MODE_BLEND_PIXEL_NONE;
+@@ -58,6 +62,10 @@ static int linlondp_wb_encoder_atomic_check(struct drm_encoder *encoder,
+ 	}
+ 
+ 	wb_layer = to_kconn(to_wb_conn(conn_st->connector))->wb_layer;
++	/* Single-link image merge is represented by side_by_side too. */
++	if (wb_layer->base.pipeline != kcrtc->master &&
++	    (wb_layer->base.pipeline != kcrtc->slave || !kcrtc->side_by_side))
++		return -EINVAL;
+ 
+ 	/*
+ 	 * No need for a full modested when the only connector changed is the

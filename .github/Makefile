@@ -36,7 +36,7 @@ help:
 act:
 	@set -euo pipefail; \
 	mkdir -p "$(ACT_ARTIFACTS)" "$(ACT_CACHE)/actions" "$(ACT_CACHE)/server"; \
-	printf '{"inputs":{"publish_release":false}}\n' > "$(ACT_EVENT_FILE)"; \
+	printf '{"inputs":{"packages":false}}\n' > "$(ACT_EVENT_FILE)"; \
 	trap 'rm -f "$(ACT_EVENT_FILE)"' EXIT; \
 	job_args=(); \
 	if [[ -n "$(ACT_JOB)" ]]; then \

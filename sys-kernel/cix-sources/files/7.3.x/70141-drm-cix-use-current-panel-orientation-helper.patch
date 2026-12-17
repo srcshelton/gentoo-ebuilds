@@ -1,0 +1,22 @@
+Use the Linux 7.3 DRM panel orientation helper for device-tree eDP panels.
+
+diff --git a/drivers/gpu/drm/cix/dptx/cix_edp_panel.c b/drivers/gpu/drm/cix/dptx/cix_edp_panel.c
+--- a/drivers/gpu/drm/cix/dptx/cix_edp_panel.c
++++ b/drivers/gpu/drm/cix/dptx/cix_edp_panel.c
+@@ -39,6 +39,7 @@
+ 
+ #include <drm/drm_crtc.h>
+ #include <drm/drm_device.h>
++#include <drm/drm_of.h>
+ #include <drm/drm_panel.h>
+ 
+ #include "cix_edp_panel.h"
+@@ -716,7 +717,7 @@ static int cix_edp_panel_probe(struct device *dev, const struct panel_desc *desc
+ 		err = cix_edp_panel_get_acpi_orientation(dev, &panel->orientation);
+ 	else
+ #endif
+-		err = of_drm_get_panel_orientation(dev->of_node, &panel->orientation);
++		err = drm_of_get_panel_orientation(dev->of_node, &panel->orientation);
+ 	if (err)
+ 		return dev_err_probe(dev, err, "failed to get orientation\n");
+ 

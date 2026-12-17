@@ -15,11 +15,10 @@ The failing path is:
  - `topology_set_freq_scale()` correctly warns because a zero reference
    frequency would make frequency scaling meaningless
 
-The vendor tree already adds `topology_update_freq_ref()` for later max-frequency
-changes, but that does not populate the initial reference before the first fast
-switch.  A narrow fallback inside `cpufreq_driver_fast_switch()` would avoid this
-one warning, but it would leave the architecture topology state unset for other
-users of `capacity_freq_ref`.
+The former Sky1-Linux infrastructure patch supplied a separate helper
+for subsequent maximum-frequency changes. That helper did not establish
+the initial reference before the first fast switch. See patches-rc/0002:
+https://github.com/Sky1-Linux/linux-sky1/commit/57e018a398248d7e5e4d798610df79a557c0629f
 
 Use the existing arch-topology cpufreq policy notifier instead.  Upstream skips
 that notifier on ACPI systems because CPPC normally initializes capacity and

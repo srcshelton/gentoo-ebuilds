@@ -1,0 +1,71 @@
+pmdomain: validate ACPI onecell references before narrowing domain index
+
+Reject missing arguments and oversized indices before provider lookup.
+Honor a declared one-cell binding and preserve legacy { REF, INT } pairs.
+
+--- a/drivers/pmdomain/core.c
++++ b/drivers/pmdomain/core.c
+@@ -3451,48 +3451,36 @@
+ 					    unsigned int index,
+ 					    struct fwnode_reference_args *args)
+ {
+-	struct fwnode_reference_args onecell_args = {};
+ 	struct fwnode_handle *fwnode = dev_fwnode(dev);
++	u32 cells;
+ 	int ret;
+ 
+ 	if (!is_acpi_device_node(fwnode))
+ 		return -ENOENT;
+ 
+ 	/*
+-	 * Prefer the provider-advertised cell count when present. Some ACPI
+-	 * firmware, including Sky1's SCMI DVFS node, omits the DT-style
+-	 * #power-domain-cells property but still encodes a onecell reference as
+-	 * Package () { REF, INT }; retry explicitly in that form when the first
+-	 * parse found a provider but no arguments.
++	 * ACPI onecell providers use { REF, INT }. Legacy firmware can
++	 * omit the provider property while still supplying the argument.
+ 	 */
+-	ret = fwnode_property_get_reference_args(fwnode, "power-domains",
+-						 "#power-domain-cells", 0,
+-						 index, args);
+-	if (ret)
+-		return ret;
+-
+-	if (args->nargs == 1)
+-		return 0;
+-
+-	if (args->nargs) {
+-		fwnode_handle_put(args->fwnode);
+-		return -EINVAL;
+-	}
+-
+ 	ret = fwnode_property_get_reference_args(fwnode, "power-domains", NULL,
+-						 1, index, &onecell_args);
+-	fwnode_handle_put(args->fwnode);
++						 1, index, args);
+ 	if (ret)
+ 		return ret;
+ 
+-	if (onecell_args.nargs != 1) {
+-		fwnode_handle_put(onecell_args.fwnode);
+-		return -EINVAL;
+-	}
++	if (args->nargs != 1 || args->args[0] > U32_MAX)
++		goto invalid;
+ 
+-	*args = onecell_args;
++	if (fwnode_property_present(args->fwnode, "#power-domain-cells") &&
++	    (fwnode_property_count_u32(args->fwnode, "#power-domain-cells") != 1 ||
++	     fwnode_property_read_u32(args->fwnode, "#power-domain-cells", &cells) ||
++	     cells != 1))
++		goto invalid;
+ 
+ 	return 0;
++
++invalid:
++	fwnode_handle_put(args->fwnode);
++	return -EINVAL;
+ }
+ 
+ static int genpd_count_acpi_power_domains(struct device *dev)

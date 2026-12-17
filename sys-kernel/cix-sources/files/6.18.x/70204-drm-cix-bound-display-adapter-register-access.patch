@@ -1,0 +1,212 @@
+Check DPTX adapter offsets against the RCSU resource and handle the
+missing port on legacy DP2 firmware. See the CIX Sky1 ACPI DPU table for
+the corresponding port numbers and register windows.
+https://github.com/cixtech/cix_opensource__release__edk2-platforms/commit/e5cb70f632756654672c66e0c2628d501feffa2c
+
+diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx.c b/drivers/gpu/drm/cix/dptx/trilin_dptx.c
+--- a/drivers/gpu/drm/cix/dptx/trilin_dptx.c
++++ b/drivers/gpu/drm/cix/dptx/trilin_dptx.c
+@@ -3444,6 +3444,7 @@ int trilin_dp_probe(struct trilin_dpsub *dpsub, struct drm_device *drm)
+ 		return PTR_ERR(dp->phy_iomem);
+ 
+ 	if (res_rcsu) {
++		dp->rcsu_size = resource_size(res_rcsu);
+ 		dp->rcsu_iomem = devm_ioremap_resource(dev, res_rcsu);
+ 		if (IS_ERR(dp->rcsu_iomem))
+ 			DP_WARN("rcsu iomem not set.\n");
+@@ -3478,7 +3479,9 @@ int trilin_dp_probe(struct trilin_dpsub *dpsub, struct drm_device *drm)
+ 	dp->mst_default_on =
+ 			device_property_read_bool(dev, "cix,dp-mst-default-on");
+ 
+-	dp->cfg_adapter_port = 0;
++	/* Legacy Sky1 ACPI omits the adapter port on the dedicated DP2 block. */
++	if (has_acpi_companion(dev) && res_rcsu && res_rcsu->start == 0x14130000)
++		dp->cfg_adapter_port = 2;
+ 	device_property_read_u32(dev, "cfg_adapter_port", &dp->cfg_adapter_port);
+ 
+ 	dp->link_config.max_lanes = dp->num_lanes;
+diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx.h b/drivers/gpu/drm/cix/dptx/trilin_dptx.h
+--- a/drivers/gpu/drm/cix/dptx/trilin_dptx.h
++++ b/drivers/gpu/drm/cix/dptx/trilin_dptx.h
+@@ -438,6 +438,7 @@ struct trilin_dp {
+ 	void __iomem *dp_iomem;
+ 	void __iomem *phy_iomem;
+ 	void __iomem *rcsu_iomem;
++	resource_size_t rcsu_size;
+ 	struct reset_control *reset;
+ 	struct reset_control *phy_reset;
+ 	int irq;
+diff --git a/drivers/gpu/drm/cix/dptx/trilin_drm.c b/drivers/gpu/drm/cix/dptx/trilin_drm.c
+--- a/drivers/gpu/drm/cix/dptx/trilin_drm.c
++++ b/drivers/gpu/drm/cix/dptx/trilin_drm.c
+@@ -991,6 +991,49 @@ static bool compute_available_clock_rate(struct trilin_dp *dp,
+ 	return false;
+ }
+ 
++static enum trilin_dpsub_format trilin_dp_output_format(int color_format)
++{
++	switch (color_format) {
++	case DRM_COLOR_FORMAT_YCBCR444:
++		return TRILIN_DPSUB_FORMAT_YCBCR444;
++	case DRM_COLOR_FORMAT_YCBCR422:
++		return TRILIN_DPSUB_FORMAT_YCBCR422;
++	case DRM_COLOR_FORMAT_YCBCR420:
++		return TRILIN_DPSUB_FORMAT_YCBCR420;
++	default:
++		return TRILIN_DPSUB_FORMAT_RGB;
++	}
++}
++
++/* The dedicated DP2 adapter combines the fields for both pipes. */
++static u32 trilin_dp_adapter_offset(const struct trilin_dp *dp, int pipe_id)
++{
++	if (dp->cfg_adapter_port == 2)
++		return 0x320;
++	return pipe_id ? 0x304 : 0x300;
++}
++
++static int trilin_dp_pipe_id(struct drm_crtc *crtc)
++{
++	struct linlondp_crtc *kcrtc;
++
++	if (!crtc)
++		return 0;
++	kcrtc = to_kcrtc(crtc);
++	return kcrtc->master ? kcrtc->master->id : 0;
++}
++
++static unsigned int trilin_dp_mode_ppc(struct trilin_dp *dp, int clock,
++				       enum trilin_dpsub_format format)
++{
++	if (dp->force_pixel_per_cycle)
++		return dp->force_pixel_per_cycle;
++	if (clock > TRILIN_MAX_FREQ && clock < TRILIN_MAX_FREQ * 2 &&
++	    !dp->mst.mst_active && format != TRILIN_DPSUB_FORMAT_YCBCR420)
++		return 2;
++	return 1;
++}
++
+ int trilin_dp_encoder_compute_config(struct drm_encoder *encoder,
+ 				  struct drm_crtc_state *crtc_state,
+ 				  struct drm_connector_state *connector_state,
+@@ -1050,19 +1093,19 @@ int trilin_dp_encoder_compute_config(struct drm_encoder *encoder,
+ 		return -EINVAL;
+ 	}
+ 
+-	switch (color_format) {
+-	case DRM_COLOR_FORMAT_YCBCR444:
+-		format = TRILIN_DPSUB_FORMAT_YCBCR444;
+-		break;
+-	case DRM_COLOR_FORMAT_YCBCR422:
+-		format = TRILIN_DPSUB_FORMAT_YCBCR422;
+-		break;
+-	case DRM_COLOR_FORMAT_YCBCR420:
+-		format = TRILIN_DPSUB_FORMAT_YCBCR420;
+-		break;
+-	default:
+-		format = TRILIN_DPSUB_FORMAT_RGB;
+-		break;
++	format = trilin_dp_output_format(color_format);
++
++	/* An undersized native window cannot be used to change the packing.
++	 * Leave the firmware's default RGB-compatible, single-pixel route usable.
++	 */
++	if (dp->rcsu_size &&
++	    trilin_dp_adapter_offset(dp, trilin_dp_pipe_id(crtc_state->crtc)) +
++			sizeof(u32) > dp->rcsu_size &&
++	    (format == TRILIN_DPSUB_FORMAT_YCBCR422 ||
++	     format == TRILIN_DPSUB_FORMAT_YCBCR420 ||
++	     trilin_dp_mode_ppc(dp, adjusted_mode->clock, format) != 1)) {
++		dev_warn_once(dp->dev, "DP adapter register outside firmware resource; requested packing unavailable\n");
++		return -ERANGE;
+ 	}
+ 
+ 	kcrtc_st->output_format = color_format; //Let DPU to know the format.
+@@ -1155,38 +1198,32 @@ static int trilin_dp_encoder_atomic_check(struct drm_encoder *encoder,
+ 						connector_state, info->bpc);
+ }
+ 
+-static void trilin_dp_rcsu_cfg_adapter(struct trilin_dp *dp, struct drm_connector_state *connector_state)
++static void trilin_dp_rcsu_cfg_adapter(struct trilin_dp *dp, int pipe_id,
++				       enum trilin_dpsub_format format)
+ {
+-	struct linlondp_crtc *crtc = to_kcrtc(connector_state->crtc);
+-	int pipe_id = 0;
+-	int offset;
++	u32 offset = trilin_dp_adapter_offset(dp, pipe_id);
+ 	u32 val;
+-	struct trilin_connector *conn = &dp->connector;
+ 
+ 	if (IS_ERR_OR_NULL(dp->rcsu_iomem))
+ 		return;
+ 
+-	if (crtc && crtc->master)
+-		pipe_id = crtc->master->id;
++	if (offset + sizeof(u32) > dp->rcsu_size)
++		return;
+ 
+ 	#define BIT31_30_MASK (3UL << 30)
+ 	#define BIT18_17_MASK (3UL << 17)
+ 	#define BIT21_20_MASK (3UL << 20)
+ 
+-	#define CFG_ADAPTER_VIDEO0_OFFSET 0x300
+-	#define CFG_ADAPTER_VIDEO1_OFFSET 0x304
+-	#define CFG_ADAPTER_VIDEO_OFFSET_DP2 0x320
+ 	#define DP_PORT_2 2
+ 
+ 	if (dp->cfg_adapter_port == DP_PORT_2) {
+ 		/*For eDP/DP...*/
+-		offset = CFG_ADAPTER_VIDEO_OFFSET_DP2;
+ 		val = readl(dp->rcsu_iomem + offset);
+ 		val = pipe_id == 0 ? val & ~BIT18_17_MASK : val & ~BIT21_20_MASK;
+ 		// if use yuv. set rcsu.
+-		if (conn->config.format == TRILIN_DPSUB_FORMAT_YCBCR422)
++		if (format == TRILIN_DPSUB_FORMAT_YCBCR422)
+ 			val = pipe_id == 0 ? val | (2UL << 17) : val | (2UL << 20);
+-		else if (conn->config.format == TRILIN_DPSUB_FORMAT_YCBCR420)
++		else if (format == TRILIN_DPSUB_FORMAT_YCBCR420)
+ 			val = pipe_id == 0 ? val | (3UL << 17) : val | (3UL << 20);
+ 
+ 		val = (pipe_id == 0 ? val & ~BIT(16) : val & ~BIT(19));
+@@ -1195,13 +1232,12 @@ static void trilin_dp_rcsu_cfg_adapter(struct trilin_dp *dp, struct drm_connecto
+ 		writel(val, dp->rcsu_iomem + offset);
+ 	} else {
+ 		/*For USBDP...*/
+-		offset = pipe_id == 0 ? CFG_ADAPTER_VIDEO0_OFFSET : CFG_ADAPTER_VIDEO1_OFFSET;
+ 		val = readl(dp->rcsu_iomem + offset);
+ 		val &= ~BIT31_30_MASK;
+ 		// if use yuv. set rcsu.
+-		if (conn->config.format == TRILIN_DPSUB_FORMAT_YCBCR422)
++		if (format == TRILIN_DPSUB_FORMAT_YCBCR422)
+ 			val |= (2UL << 30);
+-		else if (conn->config.format == TRILIN_DPSUB_FORMAT_YCBCR420)
++		else if (format == TRILIN_DPSUB_FORMAT_YCBCR420)
+ 			val |= (3UL << 30);
+ 
+ 		val &= ~BIT(29);
+@@ -1217,22 +1253,12 @@ void trilin_dp_encoder_atomic_mode_set(
+ 	struct drm_connector_state *connector_state)
+ {
+ 	struct trilin_dp *dp = encoder_to_dp(encoder);
+-	struct trilin_connector *conn = &dp->connector;
++	enum trilin_dpsub_format format = trilin_dp_output_format(to_kcrtc_st(crtc_state)->output_format);
+ 	struct drm_display_mode *adjusted_mode = &crtc_state->adjusted_mode;
+ 
+ 	DP_INFO("set mode: %s %d", adjusted_mode->name, adjusted_mode->clock);
+-	if (dp->force_pixel_per_cycle != 0) {
+-		dp->pixel_per_cycle = dp->force_pixel_per_cycle;
+-	} else {
+-		if ((adjusted_mode->clock > TRILIN_MAX_FREQ) &&
+-		    (adjusted_mode->clock < TRILIN_MAX_FREQ * 2) &&
+-			!dp->mst.mst_active &&
+-			conn->config.format != TRILIN_DPSUB_FORMAT_YCBCR420)
+-			dp->pixel_per_cycle = 2;
+-		else
+-			dp->pixel_per_cycle = 1;
+-	}
+-	trilin_dp_rcsu_cfg_adapter(dp, connector_state);
++	dp->pixel_per_cycle = trilin_dp_mode_ppc(dp, adjusted_mode->clock, format);
++	trilin_dp_rcsu_cfg_adapter(dp, trilin_dp_pipe_id(crtc_state->crtc), format);
+ 
+ 	if (dp->pixel_per_cycle == 2
+ 		&& dp->psr_config_on && dp->caps.psr_sink_support) {

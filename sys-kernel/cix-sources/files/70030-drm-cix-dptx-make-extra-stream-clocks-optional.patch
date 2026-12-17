@@ -12,7 +12,7 @@ driver retains the vendor requirement for all four stream clocks.
 diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx.c b/drivers/gpu/drm/cix/dptx/trilin_dptx.c
 --- a/drivers/gpu/drm/cix/dptx/trilin_dptx.c
 +++ b/drivers/gpu/drm/cix/dptx/trilin_dptx.c
-@@ -1881,11 +1881,11 @@ static int trilin_dp_ctrl_enable_stream_clocks(struct trilin_dp *dp,
+@@ -1889,11 +1889,11 @@ static int trilin_dp_ctrl_enable_stream_clocks(struct trilin_dp *dp,
  					       struct trilin_dp_panel *dp_panel,
  					       bool enable)
  {
@@ -26,7 +26,7 @@ diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx.c b/drivers/gpu/drm/cix/dptx/t
  
  	if (dp_panel->source_id == DP_STREAM_0) {
  		vid_clk = dp->dpsub->vid_clk0;
-@@ -1901,13 +1901,26 @@ static int trilin_dp_ctrl_enable_stream_clocks(struct trilin_dp *dp,
+@@ -1909,13 +1909,26 @@ static int trilin_dp_ctrl_enable_stream_clocks(struct trilin_dp *dp,
  		return -EINVAL;
  	}
  
@@ -57,7 +57,7 @@ diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx.c b/drivers/gpu/drm/cix/dptx/t
  }
  
  static int trilin_dp_ctrl_stream_on(struct trilin_dp *dp,
-@@ -1918,7 +1931,9 @@ static int trilin_dp_ctrl_stream_on(struct trilin_dp *dp,
+@@ -1926,7 +1939,9 @@ static int trilin_dp_ctrl_stream_on(struct trilin_dp *dp,
  	u32 regs_off = TRILIN_DPTX_SOURCE_OFFSET * dp_panel->source_id;
  
  	/*enable stream power and clock*/
@@ -68,7 +68,7 @@ diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx.c b/drivers/gpu/drm/cix/dptx/t
  
  	if (dp->enabled_by_gop) {
  		DP_DEBUG("[enabled_by_gop]");
-@@ -3141,8 +3156,10 @@ int trilin_dp_enable(struct trilin_dp *dp, struct trilin_dp_panel *dp_panel)
+@@ -3149,8 +3164,10 @@ int trilin_dp_enable(struct trilin_dp *dp, struct trilin_dp_panel *dp_panel)
  	//trilin_dp_sink_set_msa_timing_ignore(dp, dp_panel, true);
  
  	rc = trilin_dp_ctrl_stream_on(dp, dp_panel);
@@ -80,7 +80,7 @@ diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx.c b/drivers/gpu/drm/cix/dptx/t
  
  	dp->state |= DPTX_STATE_ENABLED;
  end:
-@@ -3496,7 +3513,6 @@ int trilin_dp_probe(struct trilin_dpsub *dpsub, struct drm_device *drm)
+@@ -3504,7 +3521,6 @@ int trilin_dp_probe(struct trilin_dpsub *dpsub, struct drm_device *drm)
  	dp->cfg_adapter_port = 0;
  	device_property_read_u32(dev, "cfg_adapter_port", &dp->cfg_adapter_port);
  
@@ -88,7 +88,7 @@ diff --git a/drivers/gpu/drm/cix/dptx/trilin_dptx.c b/drivers/gpu/drm/cix/dptx/t
  	dp->link_config.max_lanes = dp->num_lanes;
  	dp->link_config.max_rate = dp->max_rate;
  
-@@ -3504,10 +3520,36 @@ int trilin_dp_probe(struct trilin_dpsub *dpsub, struct drm_device *drm)
+@@ -3512,10 +3528,36 @@ int trilin_dp_probe(struct trilin_dpsub *dpsub, struct drm_device *drm)
  	dp->reset = devm_reset_control_get(dev, "dp_reset");
  
  	dpsub->apb_clk = devm_clk_get(dev, "apb_clk");

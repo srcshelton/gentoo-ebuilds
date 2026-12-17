@@ -14,6 +14,10 @@ successful write because the firmware has no reliable mode query.  Validate
 all method results, ranges, sentinels and optional generic-firmware status
 returns.
 
+The CIXHA024 interface was identified in Sky1-Linux patch 0064. This local
+driver implements standard hwmon fan control semantics.
+https://github.com/Sky1-Linux/linux-sky1/commit/57e018a398248d7e5e4d798610df79a557c0629f
+
 diff --git a/drivers/hwmon/Kconfig b/drivers/hwmon/Kconfig
 --- a/drivers/hwmon/Kconfig
 +++ b/drivers/hwmon/Kconfig
@@ -47,7 +51,6 @@ diff --git a/drivers/hwmon/Makefile b/drivers/hwmon/Makefile
  obj-$(CONFIG_SENSORS_CORSAIR_CPRO) += corsair-cpro.o
  obj-$(CONFIG_SENSORS_CORSAIR_PSU) += corsair-psu.o
 diff --git a/drivers/hwmon/cix-fan.c b/drivers/hwmon/cix-fan.c
-new file mode 100644
 --- /dev/null
 +++ b/drivers/hwmon/cix-fan.c
 @@ -0,0 +1,411 @@

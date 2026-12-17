@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -29,7 +30,20 @@ SPEC.loader.exec_module(KCONFIG)
 
 class CommandLineTests(unittest.TestCase):
     def test_maintained_kernel_choices(self) -> None:
-        self.assertEqual(KCONFIG.KERNEL_VERSION_CHOICES, ("6.18", "7.2"))
+        self.assertEqual(KCONFIG.KERNEL_VERSION_CHOICES, ("6.18", "7.3"))
+
+    def test_detects_linux_7_3_source(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            (source / "Makefile").write_text("VERSION = 7\nPATCHLEVEL = 3\n")
+            self.assertEqual(KCONFIG.detect_kernel_version(source), "7.3")
+
+    def test_retired_kernel_has_no_new_menu_template(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            (source / "Makefile").write_text("VERSION = 7\nPATCHLEVEL = 2\n")
+            with self.assertRaisesRegex(SystemExit, "unsupported kernel version"):
+                KCONFIG.detect_kernel_version(source)
 
     def test_firmware_detection_uses_release_family(self) -> None:
         for version, expected in (
@@ -41,28 +55,342 @@ class CommandLineTests(unittest.TestCase):
             ("1.3.99", "1.3"),
             ("1.4.0", None),
             ("11.3.1", None),
+            ("1.2.4 or 1.3.3", None),
         ):
             with self.subTest(version=version):
                 with patch.object(Path, "read_text", return_value=version):
                     self.assertEqual(KCONFIG.infer_firmware_profile(), expected)
 
-    def test_hifi5_dsp_selects_one_interface(self) -> None:
-        with patch.object(
-            sys,
-            "argv",
-            [
-                str(SCRIPT),
-                "--mode",
-                "fragment",
-                "--board-profile",
-                "o6-acpi",
-                "--enable-hifi5-dsp",
-                "xaf",
-            ],
-        ):
-            args = KCONFIG.parse_args()
+    def test_hifi5_selection_is_independent_of_acpi_archive(self) -> None:
+        for interface in ("xaf", "sof"):
+            for mode in (None, "ssdt", "dsdt"):
+                argv = [str(SCRIPT), "--mode", "fragment", "--board-profile", "o6-acpi",
+                        "--enable-hifi5-dsp", interface]
+                if mode is not None:
+                    argv.extend(["--firmware", "1.2", "--acpi-table-upgrade", mode])
+                with self.subTest(interface=interface, mode=mode), patch.object(sys, "argv", argv):
+                    args = KCONFIG.parse_args()
+                    self.assertEqual(args.enable_hifi5_dsp, interface)
+                    self.assertEqual(args.acpi_table_upgrade, mode)
 
-        self.assertEqual(args.enable_hifi5_dsp, "xaf")
+    def test_acpi_upgrade_switches_match_packaged_and_custom_profiles(self) -> None:
+        veto = "ACPI_CIX_ORION_PACKAGED_UPGRADE"
+        guards = tuple(
+            f"ACPI_CIX_{profile}_UPGRADE_GUARD"
+            for profile in ("O6_FW12", "O6_FW13", "O6N_FW12", "O6N_FW13")
+        )
+        supplemental = tuple(
+            f"ACPI_CIX_{board}_FW{family}_SUPPLEMENTAL_GUARD"
+            for board in ("O6", "O6N")
+            for family in ("12", "13")
+        )
+        packaged_root = Path("/usr/src/linux")
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            config = tree / ".config"
+            config.write_text(f"CONFIG_{veto}=y\n")
+
+            for profile, firmware, mode, source, expected_veto, expected_guards in (
+                ("o6-acpi", "1.2", "dsdt", "o6/1.2/initramfs-dsdt.list", "y", guards[:1]),
+                ("o6-acpi", "1.3", "dsdt", "o6/1.3/initramfs-dsdt.list", "y", guards[1:2]),
+                ("o6n-acpi", "1.2", "dsdt", "o6n/1.2/initramfs-dsdt.list", "y", guards[2:3]),
+                ("o6-acpi", "1.2", "ssdt", "o6/1.2/initramfs.list", "y", ()),
+                ("o6-acpi", "1.3", "ssdt", "o6/1.3/initramfs.list", "y", ()),
+                ("o6n-acpi", "1.2", "ssdt", "o6n/1.2/initramfs.list", "y", ()),
+                ("o6n-acpi", "1.3", "ssdt", "o6n/1.3/initramfs.list", "y", ()),
+                ("o6-acpi", "1.2", "dsdt", "o6/1.2/initramfs.list", "n", guards[:1]),
+                ("o6-acpi", "1.2", "dsdt", "o6n/1.2/initramfs-dsdt.list", "n", guards[:1]),
+                ("o6-acpi", "1.2", "dsdt", "o6/1.3/initramfs-dsdt.list", "n", guards[:1]),
+                ("o6n-acpi", "1.3", "dsdt", "o6n/1.3/initramfs-dsdt.list", "y", guards[3:]),
+                ("o6n-acpi", "1.3", "dsdt", "o6n/1.3/initramfs-dsdt.list", None, ()),
+                ("o6-acpi", "1.2", "dsdt", "initramfs-dsdt.list", "n", guards[:1]),
+                ("o6-acpi", "1.2", "dsdt", "/opt/custom/initramfs-dsdt.list", "n", guards[:1]),
+                ("o6-acpi", "1.2", "ssdt", "o6/1.2/initramfs.list /opt/custom.list", "n", ()),
+                ("o6-acpi", "1.2", "ssdt", "/opt/external.cpio", "n", ()),
+                ("o6-acpi", "1.2", "dsdt", "o6/1.2/initramfs-dsdt.list", None, guards[:1]),
+                ("o6-acpi", "1.2", None, None, "n", ()),
+                ("o6-dt", "1.2", None, None, "n", ()),
+            ):
+                symbols = (*guards, *supplemental, veto) if expected_veto is not None else guards[:-1]
+                (tree / "Kconfig").write_text(
+                    "".join(f"config {symbol}\n\tbool\n" for symbol in symbols)
+                )
+                sources = [source]
+                if source and not source.startswith("/") and "/" in source:
+                    sources = [
+                        str(root / "cix-acpi-table-upgrade" / source)
+                        for root in (packaged_root, tree)
+                    ]
+                for initramfs in sources:
+                    with self.subTest(
+                        profile=profile, firmware=firmware, mode=mode,
+                        source=initramfs, expected_veto=expected_veto,
+                    ):
+                        options = dict(
+                            kernel_tree=tree,
+                            profile=profile,
+                            firmware=firmware,
+                            hardware_profile="full",
+                            graphics_profile="auto",
+                            audio_profile="auto",
+                            include_vendor=True,
+                            driver_preference="builtin",
+                            existing_config=config,
+                            prune=False,
+                            with_tpm=False,
+                            with_npu=False,
+                            with_edp=False,
+                            with_touchscreen=False,
+                            acpi_table_upgrade=mode,
+                            acpi_table_upgrade_initramfs_source=initramfs,
+                            rewrite_existing_driver_states=False,
+                            enable_kernel_memory_debug=False,
+                            enable_runtime_qualification=False,
+                            enable_fault_injection=False,
+                            hifi5_dsp=None,
+                        )
+                        if expected_veto is None and profile == "o6n-acpi":
+                            with self.assertRaisesRegex(SystemExit, "cannot check O6N 1.3"):
+                                KCONFIG.build_config_updates(**options)
+                            continue
+                        updates, _ = KCONFIG.build_config_updates(**options)
+                        resolved = dict(updates)
+                        self.assertEqual(resolved.get(veto), expected_veto)
+                        if expected_veto == "y" and mode == "ssdt":
+                            board = profile.split("-")[0].upper()
+                            family = firmware.replace(".", "")
+                            expected_supp = (f"ACPI_CIX_{board}_FW{family}_SUPPLEMENTAL_GUARD",)
+                        else:
+                            expected_supp = ()
+                        self.assertEqual(
+                            tuple(guard for guard in supplemental if resolved.get(guard) == "y"),
+                            expected_supp,
+                        )
+                        self.assertEqual(
+                            tuple(guard for guard in guards if resolved.get(guard) == "y"),
+                            expected_guards,
+                        )
+                        self.assertEqual(
+                            resolved["ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD"],
+                            "y" if mode else "n",
+                        )
+                        if expected_veto == "n":
+                            updated = KCONFIG.apply_updates_to_config(config.read_text(), updates, profile)
+                            self.assertIn(f"# CONFIG_{veto} is not set", updated)
+                            self.assertNotIn(f"CONFIG_{veto}=y", updated)
+
+    def test_automatic_firmware_requires_matching_orion_board_and_version(self) -> None:
+        argv = [
+            str(SCRIPT), "--mode", "fragment", "--board-profile", "o6n-acpi",
+            "--acpi-table-upgrade", "ssdt",
+        ]
+        for board, firmware, expected in (
+            ("o6n", "1.3", "1.3"),
+            ("o6", "1.2", None),
+            (None, "1.2", None),
+            ("o6n", None, None),
+        ):
+            with (
+                self.subTest(board=board, firmware=firmware),
+                patch.object(sys, "argv", argv),
+                patch.object(KCONFIG, "infer_local_board", return_value=board),
+                patch.object(KCONFIG, "infer_firmware_profile", return_value=firmware),
+            ):
+                if expected:
+                    self.assertEqual(KCONFIG.parse_args().firmware, expected)
+                else:
+                    with redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit):
+                        KCONFIG.parse_args()
+                    self.assertIn("specify the target", stderr.getvalue())
+
+        explicit = [*argv[:-1], "dsdt", "--firmware", "1.3"]
+        with patch.object(sys, "argv", explicit):
+            self.assertEqual(KCONFIG.parse_args().acpi_table_upgrade, "dsdt")
+
+    def test_installed_acpi_list_must_match_target_tree_and_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            resolve = KCONFIG.resolve_acpi_initramfs_source
+            with self.assertRaisesRegex(SystemExit, "unavailable"):
+                resolve(source, "o6n-acpi", "1.3", "ssdt", None)
+            installed = source / "cix-acpi-table-upgrade/o6n/1.3/initramfs.list"
+            installed.parent.mkdir(parents=True)
+            installed.write_text("# staged list\n")
+            self.assertEqual(resolve(source, "o6n-acpi", "1.3", "ssdt", None), str(installed))
+            with self.assertRaisesRegex(SystemExit, "unavailable"):
+                resolve(source, "o6n-acpi", "1.3", "dsdt", None)
+            full = installed.with_name("initramfs-dsdt.list")
+            full.write_text("# staged full list\n")
+            self.assertEqual(resolve(source, "o6n-acpi", "1.3", "dsdt", None), str(full))
+            self.assertEqual(
+                resolve(source, "o6-acpi", "1.2", "dsdt", "/opt/custom-aml.cpio"),
+                "/opt/custom-aml.cpio",
+            )
+            with self.assertRaisesRegex(SystemExit, "does not match"):
+                resolve(source, "o6-acpi", "1.3", "ssdt", str(installed))
+
+    def test_mpam_uses_the_prepared_source_capabilities(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            makefile = tree / "Makefile"
+
+            def write(path: str, content: str) -> Path:
+                target = tree / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content)
+                return target
+
+            arm64 = write(
+                "arch/arm64/Kconfig",
+                'config ARM64_MPAM\n\tbool "Enable support for MPAM"\n'
+                '\tselect ARM64_MPAM_DRIVER\n\tselect ARCH_HAS_CPU_RESCTRL\n',
+            )
+            write("arch/Kconfig", "config ARCH_HAS_CPU_RESCTRL\n\tbool\n")
+            write(
+                "fs/resctrl/Kconfig",
+                'config RESCTRL_FS\n\tbool "CPU Resource Control Filesystem"\n'
+                '\tdepends on ARCH_HAS_CPU_RESCTRL\n',
+            )
+            write("drivers/acpi/arm64/Kconfig", "config ACPI_MPAM\n\tbool\n")
+            driver = write(
+                "drivers/resctrl/Kconfig",
+                'menuconfig ARM64_MPAM_DRIVER\n\tbool "MPAM driver"\n'
+                '\tdepends on ARM64 && ARM64_MPAM\n\tselect ACPI_MPAM if ACPI\n\n'
+                'config ARM64_MPAM_RESCTRL_FS\n\tbool\n'
+                '\tdefault y if ARM64_MPAM_DRIVER && RESCTRL_FS\n',
+            )
+            for minor in (2, 3, 4):
+                with self.subTest(minor=minor):
+                    makefile.write_text(f"VERSION = 7\nPATCHLEVEL = {minor}\n")
+                    self.assertEqual(
+                        dict(KCONFIG.mpam_updates(tree, "o6-acpi", "on")),
+                        {"ARM64_MPAM": "y", "RESCTRL_FS": "y"},
+                    )
+            self.assertEqual(
+                dict(KCONFIG.mpam_updates(tree, "o6-acpi", "off")),
+                {"ARM64_MPAM": "n", "RESCTRL_FS": "n"},
+            )
+            self.assertEqual(KCONFIG.mpam_updates(tree, "o6-acpi", None), ())
+            with self.assertRaisesRegex(SystemExit, "requires an Orion ACPI profile"):
+                KCONFIG.mpam_updates(tree, "o6-dt", "on")
+
+            driver_source = driver.read_text()
+            driver.write_text(driver_source.replace("select ACPI_MPAM if ACPI", "# disabled"))
+            with self.assertRaisesRegex(SystemExit, "lacks the arm64 MPAM/resctrl"):
+                KCONFIG.mpam_updates(tree, "o6-acpi", "on")
+
+            driver.write_text(driver_source)
+            makefile.write_text("VERSION = 6\nPATCHLEVEL = 18\n")
+            # A detached collection of plausible symbols does not enable
+            # arm64 MPAM in a tree that lacks the architecture wiring.
+            (tree / "Kconfig").write_text(arm64.read_text())
+            arm64.write_text("")
+            with self.assertRaisesRegex(SystemExit, "lacks the arm64 MPAM/resctrl"):
+                KCONFIG.mpam_updates(tree, "o6-acpi", "on")
+            self.assertEqual(KCONFIG.mpam_updates(tree, "o6-acpi", "off"), ())
+
+
+    def test_partial_update_preserves_o6_in_tree_ethernet(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            for file in ("arch/arm64/Kconfig.platforms", "drivers/platform/arm64/Kconfig"):
+                path = tree / file
+                path.parent.mkdir(parents=True)
+                path.touch()
+            (tree / "Kconfig").write_text(
+                "config R8169\n\ttristate\nconfig R8126\n\ttristate\n\tdepends on R8169 = n\n"
+            )
+            config = tree / ".config"
+            for existing, extra, driver in (
+                ("m", [], "R8169"),
+                ("y", [], "R8169"),
+                ("m", ["--hardware-profile", "server"], "R8126"),
+                ("m", ["--prune"], "R8126"),
+            ):
+                with self.subTest(existing=existing, extra=extra):
+                    config.write_text(f"CONFIG_R8169={existing}\n")
+                    subprocess.run(
+                        [sys.executable, str(SCRIPT), "--mode", "update", "--kernel-tree", str(tree),
+                         "--board-profile", "o6-acpi", "--cix-patches", "yes",
+                         "--acpi-table-upgrade", "off", "--apply", *extra, str(config)],
+                        capture_output=True, text=True, check=True,
+                    )
+                    values = KCONFIG.parse_existing_config(config)
+                    self.assertEqual(values[f"CONFIG_{driver}"], existing)
+                    other = "R8126" if driver == "R8169" else "R8169"
+                    self.assertNotIn(values.get(f"CONFIG_{other}"), ("m", "y"))
+
+    def test_update_preserves_optional_settings_until_explicitly_changed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            for file in ("arch/arm64/Kconfig.platforms", "drivers/platform/arm64/Kconfig"):
+                path = tree / file
+                path.parent.mkdir(parents=True)
+                path.touch()
+            (tree / "arch/arm64/Kconfig").write_text(
+                'config ARM64_MPAM\n\tbool "Enable support for MPAM"\n'
+            )
+            fs_kconfig = tree / "fs/resctrl/Kconfig"
+            fs_kconfig.parent.mkdir(parents=True)
+            fs_kconfig.write_text('config RESCTRL_FS\n\tbool "CPU Resource Control Filesystem"\n')
+            (tree / "Makefile").write_text("VERSION = 7\nPATCHLEVEL = 3\n")
+            optional = {
+                "CIX_DSP_RPROC": "n", "SND_SOC_SOF_CIX_SKY1": "y", "ARMCHINA_NPU": "m",
+                "ARM64_MPAM": "y", "RESCTRL_FS": "y", "DRM_PANTHOR": "y",
+                "SND_HDA_CIX_IPBLOQ": "m", "PWM_SKY1": "m", "BACKLIGHT_PWM": "m",
+                "TOUCHSCREEN_GOODIX": "m", "TCG_TPM": "m",
+                "PM_SLEEP_DEBUG": "y", "FAIL_PAGE_ALLOC": "y", "DEBUG_FS": "y",
+                "ACPI_TABLE_UPGRADE": "y", "ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD": "y",
+                "ACPI_CIX_ORION_PACKAGED_UPGRADE": "y",
+            }
+            (tree / "Kconfig").write_text(
+                "".join(
+                    f"config {symbol}\n\t{'bool' if symbol.startswith('ACPI_') else 'tristate'}\n"
+                    for symbol in optional
+                    if symbol not in ("ARM64_MPAM", "RESCTRL_FS")
+                )
+            )
+            config = tree / ".config"
+            profile_source = '/usr/src/linux/cix-acpi-table-upgrade/o6/1.2/initramfs-dsdt.list'
+            original = (
+                "".join(f"CONFIG_{symbol}={value}\n" for symbol, value in optional.items())
+                + f'CONFIG_INITRAMFS_SOURCE="{profile_source}"\n'
+            )
+            config.write_text(original)
+            argv = [
+                sys.executable, str(SCRIPT), "--mode", "update", "--kernel-tree", str(tree),
+                "--board-profile", "o6-acpi", "--cix-patches", "yes", "--prune", str(config),
+            ]
+            dry = subprocess.run(argv, capture_output=True, text=True, check=True)
+            self.assertIn("Dry run only", dry.stderr)
+            self.assertEqual(config.read_text(), original)
+            for line in original.splitlines():
+                self.assertNotIn(f"-{line}", dry.stdout)
+
+            def apply(*options: str) -> dict[str, str]:
+                subprocess.run([*argv, "--apply", *options], capture_output=True, text=True, check=True)
+                return KCONFIG.parse_existing_config(config)
+
+            preserved = apply("--disable-runtime-qualification")
+            self.assertEqual((tree / ".config.bak").read_text(), original)
+            self.assertEqual(preserved["CONFIG_PM_SLEEP_DEBUG"], "n")
+            self.assertEqual(preserved["CONFIG_DEBUG_FS"], "y")
+            self.assertEqual(preserved["CONFIG_FAIL_PAGE_ALLOC"], "y")
+            self.assertEqual(preserved["CONFIG_INITRAMFS_SOURCE"], f'"{profile_source}"')
+
+            resolved = apply(
+                "--hardware-profile", "server", "--audio-profile", "none", "--without-edp",
+                "--without-touchscreen", "--without-npu", "--without-tpm",
+                "--enable-hifi5-dsp", "off", "--acpi-table-upgrade", "off", "--mpam", "off",
+            )
+            for symbol in (
+                "DRM_PANTHOR", "ARMCHINA_NPU", "SND_HDA_CIX_IPBLOQ", "PWM_SKY1", "BACKLIGHT_PWM",
+                "TOUCHSCREEN_GOODIX", "TCG_TPM", "CIX_DSP_RPROC", "SND_SOC_SOF_CIX_SKY1",
+                "ARM64_MPAM", "RESCTRL_FS", "ACPI_TABLE_UPGRADE",
+                "ACPI_CIX_ORION_PACKAGED_UPGRADE",
+            ):
+                self.assertEqual(resolved[f"CONFIG_{symbol}"], "n", symbol)
+            self.assertEqual(resolved["CONFIG_INITRAMFS_SOURCE"], '""')
 
     def test_fragment_update_help_has_semantic_option_order(self) -> None:
         with patch.object(sys, "argv", [str(SCRIPT), "--help"]):
@@ -87,6 +415,7 @@ class CommandLineTests(unittest.TestCase):
             "--with-tpm",
             "--acpi-table-upgrade",
             "--acpi-table-upgrade-initramfs-source",
+            "--mpam",
             "--enable-runtime-qualification",
             "--enable-fault-injection",
             "--enable-kernel-memory-debug",
@@ -171,7 +500,7 @@ class HardwareProfileTests(unittest.TestCase):
 
     def test_generated_platform_menu_is_profile_scoped_without_redundant_guards(self) -> None:
         rendered = KCONFIG.render_kconfig_radxa(
-            "7.2", True, "module", self.available
+            "7.3", True, "module", self.available
         )
 
         self.assertIn("\timply CIX_DDR_LP\n", rendered)
@@ -1016,6 +1345,10 @@ class DiagnosticProfileTests(unittest.TestCase):
                 "\tbool\n"
                 "config CMA\n"
                 "\tbool\n"
+                "config CIX_ORION_HIFI5_EARLY_RESERVE\n"
+                "\tbool\n"
+                "config PAGE_BLOCK_MAX_ORDER\n"
+                "\tint\n"
                 "config CMA_SIZE_MBYTES\n"
                 "\tint\n",
                 encoding="utf-8",
@@ -1024,34 +1357,37 @@ class DiagnosticProfileTests(unittest.TestCase):
             current.write_text(
                 "CONFIG_ARM64_64K_PAGES=y\n"
                 "CONFIG_CMA=y\n"
+                "CONFIG_PAGE_BLOCK_MAX_ORDER=13\n"
                 "CONFIG_CMA_SIZE_MBYTES=32\n",
                 encoding="utf-8",
             )
 
-            updates, _ = KCONFIG.build_config_updates(
-                kernel_tree=root,
-                profile="o6-acpi",
-                hardware_profile="server",
-                graphics_profile="auto",
-                audio_profile="auto",
-                include_vendor=True,
-                driver_preference="module",
-                existing_config=current,
-                prune=False,
-                with_tpm=False,
-                with_npu=False,
-                with_edp=False,
-                with_touchscreen=False,
-                acpi_table_upgrade=None,
-                acpi_table_upgrade_initramfs_source=None,
-                rewrite_existing_driver_states=True,
-                enable_kernel_memory_debug=False,
-                enable_runtime_qualification=False,
-                enable_fault_injection=False,
-                hifi5_dsp=None,
-            )
-
-        self.assertEqual(dict(updates)["CMA_SIZE_MBYTES"], "128")
+            for profile in ("o6-acpi", "o6-dt", "o6n-acpi"):
+                updates, _ = KCONFIG.build_config_updates(
+                    kernel_tree=root,
+                    profile=profile,
+                    hardware_profile="server",
+                    graphics_profile="auto",
+                    audio_profile="auto",
+                    include_vendor=True,
+                    driver_preference="module",
+                    existing_config=current,
+                    prune=False,
+                    with_tpm=False,
+                    with_npu=False,
+                    with_edp=False,
+                    with_touchscreen=False,
+                    acpi_table_upgrade=None,
+                    acpi_table_upgrade_initramfs_source=None,
+                    rewrite_existing_driver_states=True,
+                    enable_kernel_memory_debug=False,
+                    enable_runtime_qualification=False,
+                    enable_fault_injection=False,
+                    hifi5_dsp=None,
+                )
+                self.assertEqual(dict(updates)["CMA_SIZE_MBYTES"], "128")
+                self.assertEqual(dict(updates).get("PAGE_BLOCK_MAX_ORDER"),
+                                 None if profile == "o6n-acpi" else "9")
 
     def test_hifi5_pageblock_cap_preserves_compatible_user_values(self) -> None:
         symbols = {"PAGE_BLOCK_MAX_ORDER": "int"}

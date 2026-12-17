@@ -1,6 +1,10 @@
 Prefer higher-capacity online CPUs for RTL8126 interrupt affinity on ARM64,
 while retaining the mask for the lifetime of each IRQ registration.
 
+The IRQ placement idea comes from Sky1-Linux patch 0042. Limit the policy
+to RTL8126 and select CPUs by available capacity.
+https://github.com/Sky1-Linux/linux-sky1/commit/57e018a398248d7e5e4d798610df79a557c0629f
+
 diff --git a/drivers/net/ethernet/realtek/r8126/r8126.h b/drivers/net/ethernet/realtek/r8126/r8126.h
 --- a/drivers/net/ethernet/realtek/r8126/r8126.h
 +++ b/drivers/net/ethernet/realtek/r8126/r8126.h

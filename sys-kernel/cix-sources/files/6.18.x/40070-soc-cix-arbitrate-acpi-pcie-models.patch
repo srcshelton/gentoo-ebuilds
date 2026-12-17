@@ -14,6 +14,10 @@ This stable 40070 identity replaces the PCIe half of the former broad
 6.18 40050 patch. It also absorbs the former 7.x 40080 refinement and was
 regenerated to remain independent of the now-retired GPU policy patch.
 
+The alternative ACPI descriptions also motivated Jianfeng Liu's CIX scan
+handler. See CIX 0030 on Linux 7.3 and 00306 on Linux 6.18.
+https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780
+
 diff --git a/drivers/soc/cix/Kconfig b/drivers/soc/cix/Kconfig
 --- a/drivers/soc/cix/Kconfig
 +++ b/drivers/soc/cix/Kconfig
@@ -48,7 +52,6 @@ diff --git a/drivers/soc/cix/Makefile b/drivers/soc/cix/Makefile
  obj-$(CONFIG_CIX_ACPI_USB_SCAN)		+= cix-acpi-usb-scan.o
  obj-$(CONFIG_CIX_BUS_PERF)		+= cix-bus-perf.o
 diff --git a/drivers/soc/cix/cix-acpi-pcie-scan.c b/drivers/soc/cix/cix-acpi-pcie-scan.c
-new file mode 100644
 --- /dev/null
 +++ b/drivers/soc/cix/cix-acpi-pcie-scan.c
 @@ -0,0 +1,105 @@

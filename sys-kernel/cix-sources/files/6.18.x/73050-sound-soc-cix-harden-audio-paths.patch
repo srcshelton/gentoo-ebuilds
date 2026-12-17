@@ -9,6 +9,11 @@ then defer card registration until both suppliers are bound. This preserves
 optional absent display paths while giving the driver core the real probe,
 suspend and shutdown dependencies.
 
+The CIX card-utils change below also looks up codecs under the display
+controller. This implementation checks the exact HDMI codec child and
+balances device references.
+https://github.com/cixtech/cix_opensource__linux/commit/5dfb4e8218eecd544247276f4297d03a3a61b2b7
+
 diff --git a/sound/soc/cix/card-utils.c b/sound/soc/cix/card-utils.c
 --- a/sound/soc/cix/card-utils.c
 +++ b/sound/soc/cix/card-utils.c

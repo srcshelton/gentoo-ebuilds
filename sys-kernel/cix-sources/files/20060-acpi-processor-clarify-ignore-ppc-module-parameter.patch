@@ -1,3 +1,6 @@
+Describe the effect of ignore_ppc on ACPI performance limits. The
+parameter semantics are unchanged.
+
 diff --git a/drivers/acpi/processor_perflib.c b/drivers/acpi/processor_perflib.c
 --- a/drivers/acpi/processor_perflib.c
 +++ b/drivers/acpi/processor_perflib.c

@@ -1,0 +1,13 @@
+Declare the SCMI performance-domain module dependency for the Sky1 Panthor
+driver. The driver still checks the provider at probe.
+
+diff --git a/drivers/gpu/drm/panthor/panthor_drv.c b/drivers/gpu/drm/panthor/panthor_drv.c
+--- a/drivers/gpu/drm/panthor/panthor_drv.c
++++ b/drivers/gpu/drm/panthor/panthor_drv.c
+@@ -1968,3 +1968,6 @@ MODULE_AUTHOR("Panthor Project Developers");
+ MODULE_DESCRIPTION("Panthor DRM Driver");
+ MODULE_LICENSE("Dual MIT/GPL");
+ MODULE_IMPORT_NS("DMA_BUF");
++#if IS_ENABLED(CONFIG_ARCH_CIX) && IS_MODULE(CONFIG_ARM_SCMI_PERF_DOMAIN)
++MODULE_SOFTDEP("pre: scmi_perf_domain");
++#endif

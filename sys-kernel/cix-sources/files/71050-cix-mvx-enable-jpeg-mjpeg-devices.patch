@@ -1,3 +1,7 @@
+Provide separate JPEG and MJPEG V4L2 nodes with matching capability
+checks. The same feature appears in the CIX 2025Q3 MVX driver.
+https://github.com/cixtech/cix_opensource__vpu_driver/commit/41682d980377ea5c94280cd936238258a2116589
+
 diff --git a/drivers/media/platform/cix/if/mvx_session.c b/drivers/media/platform/cix/if/mvx_session.c
 --- a/drivers/media/platform/cix/if/mvx_session.c
 +++ b/drivers/media/platform/cix/if/mvx_session.c

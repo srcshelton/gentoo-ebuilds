@@ -9,19 +9,22 @@ import json
 import re
 from pathlib import Path
 
+from cix_repo import MAINTAINED_LINES
 
-ACPICA_ASSET = re.compile(r"acpica-unix-\d{8}\.tar\.gz")
+
+ACPICA_ASSET = re.compile(r"acpica-unix-([0-9]{8})\.tar\.gz")
 ACPICA_DOWNLOAD = re.compile(
     r"https://github\.com/(?:acpica|open-acpica)/acpica/releases/download/"
-    r"\d{8}/acpica-unix-\d{8}\.tar\.gz"
+    r"([0-9]{8})/([^/]+)"
 )
 GENTOO_EBUILD = re.compile(
     r"^gentoo-sources-(\d+)\.(\d+)\.(\d+)(?:-r(\d+))?\.ebuild$"
 )
-REQUIRED_GENTOO_LINES = {"6.18", "7.2"}
+RELEVANT_GENTOO_LINES = set(MAINTAINED_LINES)
+# Compatibility metadata for retained artifacts, including recovery consumers.
 UBUNTU_SEEDS = {
     "6.17": ["6.18"],
-    "7.0": ["7.2"],
+    "7.0": ["7.2", "7.3"],
 }
 UBUNTU_CONFIGS = {
     "arm64-generic.config",
@@ -64,7 +67,7 @@ def validate_ubuntu_seed(root: Path, seed: str) -> None:
 
 
 def compact_gentoo_metadata(entries: object) -> list[dict[str, str]]:
-    """Keep only the newest upstream ebuild name for each maintained line."""
+    """Keep one ebuild per relevant Linux base, with a witness if all are absent."""
     if not isinstance(entries, list):
         raise ValueError("Gentoo source metadata: expected a list")
 
@@ -72,23 +75,28 @@ def compact_gentoo_metadata(entries: object) -> list[dict[str, str]]:
     for entry in entries:
         if not isinstance(entry, dict):
             raise ValueError("Gentoo source metadata: entry is not an object")
-        name = str(entry.get("name", ""))
+        name = entry.get("name")
+        if not isinstance(name, str) or not name or "/" in name:
+            raise ValueError("Gentoo source metadata: invalid entry name")
         match = GENTOO_EBUILD.fullmatch(name)
         if not match:
+            if (name.startswith("gentoo-sources-") and name.endswith(".ebuild")
+                    and name != "gentoo-sources-9999.ebuild"):
+                raise ValueError("Gentoo source metadata: invalid ebuild version")
             continue
+        if entry.get("type", "file") != "file":
+            raise ValueError("Gentoo source metadata: ebuild is not a file")
         major, minor, patch, revision = match.groups()
-        line = f"{major}.{minor}"
-        if line not in REQUIRED_GENTOO_LINES:
-            continue
-        version = (int(patch), int(revision or 0))
-        if line not in latest or version > latest[line][0]:
-            latest[line] = (version, name)
-    missing = REQUIRED_GENTOO_LINES - latest.keys()
-    if missing:
-        raise ValueError(
-            f"Gentoo source metadata: missing maintained lines {sorted(missing)}"
-        )
-    return [{"name": latest[line][1]} for line in sorted(latest)]
+        base = (int(major), int(minor), int(patch))
+        candidate = (int(revision or 0), name)
+        if base not in latest or candidate > latest[base]:
+            latest[base] = candidate
+    if not latest:
+        raise ValueError("Gentoo source metadata: no versioned source ebuilds")
+    relevant = [base for base in sorted(latest) if f"{base[0]}.{base[1]}" in RELEVANT_GENTOO_LINES]
+    # A nonempty witness distinguishes genuine retirement from a broken response
+    # and remains valid when a retained compact snapshot is validated again.
+    return [{"name": latest[base][1]} for base in relevant or [max(latest)]]
 
 
 def compact_acpica_metadata(release: object) -> dict[str, object]:
@@ -98,22 +106,37 @@ def compact_acpica_metadata(release: object) -> dict[str, object]:
     assets = release.get("assets", [])
     if not isinstance(assets, list):
         raise ValueError("ACPICA release metadata: assets is not a list")
+    sources = []
     for asset in assets:
         if not isinstance(asset, dict):
             continue
         name = str(asset.get("name", ""))
+        match = ACPICA_ASSET.fullmatch(name)
+        if not match:
+            continue
+        version = match[1]
+        datetime.datetime.strptime(version, "%Y%m%d")
         url = str(asset.get("browser_download_url", ""))
-        if ACPICA_ASSET.fullmatch(name) and ACPICA_DOWNLOAD.fullmatch(url):
-            return {"assets": [{"name": name, "browser_download_url": url}]}
-    raise ValueError("ACPICA release metadata: no ACPICA Unix source asset")
+        download = ACPICA_DOWNLOAD.fullmatch(url)
+        if (not download or download.groups() != (version, name)
+                or release.get("tag_name", version) != version):
+            raise ValueError(f"ACPICA release metadata: mismatched tag or URL for {name}")
+        sources.append({"name": name, "browser_download_url": url})
+    if len(sources) != 1:
+        raise ValueError("ACPICA release metadata: expected exactly one ACPICA Unix source asset")
+    return {"assets": sources}
 
 
 def validate_gentoo_metadata(root: Path) -> None:
     compact_gentoo_metadata(load_json(root / "gentoo-sources" / "contents.json"))
 
 
-def validate_acpica_metadata(root: Path) -> None:
-    compact_acpica_metadata(load_json(root / "acpica" / "latest-release.json"))
+def acpica_source(root: Path) -> tuple[str, str, str]:
+    release = compact_acpica_metadata(load_json(root / "acpica" / "latest-release.json"))
+    asset = release["assets"][0]
+    name = asset["name"]
+    version = name.removeprefix("acpica-unix-").removesuffix(".tar.gz")
+    return version, name, asset["browser_download_url"]
 
 
 def compact_metadata(root: Path) -> None:
@@ -216,6 +239,6 @@ def validate_directory(root: Path, max_age_days: int | None = None) -> None:
     for seed in UBUNTU_SEEDS:
         validate_ubuntu_seed(root, seed)
     validate_gentoo_metadata(root)
-    validate_acpica_metadata(root)
+    acpica_source(root)
     validate_retention(root, max_age_days)
     validate_checksums(root)
