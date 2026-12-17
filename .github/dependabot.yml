@@ -2,6 +2,11 @@ version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
+    target-branch: cix-sources-dev
+    # Remove with the official act compatibility steps.
+    exclude-paths:
+      - ".github/actions/act-upload/action.yml"
+      - ".github/actions/act-download/action.yml"
     schedule:
       interval: weekly
       day: monday

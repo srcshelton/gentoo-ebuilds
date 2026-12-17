@@ -77,7 +77,7 @@ jobs:
           PY
 
       - name: Upload retained external inputs
-        if: ${{ env.ACT != 'true' }}
+        if: ${{ (env.ACT != 'true' || env.ACT_CURRENT_ARTIFACTS == '1') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cix-external-inputs
@@ -85,14 +85,9 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: Upload retained external inputs under act
-        if: ${{ env.ACT == 'true' }}
-        # https://github.com/nektos/act/issues/6021
-        # https://github.com/nektos/act/pull/6099
-        # https://github.com/nektos/act/issues/6022
-        # https://github.com/nektos/act/issues/6114
-        # https://github.com/nektos/act/pull/6115
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - name: Upload retained external inputs with legacy act actions
+        if: ${{ (env.ACT == 'true' && env.ACT_CURRENT_ARTIFACTS != '1') }}
+        uses: ./.github/actions/act-upload
         with:
           name: cix-external-inputs
           path: ${{ runner.temp }}/cix-external-inputs

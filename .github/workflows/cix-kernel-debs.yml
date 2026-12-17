@@ -6,6 +6,8 @@ on:
     paths:
       - ".github/**/*.md"
       - ".github/Makefile"
+      - ".github/actions/**"
+      - ".github/dependabot.yml"
       - ".github/fallbacks/cix-external-inputs/**"
       - ".github/scripts/**"
       - ".github/workflows/cix-*.yml"
@@ -18,6 +20,8 @@ on:
     paths:
       - ".github/**/*.md"
       - ".github/Makefile"
+      - ".github/actions/**"
+      - ".github/dependabot.yml"
       - ".github/fallbacks/cix-external-inputs/**"
       - ".github/scripts/**"
       - ".github/workflows/cix-*.yml"
@@ -133,6 +137,15 @@ jobs:
               "actions/download-artifact": "37930b1c2abaa49bbe596cd826c3c89aef350131",
           }
           import re
+          legacy = {}
+          for action, pin in local.items():
+              path = action.replace("actions/", "./.github/actions/act-").removesuffix("-artifact")
+              wrapper = yaml.safe_load(Path(path, "action.yml").read_text())
+              [inner] = wrapper["runs"]["steps"]
+              if inner["uses"] != f"{action}@{pin}":
+                  raise SystemExit(f"{path}: unexpected act compatibility pin")
+              legacy[path] = action
+
           for workflow, config in workflows.items():
               for job, spec in config["jobs"].items():
                   pairs = {}
@@ -140,13 +153,18 @@ jobs:
                       if "uses" not in step:
                           continue
                       action, _, pin = step["uses"].partition("@")
-                      if not re.fullmatch("[0-9a-f]{40}", pin):
+                      offline = action in legacy
+                      if offline:
+                          action = legacy[action]
+                      elif pin and pin == local.get(action):
+                          raise SystemExit(f"{workflow}: legacy pin outside act wrapper")
+                      elif not re.fullmatch("[0-9a-f]{40}", pin):
                           raise SystemExit(f"{workflow}: unpinned {action}")
                       if action not in local:
                           continue
                       condition = step.get("if", "")
-                      offline = pin == local[action]
-                      guard = "env.ACT == 'true'" if offline else "env.ACT != 'true'"
+                      guard = ("(env.ACT == 'true' && env.ACT_CURRENT_ARTIFACTS != '1')" if offline
+                               else "(env.ACT != 'true' || env.ACT_CURRENT_ARTIFACTS == '1')")
                       if guard not in condition:
                           raise SystemExit(f"{workflow}: check {action} act guard or compatibility pin")
                       key = (action, condition.replace(guard, "ACT"), yaml.safe_dump(step["with"]))
@@ -241,7 +259,7 @@ jobs:
             "${RUNNER_TEMP}/cix-external-inputs"
 
       - name: Upload current-run external inputs
-        if: ${{ env.ACT != 'true' }}
+        if: ${{ (env.ACT != 'true' || env.ACT_CURRENT_ARTIFACTS == '1') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cix-external-inputs
@@ -249,14 +267,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload current-run external inputs under act
-        if: ${{ env.ACT == 'true' }}
-        # https://github.com/nektos/act/issues/6021
-        # https://github.com/nektos/act/pull/6099
-        # https://github.com/nektos/act/issues/6022
-        # https://github.com/nektos/act/issues/6114
-        # https://github.com/nektos/act/pull/6115
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - name: Upload current-run external inputs with legacy act actions
+        if: ${{ (env.ACT == 'true' && env.ACT_CURRENT_ARTIFACTS != '1') }}
+        uses: ./.github/actions/act-upload
         with:
           name: cix-external-inputs
           path: ${{ runner.temp }}/cix-external-inputs
@@ -282,19 +295,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download retained external inputs
-        if: ${{ env.ACT != 'true' }}
+        if: ${{ (env.ACT != 'true' || env.ACT_CURRENT_ARTIFACTS == '1') }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cix-external-inputs
           path: ${{ runner.temp }}/cix-external-inputs
 
-      - name: Download retained external inputs under act
-        if: ${{ env.ACT == 'true' }}
-        # actions/download-artifact v8 uses the same currently-incompatible
-        # artifact protocol as actions/upload-artifact v7.
-        # https://github.com/nektos/act/issues/6114
-        # https://github.com/nektos/act/pull/6115
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      - name: Download retained external inputs with legacy act actions
+        if: ${{ (env.ACT == 'true' && env.ACT_CURRENT_ARTIFACTS != '1') }}
+        uses: ./.github/actions/act-download
         with:
           name: cix-external-inputs
           path: ${{ runner.temp }}/cix-external-inputs
@@ -374,7 +383,7 @@ jobs:
           PY
 
       - name: Upload frozen Ubuntu configs
-        if: ${{ env.ACT != 'true' }}
+        if: ${{ (env.ACT != 'true' || env.ACT_CURRENT_ARTIFACTS == '1') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}
@@ -382,14 +391,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload frozen Ubuntu configs under act
-        if: ${{ env.ACT == 'true' }}
-        # https://github.com/nektos/act/issues/6021
-        # https://github.com/nektos/act/pull/6099
-        # https://github.com/nektos/act/issues/6022
-        # https://github.com/nektos/act/issues/6114
-        # https://github.com/nektos/act/pull/6115
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - name: Upload frozen Ubuntu configs with legacy act actions
+        if: ${{ (env.ACT == 'true' && env.ACT_CURRENT_ARTIFACTS != '1') }}
+        uses: ./.github/actions/act-upload
         with:
           name: ${{ matrix.artifact }}
           path: artifacts/ubuntu-configs/${{ matrix.seed }}
@@ -650,37 +654,29 @@ jobs:
           swap-storage: true # defaults to false since v2.0.0
 
       - name: Download frozen Ubuntu arm64 configs
-        if: ${{ env.ACT != 'true' }}
+        if: ${{ (env.ACT != 'true' || env.ACT_CURRENT_ARTIFACTS == '1') }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ matrix.ubuntu_config_artifact }}
           path: ${{ runner.temp }}/ubuntu-config-${{ matrix.ubuntu_config_seed }}
 
-      - name: Download frozen Ubuntu arm64 configs under act
-        if: ${{ env.ACT == 'true' }}
-        # actions/download-artifact v8 uses the same currently-incompatible
-        # artifact protocol as actions/upload-artifact v7.
-        # https://github.com/nektos/act/issues/6114
-        # https://github.com/nektos/act/pull/6115
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      - name: Download frozen Ubuntu arm64 configs with legacy act actions
+        if: ${{ (env.ACT == 'true' && env.ACT_CURRENT_ARTIFACTS != '1') }}
+        uses: ./.github/actions/act-download
         with:
           name: ${{ matrix.ubuntu_config_artifact }}
           path: ${{ runner.temp }}/ubuntu-config-${{ matrix.ubuntu_config_seed }}
 
       - name: Download retained external metadata
-        if: ${{ env.ACT != 'true' }}
+        if: ${{ (env.ACT != 'true' || env.ACT_CURRENT_ARTIFACTS == '1') }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cix-external-inputs
           path: ${{ runner.temp }}/cix-external-inputs
 
-      - name: Download retained external metadata under act
-        if: ${{ env.ACT == 'true' }}
-        # actions/download-artifact v8 uses the same currently-incompatible
-        # artifact protocol as actions/upload-artifact v7.
-        # https://github.com/nektos/act/issues/6114
-        # https://github.com/nektos/act/pull/6115
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      - name: Download retained external metadata with legacy act actions
+        if: ${{ (env.ACT == 'true' && env.ACT_CURRENT_ARTIFACTS != '1') }}
+        uses: ./.github/actions/act-download
         with:
           name: cix-external-inputs
           path: ${{ runner.temp }}/cix-external-inputs
@@ -1283,7 +1279,7 @@ jobs:
           rm -rf "${source_dir}" "${build_dir}" "${work_root}"
 
       - name: Upload package checksums
-        if: ${{ env.ACT != 'true' }}
+        if: ${{ (env.ACT != 'true' || env.ACT_CURRENT_ARTIFACTS == '1') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cix-kernel-checksums-${{ matrix.version }}-${{ matrix.board_package }}
@@ -1291,14 +1287,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Upload package checksums under act
-        if: ${{ env.ACT == 'true' }}
-        # https://github.com/nektos/act/issues/6021
-        # https://github.com/nektos/act/pull/6099
-        # https://github.com/nektos/act/issues/6022
-        # https://github.com/nektos/act/issues/6114
-        # https://github.com/nektos/act/pull/6115
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - name: Upload package checksums with legacy act actions
+        if: ${{ (env.ACT == 'true' && env.ACT_CURRENT_ARTIFACTS != '1') }}
+        uses: ./.github/actions/act-upload
         with:
           name: cix-kernel-checksums-${{ matrix.version }}-${{ matrix.board_package }}
           path: artifacts/${{ matrix.version }}-${{ matrix.board_package }}/SHA256SUMS
@@ -1306,7 +1297,7 @@ jobs:
           retention-days: 7
 
       - name: Upload Debian package artifact
-        if: ${{ inputs.packages && env.ACT != 'true' }}
+        if: ${{ inputs.packages && (env.ACT != 'true' || env.ACT_CURRENT_ARTIFACTS == '1') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cix-kernel-build-${{ matrix.version }}-${{ matrix.board_package }}
@@ -1314,14 +1305,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Upload Debian package artifact under act
-        if: ${{ inputs.packages && env.ACT == 'true' }}
-        # https://github.com/nektos/act/issues/6021
-        # https://github.com/nektos/act/pull/6099
-        # https://github.com/nektos/act/issues/6022
-        # https://github.com/nektos/act/issues/6114
-        # https://github.com/nektos/act/pull/6115
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - name: Upload Debian package artifact with legacy act actions
+        if: ${{ inputs.packages && (env.ACT == 'true' && env.ACT_CURRENT_ARTIFACTS != '1') }}
+        uses: ./.github/actions/act-upload
         with:
           name: cix-kernel-build-${{ matrix.version }}-${{ matrix.board_package }}
           path: artifacts/${{ matrix.version }}-${{ matrix.board_package }}/*.deb
@@ -1341,7 +1327,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download variant packages
-        if: ${{ env.ACT != 'true' }}
+        if: ${{ (env.ACT != 'true' || env.ACT_CURRENT_ARTIFACTS == '1') }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: package-inputs
@@ -1349,9 +1335,9 @@ jobs:
           # libc package filenames repeat: keep separate artifact directories.
           merge-multiple: false
 
-      - name: Download variant packages under act
-        if: ${{ env.ACT == 'true' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      - name: Download variant packages with legacy act actions
+        if: ${{ (env.ACT == 'true' && env.ACT_CURRENT_ARTIFACTS != '1') }}
+        uses: ./.github/actions/act-download
         with:
           path: package-inputs
           pattern: cix-kernel-build-*
@@ -1374,7 +1360,7 @@ jobs:
           rm -rf "${work_parent}" package-inputs
 
       - name: Upload assembled packages
-        if: ${{ env.ACT != 'true' }}
+        if: ${{ (env.ACT != 'true' || env.ACT_CURRENT_ARTIFACTS == '1') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cix-kernel-debs
@@ -1382,9 +1368,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Upload assembled packages under act
-        if: ${{ env.ACT == 'true' }}
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - name: Upload assembled packages with legacy act actions
+        if: ${{ (env.ACT == 'true' && env.ACT_CURRENT_ARTIFACTS != '1') }}
+        uses: ./.github/actions/act-upload
         with:
           name: cix-kernel-debs
           path: artifacts/packages/*

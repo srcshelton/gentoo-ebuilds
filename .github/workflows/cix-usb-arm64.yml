@@ -52,7 +52,7 @@ jobs:
           exit "$status"
 
       - name: Retain configurations, identities and failure logs
-        if: ${{ always() && env.ACT != 'true' }}
+        if: ${{ always() && (env.ACT != 'true' || env.ACT_CURRENT_ARTIFACTS == '1') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cix-usb-arm64-${{ github.run_id }}-${{ github.run_attempt }}
@@ -60,9 +60,9 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Retain configurations, identities and failure logs under act
-        if: ${{ always() && env.ACT == 'true' }}
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - name: Retain configurations, identities and failure logs with legacy act actions
+        if: ${{ always() && (env.ACT == 'true' && env.ACT_CURRENT_ARTIFACTS != '1') }}
+        uses: ./.github/actions/act-upload
         with:
           name: cix-usb-arm64-${{ github.run_id }}-${{ github.run_attempt }}
           path: usb-evidence/

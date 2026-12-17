@@ -1,0 +1,22 @@
+name: Download artifacts with act
+description: Compatibility with the local artifact server in nektos/act v0.2.99
+inputs:
+  name:
+    description: Artifact name
+  path:
+    description: Local path
+    required: true
+  pattern:
+    description: Artifact name pattern
+  merge-multiple:
+    description: Combine downloads in one directory
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        pattern: ${{ inputs.pattern }}
+        merge-multiple: ${{ inputs.merge-multiple }}

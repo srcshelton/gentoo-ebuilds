@@ -4,6 +4,8 @@ This branch builds the CIX kernel and userspace headers for the Radxa Orion O6 a
 
 Gentoo supplies the parent repository. The overlay provides the kernel eclass and its local toolchain helper. For local CI, run `make -f .github/Makefile help` from this checkout.
 
+Run `make -C .github act` with standard act. It uses upload-artifact v5 and download-artifact v7 for compatibility. To run the same artifact steps as GitHub with a [compatible executable](https://github.com/srcshelton/act/commit/918bb976304f87b5543a5edd97a5beba2da7b7fc), use `make -C .github ACT_BIN=/path/to/act ACT_CURRENT_ARTIFACTS=1`. The executable runs on the host. Use `ACT_RUNTIME` instead to run act inside Apple container, Podman or Docker.
+
 Pushes to both branches run the repository and source checks. Pull requests that change build inputs and manual runs also build the image matrix. A manual run with `packages` enabled assembles the sixteen standard variants and their checksums for review. It cannot publish a release. Scheduled checks on master dispatch to this branch.
 
 For a release, check out the current master commit in a separate, detached worktree. Run this branch's `local/bin/promote-cix-release.py` there with the full development and master commit IDs. Review the proposed file changes, then repeat with `--commit "subject"`. Test that exact commit before a fast-forward push. The tool refuses independent changes to the shared package or workflow paths. Keep the previous development commit reachable for the next comparison.
