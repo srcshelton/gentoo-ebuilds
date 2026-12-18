@@ -290,10 +290,11 @@ uses the kernel's own checks.
   profiles leave IORT unchanged and do not restore PCIe DMA isolation.
 - The full 1.2 DSDTs retain the vendor's five 16 GiB PCIe MMIO windows. The
   alternative 32 GiB apertures are not included.
-- Most Orion network and storage devices use memory-mapped registers.
-  The O6 1.2 full profile also advertises PCI port I/O on the generic roots.
-  Linux can assign I/O BARs there, but firmware forwarding of port accesses
-  remains unverified. Do not rely on port-only devices on this basis.
+- On O6 with 1.2 firmware, the full profile restores the first 2 MiB of
+  each low PCIe memory window on the five generic roots. It advertises
+  no port I/O windows there. The alternative PCIe controller descriptions
+  and the high memory windows are unchanged. This changes the resources
+  Linux can allocate without reprogramming the host address translations.
 - On O6 the supplied EC thermal zone includes a valid critical trip.
 - The replacement PPTT models the A520 private L1 caches, A720 private L1/L2
   caches, and a single shared 12 MiB cache with ID 1. Instruction-cache

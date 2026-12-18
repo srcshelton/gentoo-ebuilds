@@ -289,10 +289,10 @@ using different argument layouts.
 - The 1.3 firmware IORT lacks the PCIe SMMU topology supplied by 1.2.
   A kernel setting cannot provide the missing mappings. Leave PCIe
   translation and ATS at the kernel defaults.
-- The O6 1.2 full profile allows assignment of PCI I/O BARs on the five
-  generic roots. Firmware forwarding of port I/O remains unverified.
-  On 6.18.68 and 7.3.9 the Realtek Wi-Fi and Ethernet drivers use
-  memory-mapped registers and can operate without an I/O window.
+- The O6 1.2 full profile uses memory-mapped PCIe resources. Linux may
+  report unassigned port I/O BARs during startup. On 6.18.68 and 7.3.9
+  the Realtek Wi-Fi and Ethernet drivers work without those BARs.
+  Cards that require port I/O need a compatible host bridge and firmware.
 - The packages include kernel drivers. The VPU and ISP also need compatible
   firmware and userspace from the [CIX Multimedia SDK](https://developer.cixtech.com/).
   Camera operation depends on matching sensors, calibration and board data.
