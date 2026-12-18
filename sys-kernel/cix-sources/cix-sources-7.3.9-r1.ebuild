@@ -779,6 +779,18 @@ src_compile() {
 			kernel_dir="${kernel_dir}-${PR}"
 		fi
 
+		# ACPICA 4f4a36a99c1d (MPAM v3.1) renamed two zero fields. Use the
+		# compiler's template to select labels without changing the DSU data.
+		local mpam="${acpi_src}/shared/shared/mpam/MPAM.asl" template
+		template=$(mktemp -d "${T}/mpam.XXXXXXXX") || die
+		( cd "${template}" && iasl -T MPAM ) || die "Cannot query the iasl MPAM template"
+		if grep -Fq 'MPAM node type' "${template}/mpam.asl"; then
+			sed -e '/^\[0001\]/s/Reserved :/MPAM node type :/' \
+				-e '/^\[0004\]/s/Reserved2 :/MPAM-Fb identifier offset :/' \
+				"${mpam}" > "${T}/MPAM.asl" || die
+			mpam="${T}/MPAM.asl"
+		fi
+
 		for board in "${boards[@]}"; do
 			for firmware in "${firmware_profiles[@]}"; do
 				board_dst="${dst}/${board}/${firmware}"
@@ -801,8 +813,8 @@ src_compile() {
 				done
 
 				# Both profiles offer independently guarded CPU topology.
-				for file in pptt/PPTT.asl mpam/MPAM.asl; do
-					_src_compile_asl "${acpi_src}/shared/shared/${file}" \
+				for file in "${acpi_src}/shared/shared/pptt/PPTT.asl" "${mpam}"; do
+					_src_compile_asl "${file}" \
 						"${board_dst}/initramfs/kernel/firmware/acpi"
 				done
 

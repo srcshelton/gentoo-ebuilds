@@ -11,7 +11,7 @@ import sys
 def main() -> int:
     compiler = os.environ["CIX_REAL_IASL"]
     args = sys.argv[1:]
-    if args == ["-v"]:
+    if args in (["-v"], ["-T", "MPAM"]):
         os.execv(compiler, [compiler, *args])
 
     # -vo reports the transformations the compiler already performs.

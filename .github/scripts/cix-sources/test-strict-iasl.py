@@ -57,13 +57,15 @@ class StrictIaslTests(unittest.TestCase):
                     advisory = warnings or remarks or "1099" in diagnostic
                     self.assertEqual("::warning::" in result.stderr, bool(advisory))
 
-    def test_version_query_passes_through(self):
-        result = subprocess.run(
-            [WRAPPER, "-v"], env={**os.environ, "CIX_REAL_IASL": "/bin/echo"},
-            capture_output=True, text=True, check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "-v\n")
+    def test_queries_pass_through(self):
+        for args in (["-v"], ["-T", "MPAM"]):
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    [WRAPPER, *args], env={**os.environ, "CIX_REAL_IASL": "/bin/echo"},
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, " ".join(args) + "\n")
 
 
 if __name__ == "__main__":
