@@ -76,7 +76,7 @@ diff --git a/drivers/acpi/Makefile b/drivers/acpi/Makefile
 diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
 --- a/drivers/acpi/tables.c
 +++ b/drivers/acpi/tables.c
-@@ -656,6 +656,15 @@ void __init acpi_table_upgrade(void)
+@@ -654,6 +654,15 @@ void __init acpi_table_upgrade(void)
  				return;
  			}
  			pr_info("Table Upgrade: %s full admitted\n", profile);

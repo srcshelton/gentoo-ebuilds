@@ -4,10 +4,10 @@ DMA ownership and power management changes.
 https://github.com/cixtech/cix-linux-main/commit/19f2947303670f2e5734d6a96ffc72a80fd9b942
 https://github.com/torvalds/linux/commit/d91e9bd10125a9b0427420453b11f56228a6d6d0
 
-diff -ruN a/MAINTAINERS b/MAINTAINERS
+diff --git a/MAINTAINERS b/MAINTAINERS
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
-@@ -2596,6 +2596,7 @@
+@@ -2596,6 +2596,7 @@ F:	drivers/mailbox/cix-mailbox.c
  F:	drivers/remoteproc/cix_dsp_rproc.c
  F:	drivers/soc/cix/
  F:	include/linux/soc/cix/cix_hifi5.h
@@ -15,9 +15,10 @@ diff -ruN a/MAINTAINERS b/MAINTAINERS
  K:	\bcix\b
  
  ARM/CLKDEV SUPPORT
+diff --git a/include/sound/hdaudio.h b/include/sound/hdaudio.h
 --- a/include/sound/hdaudio.h
 +++ b/include/sound/hdaudio.h
-@@ -382,6 +382,9 @@
+@@ -382,6 +382,9 @@ struct hdac_bus {
  
  	/* factor used to derive STRIPE control value */
  	unsigned int sdo_limit;
@@ -27,9 +28,10 @@ diff -ruN a/MAINTAINERS b/MAINTAINERS
  };
  
  int snd_hdac_bus_init(struct hdac_bus *bus, struct device *dev,
+diff --git a/sound/core/Kconfig b/sound/core/Kconfig
 --- a/sound/core/Kconfig
 +++ b/sound/core/Kconfig
-@@ -260,7 +260,7 @@
+@@ -260,7 +260,7 @@ config SND_VMASTER
  
  config SND_DMA_SGBUF
  	def_bool y
@@ -38,9 +40,10 @@ diff -ruN a/MAINTAINERS b/MAINTAINERS
  
  config SND_CTL_LED
  	tristate
+diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269.c
 --- a/sound/hda/codecs/realtek/alc269.c
 +++ b/sound/hda/codecs/realtek/alc269.c
-@@ -4054,6 +4054,12 @@
+@@ -4059,6 +4059,12 @@ enum {
  	ALC256_FIXUP_VAIO_RPL_MIC_NO_PRESENCE,
  	ALC245_FIXUP_ACER_MICMUTE_LED,
  	ALC245_FIXUP_CS35L41_I2C_2_MUTE_MICMUTE_LED,
@@ -53,7 +56,7 @@ diff -ruN a/MAINTAINERS b/MAINTAINERS
  };
  
  /* A special fixup for Lenovo C940 and Yoga Duet 7;
-@@ -6683,6 +6689,141 @@
+@@ -6689,6 +6695,141 @@ static const struct hda_fixup alc269_fixups[] = {
  		.v.func = alc245_fixup_cs35l41_mute_micmute,
  		.chained = true,
  		.chain_id = ALC287_FIXUP_CS35L41_I2C_2,
@@ -195,7 +198,7 @@ diff -ruN a/MAINTAINERS b/MAINTAINERS
  	}
  };
  
-@@ -8033,6 +8174,9 @@
+@@ -8043,6 +8184,9 @@ static const struct hda_model_fixup alc269_fixup_models[] = {
  	{.id = ALC285_FIXUP_HP_GPIO_AMP_INIT, .name = "alc285-hp-amp-init"},
  	{.id = ALC236_FIXUP_LENOVO_INV_DMIC, .name = "alc236-fixup-lenovo-inv-mic"},
  	{.id = ALC2XX_FIXUP_HEADSET_MIC, .name = "alc2xx-fixup-headset-mic"},
@@ -205,9 +208,10 @@ diff -ruN a/MAINTAINERS b/MAINTAINERS
  	{}
  };
  #define ALC225_STANDARD_PINS \
+diff --git a/sound/hda/controllers/Kconfig b/sound/hda/controllers/Kconfig
 --- a/sound/hda/controllers/Kconfig
 +++ b/sound/hda/controllers/Kconfig
-@@ -30,6 +30,22 @@
+@@ -30,6 +30,22 @@ config SND_HDA_TEGRA
  	  To compile this driver as a module, choose M here: the module
  	  will be called snd-hda-tegra.
  
@@ -230,6 +234,7 @@ diff -ruN a/MAINTAINERS b/MAINTAINERS
  config SND_HDA_ACPI
  	tristate "HD Audio ACPI"
  	depends on ACPI
+diff --git a/sound/hda/controllers/Makefile b/sound/hda/controllers/Makefile
 --- a/sound/hda/controllers/Makefile
 +++ b/sound/hda/controllers/Makefile
 @@ -1,6 +1,7 @@
@@ -240,12 +245,15 @@ diff -ruN a/MAINTAINERS b/MAINTAINERS
  snd-hda-acpi-y := acpi.o
  
  subdir-ccflags-y += -I$(src)/../common
-@@ -10,4 +11,5 @@
+@@ -10,4 +11,5 @@ CFLAGS_intel.o := -I$(src)
  
  obj-$(CONFIG_SND_HDA_INTEL) += snd-hda-intel.o
  obj-$(CONFIG_SND_HDA_TEGRA) += snd-hda-tegra.o
 +obj-$(CONFIG_SND_HDA_CIX_IPBLOQ) += snd-hda-cix-ipbloq.o
  obj-$(CONFIG_SND_HDA_ACPI) += snd-hda-acpi.o
+diff --git a/sound/hda/controllers/cix-ipbloq.c b/sound/hda/controllers/cix-ipbloq.c
+new file mode 100644
+index 0000000..8a350e0
 --- /dev/null
 +++ b/sound/hda/controllers/cix-ipbloq.c
 @@ -0,0 +1,716 @@
@@ -965,9 +973,10 @@ diff -ruN a/MAINTAINERS b/MAINTAINERS
 +MODULE_LICENSE("GPL");
 +MODULE_DESCRIPTION("CIX IPBLOQ HDA bus driver");
 +MODULE_AUTHOR("Joakim Zhang <joakim.zhang@cixtech.com>");
+diff --git a/sound/hda/core/bus.c b/sound/hda/core/bus.c
 --- a/sound/hda/core/bus.c
 +++ b/sound/hda/core/bus.c
-@@ -47,6 +47,7 @@
+@@ -47,6 +47,7 @@ int snd_hdac_bus_init(struct hdac_bus *bus, struct device *dev,
  	INIT_LIST_HEAD(&bus->hlink_list);
  	init_waitqueue_head(&bus->rirb_wq);
  	bus->irq = -1;
@@ -975,9 +984,10 @@ diff -ruN a/MAINTAINERS b/MAINTAINERS
  
  	/*
  	 * Default value of '8' is as per the HD audio specification (Rev 1.0a).
+diff --git a/sound/hda/core/controller.c b/sound/hda/core/controller.c
 --- a/sound/hda/core/controller.c
 +++ b/sound/hda/core/controller.c
-@@ -48,8 +48,8 @@
+@@ -48,8 +48,8 @@ void snd_hdac_bus_init_cmd_io(struct hdac_bus *bus)
  	/* CORB set up */
  	bus->corb.addr = bus->rb.addr;
  	bus->corb.buf = (__le32 *)bus->rb.area;
@@ -988,7 +998,7 @@ diff -ruN a/MAINTAINERS b/MAINTAINERS
  
  	/* set the corb size to 256 entries (ULI requires explicitly) */
  	snd_hdac_chip_writeb(bus, CORBSIZE, 0x02);
-@@ -70,8 +70,8 @@
+@@ -70,8 +70,8 @@ void snd_hdac_bus_init_cmd_io(struct hdac_bus *bus)
  	bus->rirb.buf = (__le32 *)(bus->rb.area + 2048);
  	bus->rirb.wp = bus->rirb.rp = 0;
  	memset(bus->rirb.cmds, 0, sizeof(bus->rirb.cmds));
@@ -999,7 +1009,7 @@ diff -ruN a/MAINTAINERS b/MAINTAINERS
  
  	/* set the rirb size to 256 entries (ULI requires explicitly) */
  	snd_hdac_chip_writeb(bus, RIRBSIZE, 0x02);
-@@ -633,8 +633,10 @@
+@@ -633,8 +633,10 @@ bool snd_hdac_bus_init_chip(struct hdac_bus *bus, bool full_reset)
  
  	/* program the position buffer */
  	if (bus->use_posbuf && bus->posbuf.addr) {
@@ -1012,9 +1022,10 @@ diff -ruN a/MAINTAINERS b/MAINTAINERS
  	}
  
  	bus->chip_init = true;
+diff --git a/sound/hda/core/stream.c b/sound/hda/core/stream.c
 --- a/sound/hda/core/stream.c
 +++ b/sound/hda/core/stream.c
-@@ -288,16 +288,16 @@
+@@ -288,16 +288,16 @@ int snd_hdac_stream_setup(struct hdac_stream *azx_dev, bool code_loading)
  
  	/* program the BDL address */
  	/* lower BDL address */
@@ -1034,7 +1045,7 @@ diff -ruN a/MAINTAINERS b/MAINTAINERS
  	}
  
  	/* set the interrupt enable bits in the descriptor control register */
-@@ -464,8 +464,8 @@
+@@ -464,8 +464,8 @@ static int setup_bdle(struct hdac_bus *bus,
  
  		addr = snd_sgbuf_get_addr(dmab, ofs);
  		/* program the address field of the BDL entry */

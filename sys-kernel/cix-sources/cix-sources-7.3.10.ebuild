@@ -4,7 +4,7 @@
 EAPI="8"
 ETYPE="sources"
 K_WANT_GENPATCHES="base extras experimental"
-K_GENPATCHES_VER="11"
+K_GENPATCHES_VER="12"
 K_NO_VERSION_CHECK=0
 #K_BASE_VER="${PV}"
 
@@ -57,7 +57,6 @@ COMMON_DEPEND="
 
 BDEPEND="
 	acpi-table-upgrade? (
-		=dev-lang/python-3*
 		>=sys-power/iasl-20241212
 	)
 "
@@ -77,7 +76,6 @@ CIX_CORE_PATCHES=(
 	"${FILESDIR}"/10020-lld-timer-of-table-end-warning.patch
 	"${FILESDIR}"/7.3.x/10050-bpf-gate-struct-ops-on-kallsyms.patch
 	"${FILESDIR}"/7.3.x/10070-kconfig-separate-expert-and-debug-policy.patch
-	"${FILESDIR}"/7.3.x/10080-sched-fair-expand-sis-util-for-small-llcs.patch
 )
 
 QA_PREBUILT="usr/src/linux-*/tools/testing/selftests/tc-testing/action-ebpf"
@@ -243,13 +241,13 @@ src_prepare() {
 			0071-DPTSW-26459-ALSA-hda-realtek-suppress-auto-mic-on-CI.patch)
 				# 0013 owns the shared mic topology. Split the ORAPI amp
 				# setup from the codec init verbs on its own fixup chain.
-				eapply "${FILESDIR}"/7.3.x/vendor-0071-7.3.9-alsa-hda-realtek-split-orapi-6p-amp-verbs.patch || die
+				eapply "${FILESDIR}"/7.3.x/vendor-0071-alsa-hda-realtek-split-orapi-6p-amp-verbs.patch || die
 				return
 				;;
 			0013-DPTSW-26459-sound-hda-rework-cix-ipbloq-based-on-mai.patch)
 				# Consolidate the CIX controller around standard firmware DMA
 				# ranges and harden the complete probe/PM ownership model.
-				eapply "${FILESDIR}"/7.3.x/vendor-0013-7.3.9-sound-hda-cix-add-audited-sky1-support.patch || die
+				eapply "${FILESDIR}"/7.3.x/vendor-0013-sound-hda-cix-add-audited-sky1-support.patch || die
 				return
 				;;
 			0014-kernel-dma-Export-dma_declare_coherent_memory-for-mo.patch)
@@ -315,7 +313,7 @@ src_prepare() {
 				;;
 			00111-drm-panthor-add-ACPI-CIXH5000-platform-binding.patch)
 				# Replace the vendor import at its stable logical position.
-				eapply "${FILESDIR}"/7.3.x/vendor-0011-7.3.9-drm-panthor-add-sky1-acpi-support.patch || die
+				eapply "${FILESDIR}"/7.3.x/vendor-0011-drm-panthor-add-sky1-acpi-support.patch || die
 				return
 				;;
 			00112-drm-panthor-Sky1-CIXH5000-ACPI-bring-up.patch|\
@@ -469,10 +467,10 @@ src_prepare() {
 		"${FILESDIR}"/40055-gpio-pinctrl-enforce-sky1-pad-ownership.patch
 		"${FILESDIR}"/7.3.x/40056-soc-cix-add-safe-bus-performance-domain-driver.patch
 		"${FILESDIR}"/7.3.x/40070-soc-cix-arbitrate-acpi-pcie-models.patch
-		"${FILESDIR}"/7.3.x/40093-7.3.9-pci-cix-enable-root-port-io-window-assignment.patch
+		"${FILESDIR}"/7.3.x/40093-pci-cix-enable-root-port-io-window-assignment.patch
 		"${FILESDIR}"/7.3.x/40095-pci-sky1-teardown-root-bus-and-link.patch
 		"${FILESDIR}"/50030-net-bridge-warn-for-missing-netfilter-on-first-device.patch
-		"${FILESDIR}"/7.3.x/50060-7.3.9-watchdog-sbsa-gwdt-use-cix-sky1-refresh-value.patch
+		"${FILESDIR}"/7.3.x/50060-watchdog-sbsa-gwdt-use-cix-sky1-refresh-value.patch
 		"${FILESDIR}"/7.3.x/50130-spi-cadence-add-audited-cix-acpi-support.patch
 		"${FILESDIR}"/60010-usb-cdns3-sky1-declare-phy-dependency.patch
 		"${FILESDIR}"/60020-usb-cadence-fix-resume-order-and-v2-marker.patch
@@ -505,7 +503,7 @@ src_prepare() {
 		"${FILESDIR}"/70196-drm-cix-wait-for-acpi-dpu-components.patch
 		"${FILESDIR}"/7.3.x/70198-drm-cix-sequence-dpu-clocks-and-recovery.patch
 		"${FILESDIR}"/7.3.x/70199-drm-cix-enforce-trm-display-restrictions.patch
-		"${FILESDIR}"/7.3.x/70200-7.3.9-drm-panthor-declare-scmi-perf-softdep.patch
+		"${FILESDIR}"/7.3.x/70200-drm-panthor-declare-scmi-perf-softdep.patch
 		"${FILESDIR}"/7.3.x/70201-drm-cix-scope-recovery-to-atomic-commit.patch
 		"${FILESDIR}"/7.3.x/70202-drm-cix-check-gop-flush-before-reset.patch
 		"${FILESDIR}"/7.3.x/70203-drm-cix-propagate-dptx-connect-failures.patch
@@ -561,13 +559,12 @@ src_prepare() {
 		"${FILESDIR}"/73050-sound-soc-cix-harden-audio-paths.patch
 		"${FILESDIR}"/7.3.x/73060-sound-cix-declare-runtime-provider-dependencies.patch
 		"${FILESDIR}"/73066-sound-soc-cix-serialize-single-channel-stream-control.patch
-		"${FILESDIR}"/7.3.x/73067-7.3.9-dmaengine-retain-unquiesced-sky1-pcm-payloads.patch
+		"${FILESDIR}"/7.3.x/73067-dmaengine-retain-unquiesced-sky1-pcm-payloads.patch
 		"${FILESDIR}"/73068-asoc-cix-check-dma-before-directional-fifo-prepare.patch
 		"${FILESDIR}"/7.3.x/73069-dmaengine-own-private-sky1-memory-transfers.patch
 		"${FILESDIR}"/73070-alsa-hda-cix-configure-jack-polling.patch
 		"${FILESDIR}"/80000-pci-rtl8126-disable-unreadable-vpd-quietly.patch
 		"${FILESDIR}"/7.3.x/80010-rtw89-disable-hw-rfkill-polling-on-orion-o6.patch
-		"${FILESDIR}"/80015-bluetooth-btrtl-return-register-read-error.patch
 		"${FILESDIR}"/80020-rtw89-check-acpi-dsm-before-evaluating.patch
 		"${FILESDIR}"/7.3.x/80021-rtw89-use-only-mmio.patch
 		"${FILESDIR}"/7.3.x/80025-cadence-macb-add-sky1-firmware-matches.patch
@@ -602,8 +599,8 @@ src_prepare() {
 		"${FILESDIR}"/7.3.x/90098-pstore-ramoops-parse-firmware-node-properties.patch || die
 	eapply "${FILESDIR}"/7.3.x/90210-drm-panthor-correct-sky1-acpi-dma-coherency.patch || die
 	eapply "${FILESDIR}"/90219-arm64-add-orion-o6-hifi5-ownership-policy.patch || die
-	eapply "${FILESDIR}"/7.3.x/90220-7.3.9-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch || die
-	eapply "${FILESDIR}"/7.3.x/90221-7.3.9-arm64-preserve-orion-hifi5-aperture-compatibly.patch || die
+	eapply "${FILESDIR}"/7.3.x/90220-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch || die
+	eapply "${FILESDIR}"/7.3.x/90221-arm64-preserve-orion-hifi5-aperture-compatibly.patch || die
 
 	kernel-2_src_prepare
 }
@@ -703,26 +700,6 @@ _src_compile_asl() {
 	) || die "'iasl' failed to compile '${file}' (${prefix}): ${?}"
 }
 
-_src_compile_iort() {
-	local src="${1:-}"
-	local dest="${2:-}"
-	local -a args=()
-
-	[[ -s "${src}/iort/IORT.dat" ]] ||
-		die "_src_compile_iort() called without source IORT.dat"
-
-	use acpi-table-upgrade-iort-httu && args+=( '--httu' )
-	use acpi-table-upgrade-iort-msi && args+=( '--msi' )
-	[[ ${#args[@]} -gt 0 ]] || return 0
-	[[ ! -e "${dest}/IORT.aml" ]] ||
-		die "duplicate ACPI output 'IORT.aml' while compiling '${src}'"
-
-	mkdir -p "${dest}" || die
-	python3 "${src}/iort/build_iort_upgrade.py" "${args[@]}" \
-		"${src}/iort/IORT.dat" "${dest}/IORT.aml" ||
-		die "failed to build IORT table-upgrade payload"
-}
-
 _cix_acpi_has_dsdt_profile() {
 	local board="${1:-}"
 	local firmware="${2:-}"
@@ -791,6 +768,10 @@ src_compile() {
 			mpam="${T}/MPAM.asl"
 		fi
 
+		local iort=''
+		use acpi-table-upgrade-iort-httu && iort=httu
+		use acpi-table-upgrade-iort-msi && iort="${iort:+httu-}msi"
+
 		for board in "${boards[@]}"; do
 			for firmware in "${firmware_profiles[@]}"; do
 				board_dst="${dst}/${board}/${firmware}"
@@ -833,12 +814,12 @@ src_compile() {
 									"${board_dst}/initramfs-dsdt/kernel/firmware/acpi"
 							done
 						done
-
-						if [[ -d "${scope}/iort" ]]; then
-							_src_compile_iort "${scope}" \
-								"${board_dst}/initramfs-dsdt/kernel/firmware/acpi"
-						fi
 					done
+
+					if [[ ${firmware} == 1.2 && -n ${iort} ]]; then
+						cp "${acpi_src}/shared/1.2/iort/${iort}.aml" \
+							"${board_dst}/initramfs-dsdt/kernel/firmware/acpi/IORT.aml" || die
+					fi
 					profiles+=( 'initramfs-dsdt' )
 				fi
 
@@ -851,11 +832,9 @@ src_compile() {
 			done
 		done
 
-		local -a package_args=( --mpam )
-		use acpi-table-upgrade-dsdt && package_args+=( --full )
-		python3 "${FILESDIR}/build-orion-package-id.py" "${package_args[@]}" \
-			"${dst}" "${S}/drivers/acpi/cix-orion-package.h" ||
-			die "Failed to verify the compiled Orion ACPI tables"
+		bash "${FILESDIR}/build-orion-package-id.sh" "${dst}" \
+			> "${S}/drivers/acpi/cix-orion-package.h" ||
+			die "Cannot record Orion table identities"
 
 		# Compatibility aliases: historical board profile paths select firmware 1.2.
 		profiles=( 'initramfs' )

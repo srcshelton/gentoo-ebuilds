@@ -26,8 +26,8 @@ whether a specific sensor, panel or audio route works on your board.
 
 | Kernel | Gentoo package | Gentoo patch set | CIX source |
 | --- | --- | --- | --- |
-| [Linux 7.3.9](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v7.3.9) | `cix-sources-7.3.9-r1` | `7.3-11` base, extras, and experimental | [`cix-linux-main` at `99c1300`](https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780) |
-| [Linux 6.18.68](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v6.18.68) | `cix-sources-6.18.68-r1` | `6.18-77` base and extras | [`cix-linux-main` at `99c1300`](https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780) |
+| [Linux 7.3.10](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v7.3.10) | `cix-sources-7.3.10` | `7.3-12` base, extras, and experimental | [`cix-linux-main` at `99c1300`](https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780) |
+| [Linux 6.18.69](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v6.18.69) | `cix-sources-6.18.69` | `6.18-78` base and extras | [`cix-linux-main` at `99c1300`](https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780) |
 
 For the changes to upstream Linux, individual drivers and kernel versions,
 see the [patch guide](PATCHES.md).
@@ -44,7 +44,7 @@ firmware family and page size.
 | Board | `o6`, `o6n` | Match the physical board. |
 | Firmware | `fw1.2`, `fw1.3` | Match your firmware family. See the [ACPI guide](ACPI_TABLE_UPGRADE.md#available-profiles) for compatible stock releases and custom firmware. |
 | Page size | `arm64`, `arm64-64k` | The default `arm64` uses 4 KiB pages. Choose 64 KiB only if your userspace and drivers support it. |
-| Kernel | `7.3.9`, `6.18.68` | Choose the primary or LTS kernel. |
+| Kernel | `7.3.10`, `6.18.69` | Choose the primary or LTS kernel. |
 
 O6 images and O6N firmware 1.2 images include full ACPI corrections.
 O6N firmware 1.3 images use supplemental corrections. All images use
@@ -58,7 +58,7 @@ The following example installs the O6 image for firmware 1.2 and 4 KiB
 pages from the directory containing your downloaded packages.
 
 ```sh
-sudo apt install ./linux-image-7.3.9-cix-o6-acpi-fw1.2-arm64_7.3.9-2_arm64.deb
+sudo apt install ./linux-image-7.3.10-cix-o6-acpi-fw1.2-arm64_7.3.10-1_arm64.deb
 ```
 
 For external modules, install both the flavour headers and their matching
@@ -66,8 +66,8 @@ common package. The flavour headers contain this kernel's configuration
 and module symbol versions. The common package provides shared build files.
 
 ```sh
-sudo apt install ./linux-headers-7.3.9-cix-common_7.3.9-2_arm64.deb \
-  ./linux-headers-7.3.9-cix-o6-acpi-fw1.2-arm64_7.3.9-2_arm64.deb
+sudo apt install ./linux-headers-7.3.10-cix-common_7.3.10-1_arm64.deb \
+  ./linux-headers-7.3.10-cix-o6-acpi-fw1.2-arm64_7.3.10-1_arm64.deb
 ```
 
 Applications normally use the distribution's `linux-libc-dev`. The CIX
@@ -222,7 +222,7 @@ needs them.
 
 ### Checking DMA memory transfers
 
-On Linux 6.18.68 and 7.3.9 the FCH and AUDSS controllers support private
+On both maintained kernels the FCH and AUDSS controllers support private
 memory transfers on directly mapped channels. Fill needs hardware Wrap
 support. For optional diagnostics, build `CONFIG_DMATEST=m` and select
 the name of an idle channel from `/sys/class/dma`. Check its controller first. Channel numbering can
@@ -290,7 +290,7 @@ using different argument layouts.
   A kernel setting cannot provide the missing mappings. Leave PCIe
   translation and ATS at the kernel defaults.
 - The O6 1.2 full profile uses memory-mapped PCIe resources. Linux may
-  report unassigned port I/O BARs during startup. On 6.18.68 and 7.3.9
+  report unassigned port I/O BARs during startup. On both maintained kernels
   the Realtek Wi-Fi and Ethernet drivers work without those BARs.
   Cards that require port I/O need a compatible host bridge and firmware.
 - The packages include kernel drivers. The VPU and ISP also need compatible

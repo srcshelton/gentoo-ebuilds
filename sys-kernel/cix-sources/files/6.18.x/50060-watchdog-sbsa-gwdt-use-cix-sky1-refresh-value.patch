@@ -116,7 +116,7 @@ diff --git a/drivers/watchdog/sbsa_gwdt.c b/drivers/watchdog/sbsa_gwdt.c
  
  	wdd = &gwdt->wdd;
  	wdd->parent = dev;
-@@ -361,7 +409,7 @@ static int sbsa_gwdt_probe(struct platform_device *pdev)
+@@ -347,7 +395,7 @@ static int sbsa_gwdt_probe(struct platform_device *pdev)
  			 * In case there is a pending ws0 interrupt, just ping
  			 * the watchdog before registering the interrupt routine
  			 */

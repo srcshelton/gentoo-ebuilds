@@ -323,7 +323,7 @@ diff --git a/kernel/liveupdate/kexec_handover.c b/kernel/liveupdate/kexec_handov
  	kho_enable = false;
  }
  
-@@ -1461,20 +1514,40 @@ int kho_fill_kimage(struct kimage *image)
+@@ -1453,20 +1506,40 @@ int kho_fill_kimage(struct kimage *image)
  	return 0;
  }
  
@@ -374,7 +374,7 @@ diff --git a/kernel/liveupdate/kexec_handover.c b/kernel/liveupdate/kexec_handov
  		if (ret)
  			break;
  	}
-@@ -1490,7 +1563,10 @@ int kho_locate_mem_hole(struct kexec_buf *kbuf,
+@@ -1482,7 +1555,10 @@ int kho_locate_mem_hole(struct kexec_buf *kbuf,
  	if (!kho_enable || kbuf->image->type == KEXEC_TYPE_CRASH)
  		return 1;
  

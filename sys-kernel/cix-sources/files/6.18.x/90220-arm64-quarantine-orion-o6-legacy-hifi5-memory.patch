@@ -5,7 +5,7 @@ memory setup. Use the firmware-specific range from the common policy in
 diff --git a/arch/arm64/Kconfig.platforms b/arch/arm64/Kconfig.platforms
 --- a/arch/arm64/Kconfig.platforms
 +++ b/arch/arm64/Kconfig.platforms
-@@ -119,6 +119,10 @@
+@@ -119,6 +119,10 @@ config ARCH_BLAIZE
  	help
  	  This enables support for the Blaize SoC family
  
@@ -27,7 +27,7 @@ diff --git a/arch/arm64/mm/init.c b/arch/arm64/mm/init.c
  #include <linux/swiotlb.h>
  #include <linux/vmalloc.h>
  #include <linux/mm.h>
-@@ -184,6 +185,7 @@
+@@ -184,6 +185,7 @@ early_param("mem", early_mem);
  
  void __init arm64_memblock_init(void)
  {
@@ -35,7 +35,7 @@ diff --git a/arch/arm64/mm/init.c b/arch/arm64/mm/init.c
  	s64 linear_region_size = PAGE_END - _PAGE_OFFSET(vabits_actual);
  
  	/*
-@@ -286,7 +288,10 @@
+@@ -286,7 +288,10 @@ void __init arm64_memblock_init(void)
  		initrd_end = initrd_start + phys_initrd_size;
  	}
  
@@ -49,7 +49,7 @@ diff --git a/arch/arm64/mm/init.c b/arch/arm64/mm/init.c
 diff --git a/drivers/firmware/efi/libstub/efi-stub-entry.c b/drivers/firmware/efi/libstub/efi-stub-entry.c
 --- a/drivers/firmware/efi/libstub/efi-stub-entry.c
 +++ b/drivers/firmware/efi/libstub/efi-stub-entry.c
-@@ -58,6 +58,12 @@
+@@ -58,6 +58,12 @@ efi_status_t __efiapi efi_pe_entry(efi_handle_t handle,
  	}
  
  	char *cmdline_ptr __free(efi_pool) = NULL;
@@ -65,7 +65,7 @@ diff --git a/drivers/firmware/efi/libstub/efi-stub-entry.c b/drivers/firmware/ef
 diff --git a/drivers/firmware/efi/libstub/efistub.h b/drivers/firmware/efi/libstub/efistub.h
 --- a/drivers/firmware/efi/libstub/efistub.h
 +++ b/drivers/firmware/efi/libstub/efistub.h
-@@ -1061,6 +1061,21 @@
+@@ -1063,6 +1063,21 @@ void efi_apply_loadoptions_quirk(const void **load_options, u32 *load_options_si
  
  char *efi_convert_cmdline(efi_loaded_image_t *image);
  
@@ -100,7 +100,7 @@ diff --git a/include/linux/soc/cix/cix_hifi5.h b/include/linux/soc/cix/cix_hifi5
  #define CIX_HIFI5_DMA_BASE	0xcf000000ULL
  #define CIX_HIFI5_DMA_SIZE	0x01000000UL
  #define CIX_HIFI5_NUM_CLOCKS	6
-@@ -26,6 +25,12 @@
+@@ -26,6 +25,12 @@ struct cix_hifi5_hw {
  	bool clocks_enabled;
  };
  

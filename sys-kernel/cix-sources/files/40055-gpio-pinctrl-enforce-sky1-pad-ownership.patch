@@ -7,6 +7,9 @@ and make Sky1 mux ownership strict. Peripheral and GPIO consumers then use
 the firmware-described pinctrl core without silently stealing pads.
 Both GPIO views of the S5 multifunction pads use the same ownership rule.
 
+Preserve the stable IRQ-saving lock around Cadence register updates.
+Keep pinctrl request and release outside that lock.
+
 diff --git a/drivers/gpio/gpio-cadence.c b/drivers/gpio/gpio-cadence.c
 --- a/drivers/gpio/gpio-cadence.c
 +++ b/drivers/gpio/gpio-cadence.c
@@ -122,15 +125,15 @@ diff --git a/drivers/gpio/gpio-cadence.c b/drivers/gpio/gpio-cadence.c
 +	if (ret)
 +		return ret;
  
- 	guard(gpio_generic_lock)(&cgpio->gen_gc);
+ 	guard(gpio_generic_lock_irqsave)(&cgpio->gen_gc);
  
 @@ -130,11 +230,15 @@ static void cdns_gpio_free(struct gpio_chip *chip, unsigned int offset)
  {
  	struct cdns_gpio_chip *cgpio = gpiochip_get_data(chip);
  
--	guard(gpio_generic_lock)(&cgpio->gen_gc);
+-	guard(gpio_generic_lock_irqsave)(&cgpio->gen_gc);
 +	{
-+		guard(gpio_generic_lock)(&cgpio->gen_gc);
++		guard(gpio_generic_lock_irqsave)(&cgpio->gen_gc);
  
 -	iowrite32(ioread32(cgpio->regs + CDNS_GPIO_BYPASS_MODE) |
 -		  (BIT(offset) & cgpio->bypass_orig),

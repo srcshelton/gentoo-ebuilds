@@ -22,7 +22,6 @@ static void sha256_update(struct sha256_ctx *c, const u8 *p, size_t n)
 { SHA256_Update(&c->native, p, n); }
 static void sha256_final(struct sha256_ctx *c, u8 *out)
 { SHA256_Final(out, &c->native); }
-static void sha256(const u8 *p, size_t n, u8 *out) { SHA256(p, n, out); }
 
 #define __init
 #define __nonstring_array
@@ -93,8 +92,6 @@ static struct cpio_data find_cpio_data(const char *prefix, void *data, size_t si
     return *(struct cpio_data *)data;
 }
 static int security_locked_down(int kind) { (void)kind; return !!getenv("TEST_LOCKDOWN"); }
-static void sort(void *array, size_t n, size_t size, int (*compare)(const void *, const void *),
-                 void *swap) { assert(!swap); qsort(array, n, size, compare); }
 static phys_addr_t memblock_phys_alloc_range(size_t size, size_t align, phys_addr_t low, phys_addr_t high)
 {
     assert(!low && high == UINT64_MAX && !allocated);

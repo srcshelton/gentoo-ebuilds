@@ -573,7 +573,7 @@ diff --git a/drivers/gpu/drm/panthor/panthor_device.h b/drivers/gpu/drm/panthor/
 diff --git a/drivers/gpu/drm/panthor/panthor_drv.c b/drivers/gpu/drm/panthor/panthor_drv.c
 --- a/drivers/gpu/drm/panthor/panthor_drv.c
 +++ b/drivers/gpu/drm/panthor/panthor_drv.c
-@@ -1884,15 +1884,25 @@ static const struct panthor_soc_data soc_data_mediatek_mt8196 = {
+@@ -1886,15 +1886,25 @@ static const struct panthor_soc_data soc_data_mediatek_mt8196 = {
  static const struct of_device_id dt_match[] = {
  	{ .compatible = "mediatek,mt8196-mali", .data = &soc_data_mediatek_mt8196, },
  	{ .compatible = "rockchip,rk3588-mali" },
@@ -603,7 +603,7 @@ diff --git a/drivers/gpu/drm/panthor/panthor_drv.c b/drivers/gpu/drm/panthor/pan
  
  static struct platform_driver panthor_driver = {
  	.probe = panthor_probe,
-@@ -1901,6 +1911,7 @@ static struct platform_driver panthor_driver = {
+@@ -1903,6 +1913,7 @@ static struct platform_driver panthor_driver = {
  		.name = "panthor",
  		.pm = pm_ptr(&panthor_pm_ops),
  		.of_match_table = dt_match,
@@ -711,7 +711,7 @@ diff --git a/drivers/gpu/drm/panthor/panthor_hw.c b/drivers/gpu/drm/panthor/pant
 diff --git a/drivers/gpu/drm/panthor/panthor_mmu.c b/drivers/gpu/drm/panthor/panthor_mmu.c
 --- a/drivers/gpu/drm/panthor/panthor_mmu.c
 +++ b/drivers/gpu/drm/panthor/panthor_mmu.c
-@@ -3402,9 +3402,9 @@ int panthor_mmu_init(struct panthor_device *ptdev)
+@@ -3444,9 +3444,9 @@ int panthor_mmu_init(struct panthor_device *ptdev)
  	mmu->iomem = ptdev->iomem + MMU_AS_BASE;
  	ptdev->mmu = mmu;
  

@@ -12,7 +12,7 @@ Downstream origin: https://github.com/srcshelton/gentoo-ebuilds/commit/515bee324
 diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
 --- a/drivers/acpi/tables.c
 +++ b/drivers/acpi/tables.c
-@@ -9,9 +9,11 @@
+@@ -9,6 +9,7 @@
  /* #define DEBUG */
  #define pr_fmt(fmt) "ACPI: " fmt
  
@@ -20,16 +20,14 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  #include <linux/init.h>
  #include <linux/kernel.h>
  #include <linux/smp.h>
-+#include <linux/sort.h>
- #include <linux/string.h>
- #include <linux/types.h>
- #include <linux/irq.h>
-@@ -426,6 +428,102 @@ static DECLARE_BITMAP(acpi_initrd_installed, NR_ACPI_INITRD_TABLES);
+@@ -426,6 +427,101 @@ static DECLARE_BITMAP(acpi_initrd_installed, NR_ACPI_INITRD_TABLES);
  static bool acpi_table_upgrade_disabled __initdata;
  static char acpi_table_upgrade_exclude[ACPI_TABLE_UPGRADE_EXCLUDE_LEN] __initdata;
  
-+static u8 orion_payload_hashes[NR_ACPI_INITRD_TABLES][SHA256_DIGEST_SIZE] __initdata;
-+static unsigned int orion_payload_count __initdata;
++static struct {
++	u8 digest[SHA256_DIGEST_SIZE];
++	unsigned int count;
++} orion_dsdt __initdata, orion_xhci __initdata;
 +static acpi_physical_address orion_replacement_dsdt __initdata;
 +
 +static bool acpi_is_orion_xhci_overlay(const struct acpi_table_header *table)
@@ -39,21 +37,12 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
 +	       !memcmp(table->oem_table_id, "S1XHCSCT", ACPI_OEM_TABLE_ID_SIZE);
 +}
 +
-+static void __init orion_hash_payload(const struct acpi_table_header *table,
-+				      size_t size)
++/* Exclude only compiler ID/revision and the corresponding checksum. */
++static void __init orion_table_digest(const struct acpi_table_header *table,
++				      size_t size, u8 *digest)
 +{
 +	struct sha256_ctx ctx;
 +
-+	/* These profile options neither contain AML nor select executable tables. */
-+	if (ACPI_COMPARE_NAMESEG(table->signature, ACPI_SIG_IORT) ||
-+	    ACPI_COMPARE_NAMESEG(table->signature, ACPI_SIG_PPTT) ||
-+	    ACPI_COMPARE_NAMESEG(table->signature, "MPAM"))
-+		return;
-+
-+	/*
-+	 * Hash the executable inventory before exclusions so unrelated opt-outs
-+	 * keep working. Ignore the compiler provenance and its checksum change.
-+	 */
 +	sha256_init(&ctx);
 +	sha256_update(&ctx, (const u8 *)table,
 +		      offsetof(struct acpi_table_header, checksum));
@@ -61,12 +50,20 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
 +		      offsetof(struct acpi_table_header, asl_compiler_id) -
 +		      offsetof(struct acpi_table_header, oem_id));
 +	sha256_update(&ctx, (const u8 *)(table + 1), size - sizeof(*table));
-+	sha256_final(&ctx, orion_payload_hashes[orion_payload_count++]);
++	sha256_final(&ctx, digest);
 +}
 +
-+static int __init orion_compare_hashes(const void *left, const void *right)
++static void __init orion_hash_payload(const struct acpi_table_header *table,
++				      size_t size)
 +{
-+	return memcmp(left, right, SHA256_DIGEST_SIZE);
++	/* Other SSDTs can be selected independently of the xHCI overlay. */
++	if (ACPI_COMPARE_NAMESEG(table->signature, ACPI_SIG_DSDT)) {
++		orion_dsdt.count++;
++		orion_table_digest(table, size, orion_dsdt.digest);
++	} else if (acpi_is_orion_xhci_overlay(table)) {
++		orion_xhci.count++;
++		orion_table_digest(table, size, orion_xhci.digest);
++	}
 +}
 +
 +/*
@@ -74,6 +71,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
 + * Kernels built without the package have no matching table identities.
 + */
 +static const struct {
++	u8 xhci[SHA256_DIGEST_SIZE];
 +	u8 o6_fw12[SHA256_DIGEST_SIZE];
 +	u8 o6_fw13[SHA256_DIGEST_SIZE];
 +	u8 o6n_fw12[SHA256_DIGEST_SIZE];
@@ -85,7 +83,6 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
 +
 +static bool __init orion_verify_payload(void)
 +{
-+	u8 digest[SHA256_DIGEST_SIZE];
 +	const u8 *expected;
 +
 +	if (IS_ENABLED(CONFIG_ACPI_CIX_O6_FW12_UPGRADE_GUARD))
@@ -97,11 +94,9 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
 +	else
 +		return false;
 +
-+	sort(orion_payload_hashes, orion_payload_count,
-+	     sizeof(*orion_payload_hashes), orion_compare_hashes, NULL);
-+	sha256((const u8 *)orion_payload_hashes,
-+	       orion_payload_count * sizeof(*orion_payload_hashes), digest);
-+	return !memcmp(digest, expected, sizeof(digest));
++	return orion_dsdt.count == 1 && orion_xhci.count == 1 &&
++	       !memcmp(orion_dsdt.digest, expected, SHA256_DIGEST_SIZE) &&
++	       !memcmp(orion_xhci.digest, orion_package.xhci, SHA256_DIGEST_SIZE);
 +}
 +
 +static bool __init orion_xhci_overlay_admitted(void)
@@ -127,7 +122,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  static int __init acpi_table_upgrade_setup(char *str)
  {
  	if (!str)
-@@ -529,6 +627,7 @@ static bool __init acpi_table_upgrade_is_excluded(const char *prefix,
+@@ -529,6 +625,7 @@ static bool __init acpi_table_upgrade_is_excluded(const char *prefix,
  
  void __init acpi_table_upgrade(void)
  {
@@ -135,7 +130,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  	void *data;
  	size_t size;
  	int sig, no, table_nr = 0, total_offset = 0;
-@@ -588,6 +687,8 @@ void __init acpi_table_upgrade(void)
+@@ -588,6 +685,8 @@ void __init acpi_table_upgrade(void)
  		}
  
  		table = file.data;
@@ -144,7 +139,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  
  		if (excluded) {
  			pr_info("%4.4s ACPI table found in initrd [%s%s][0x%x] excluded by acpi_table_upgrade.exclude\n",
-@@ -633,6 +734,9 @@ void __init acpi_table_upgrade(void)
+@@ -633,6 +732,9 @@ void __init acpi_table_upgrade(void)
  	if (table_nr == 0)
  		return;
  
@@ -154,7 +149,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  	if (security_locked_down(LOCKDOWN_ACPI_TABLES)) {
  		pr_notice("kernel is locked down, ignoring table override\n");
  		return;
-@@ -671,6 +775,9 @@ void __init acpi_table_upgrade(void)
+@@ -671,6 +773,9 @@ void __init acpi_table_upgrade(void)
  		phys_addr_t slop, clen;
  		char *dest_p;
  
@@ -164,7 +159,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  		total_offset += size;
  
  		while (size) {
-@@ -717,6 +824,12 @@ acpi_table_initrd_override(struct acpi_table_header *existing_table,
+@@ -717,6 +822,12 @@ acpi_table_initrd_override(struct acpi_table_header *existing_table,
  
  		table_length = table->length;
  
@@ -177,7 +172,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  		/* Only override tables matched */
  		if (memcmp(existing_table->signature, table->signature, 4) ||
  		    memcmp(table->oem_id, existing_table->oem_id,
-@@ -778,6 +891,12 @@ static void __init acpi_table_initrd_scan(void)
+@@ -778,6 +889,12 @@ static void __init acpi_table_initrd_scan(void)
  			acpi_os_unmap_memory(table, ACPI_HEADER_SIZE);
  			goto next_table;
  		}

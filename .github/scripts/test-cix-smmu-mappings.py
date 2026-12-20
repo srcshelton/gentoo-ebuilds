@@ -2,12 +2,16 @@
 """Validate maintained Sky1 IORT/PCI partitions and malformed mapping rejection."""
 import runpy
 import struct
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ACPI = ROOT / 'sys-kernel/cix-sources/files/acpi-table-upgrade'
-S = runpy.run_path(str(ACPI / 'sky1_smmu.py'))
+IORT = Path(__file__).parent / 'cix-sources/iort'
+S = runpy.run_path(str(IORT / 'sky1_smmu.py'))
 
 
 def checksum(data):
@@ -50,7 +54,7 @@ def tree(sid=0x1e, handle=1, enabled=True, imap=None):
 
 class Mappings(unittest.TestCase):
     def setUp(self):
-        self.data = bytearray((ACPI / 'o6/1.2/iort/IORT.dat').read_bytes())
+        self.data = bytearray((IORT / 'IORT.dat').read_bytes())
 
     def component_mapping(self, name):
         offset = struct.unpack_from('<I', self.data, 40)[0]
@@ -67,29 +71,27 @@ class Mappings(unittest.TestCase):
             S['validate_iort'](checksum(data), '1.2')
 
     def test_both_board_inputs_and_profiles(self):
+        self.assertTrue(S['validate_iort'](self.data, '1.2'))
         for board in ('o6', 'o6n'):
-            data = (ACPI / board / '1.2/iort/IORT.dat').read_bytes()
-            self.assertTrue(S['validate_iort'](data, '1.2'))
             for firmware in ('1.2', '1.3'):
                 source = ACPI / board / firmware / 'dsdt/DSDT.asl'
-                if not source.exists():
-                    source = ACPI / 'o6' / firmware / 'dsdt/DSDT.asl'
                 ranges = S['validate_pcie_bus_ranges'](source.read_text())
                 self.assertEqual({r['controller'] for r in ranges}, {r[2] for r in S['PCIE_RANGES']})
 
     def test_all_generated_variants_preserve_assignments(self):
-        for board in ('o6', 'o6n'):
-            builder = runpy.run_path(str(ACPI / board / '1.2/iort/build_iort_upgrade.py'))
-            data = bytearray((ACPI / board / '1.2/iort/IORT.dat').read_bytes())
-            before = S['validate_iort'](data, '1.2')
-            for httu, msi in ((True, False), (False, True), (True, True)):
-                generated = bytearray(data)
-                if httu:
-                    builder['enable_httu'](generated)
-                if msi:
-                    builder['enable_sky1_smmu_msi_domains'](generated)
-                builder['update_checksum'](generated)
-                self.assertEqual(S['validate_iort'](generated, '1.2'), before)
+        before = S['validate_iort'](self.data, '1.2')
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ('httu', 'msi', 'httu-msi'):
+                with self.subTest(variant=name):
+                    out = Path(tmp) / (name + '.aml')
+                    flags = ['--' + flag for flag in name.split('-')]
+                    subprocess.run([sys.executable, IORT / 'build_iort_upgrade.py', *flags,
+                                    IORT / 'IORT.dat', out], check=True)
+                    generated = out.read_bytes()
+                    self.assertEqual(generated, (ACPI / 'shared/1.2/iort' / out.name).read_bytes())
+                    self.assertEqual(S['validate_iort'](generated, '1.2'), before)
+                    self.assertEqual(struct.unpack_from('<I', generated, 24)[0],
+                                     struct.unpack_from('<I', self.data, 24)[0] + 1)
 
     def test_missing_pci_mapping(self):
         offset = struct.unpack_from('<I', self.data, 40)[0]

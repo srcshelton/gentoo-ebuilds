@@ -4,7 +4,7 @@ a flattened tree without the live Open Firmware device tree.
 diff --git a/arch/arm64/Kconfig b/arch/arm64/Kconfig
 --- a/arch/arm64/Kconfig
 +++ b/arch/arm64/Kconfig
-@@ -1693,12 +1693,12 @@ config ARCH_SUPPORTS_KEXEC
+@@ -1699,12 +1699,12 @@ config ARCH_SUPPORTS_KEXEC
  	def_bool PM_SLEEP_SMP
  
  config ARCH_SUPPORTS_KEXEC_FILE

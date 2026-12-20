@@ -121,7 +121,7 @@ diff --git a/drivers/thermal/thermal_hwmon.c b/drivers/thermal/thermal_hwmon.c
  };
  
 @@ -67,6 +69,17 @@ temp_input_show(struct device *dev, struct device_attribute *attr, char *buf)
- 	return sprintf(buf, "%d\n", temperature);
+ 	return sysfs_emit(buf, "%d\n", temperature);
  }
  
 +static ssize_t

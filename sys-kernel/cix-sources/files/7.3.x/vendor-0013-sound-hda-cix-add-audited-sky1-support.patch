@@ -42,7 +42,7 @@ diff --git a/sound/core/Kconfig b/sound/core/Kconfig
 diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269.c
 --- a/sound/hda/codecs/realtek/alc269.c
 +++ b/sound/hda/codecs/realtek/alc269.c
-@@ -2933,6 +2933,15 @@ static void alc256_fixup_chromebook(struct hda_codec *codec,
+@@ -2934,6 +2934,15 @@ static void alc256_fixup_chromebook(struct hda_codec *codec,
  	}
  }
  
@@ -58,7 +58,7 @@ diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269
  static void alc_fixup_disable_mic_vref(struct hda_codec *codec,
  				  const struct hda_fixup *fix, int action)
  {
-@@ -4446,6 +4455,13 @@ enum {
+@@ -4451,6 +4460,13 @@ enum {
  	ALC256_FIXUP_IPASON_SMARTBOOK_S1,
  	ALC256_FIXUP_ASUS_SPEAKER_COEFS,
  	ALC245_FIXUP_MINISFORUM_V3_MIC_NO_PRESENCE,
@@ -72,7 +72,7 @@ diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269
  };
  
  /* A special fixup for Lenovo C940 and Yoga Duet 7;
-@@ -7295,6 +7311,150 @@ static const struct hda_fixup alc269_fixups[] = {
+@@ -7303,6 +7319,150 @@ static const struct hda_fixup alc269_fixups[] = {
  		.chained = true,
  		.chain_id = ALC245_FIXUP_BASS_HP_DAC
  	},
@@ -223,7 +223,7 @@ diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269
  };
  
  static const struct hda_quirk alc269_fixup_tbl[] = {
-@@ -8773,6 +8933,9 @@ static const struct hda_model_fixup alc269_fixup_models[] = {
+@@ -8786,6 +8946,9 @@ static const struct hda_model_fixup alc269_fixup_models[] = {
  	{.id = ALC245_FIXUP_BASS_HP_DAC, .name = "alc245-fixup-bass-hp-dac"},
  	{.id = ALC256_FIXUP_HONOR_MRB_XXX_M1020_AUDIO, .name = "alc256-honor-mrb-xxx-m1020-audio"},
  	{.id = ALC287_FIXUP_LENOVO_LEGION_AW88399, .name = "alc287-lenovo-legion-aw88399"},

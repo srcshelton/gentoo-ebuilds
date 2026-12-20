@@ -2,6 +2,10 @@ Keep the actual SCMI performance provider alive while a client uses the
 power domain. Synchronize detach with provider removal and unwind failed
 attachments.
 
+Keep the stable link-removal drain for provider-owned domains. Only the
+reference-counted CIX leaf can defer final release to its device callback.
+Clear freed state pointers and counts before the final put_device().
+
 diff --git a/drivers/firmware/arm_scmi/common.h b/drivers/firmware/arm_scmi/common.h
 --- a/drivers/firmware/arm_scmi/common.h
 +++ b/drivers/firmware/arm_scmi/common.h
@@ -750,23 +754,32 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  	if (genpd_is_cpu_domain(genpd))
  		free_cpumask_var(genpd->cpus);
  	kfree(gd);
-@@ -2390,7 +2421,6 @@ free:
+@@ -2390,10 +2421,13 @@ free:
  
  static void genpd_free_data(struct generic_pm_domain *genpd)
  {
+-	/* Pending device link removals still reference genpd->dev. */
+-	device_link_wait_removal();
++	/*
++	 * Provider-owned domains may be freed independently of device
++	 * references. The CIX leaf is freed by its device release.
++	 */
++	if (!genpd->leaf)
++		device_link_wait_removal();
+ 
 -	put_device(&genpd->dev);
  	if (genpd->device_id != -ENXIO)
  		ida_free(&genpd_ida, genpd->device_id);
  	if (genpd_is_cpu_domain(genpd))
-@@ -2398,6 +2428,7 @@ static void genpd_free_data(struct generic_pm_domain *genpd)
- 	if (genpd->free_states)
- 		genpd->free_states(genpd->states, genpd->state_count);
+@@ -2404,6 +2438,7 @@ static void genpd_free_data(struct generic_pm_domain *genpd)
+ 		genpd->state_count = 0;
+ 	}
  	kfree(genpd->gd);
 +	put_device(&genpd->dev);
  }
  
  static void genpd_lock_init(struct generic_pm_domain *genpd)
-@@ -2536,9 +2567,8 @@ static int genpd_remove(struct generic_pm_domain *genpd)
+@@ -2542,9 +2577,8 @@ static int genpd_remove(struct generic_pm_domain *genpd)
  	genpd_unlock(genpd);
  	genpd_debug_remove(genpd);
  	cancel_work_sync(&genpd->power_off_work);
@@ -777,7 +790,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  
  	return 0;
  }
-@@ -2561,7 +2591,13 @@ int pm_genpd_remove(struct generic_pm_domain *genpd)
+@@ -2567,7 +2601,13 @@ int pm_genpd_remove(struct generic_pm_domain *genpd)
  	int ret;
  
  	mutex_lock(&gpd_list_lock);
@@ -792,7 +805,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  	mutex_unlock(&gpd_list_lock);
  
  	return ret;
-@@ -2579,11 +2615,13 @@ static bool genpd_bus_registered;
+@@ -2585,11 +2625,13 @@ static bool genpd_bus_registered;
   * struct fwnode_genpd_provider - Fwnode-based PM domain provider (for ACPI)
   * @link: Entry in the global list of fwnode genpd providers
   * @fwnode: The firmware node this provider is associated with
@@ -806,7 +819,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  	struct genpd_onecell_data *data;
  };
  
-@@ -2952,6 +2990,7 @@ static bool genpd_fwnode_matches(struct fwnode_handle *provider,
+@@ -2958,6 +3000,7 @@ static bool genpd_fwnode_matches(struct fwnode_handle *provider,
  
  /**
   * genpd_add_fwnode_provider_onecell() - Register a fwnode-based PM domain provider
@@ -814,7 +827,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
   * @fwnode: Firmware node to associate with this provider
   * @data: Onecell data with domain array indexed by domain specifier
   *
-@@ -2966,7 +3005,8 @@ static bool genpd_fwnode_matches(struct fwnode_handle *provider,
+@@ -2972,7 +3015,8 @@ static bool genpd_fwnode_matches(struct fwnode_handle *provider,
   *
   * Returns 0 on success, negative errno on failure.
   */
@@ -824,7 +837,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  				      struct genpd_onecell_data *data)
  {
  	struct fwnode_genpd_provider *existing, *p;
-@@ -2974,7 +3014,7 @@ int genpd_add_fwnode_provider_onecell(struct fwnode_handle *fwnode,
+@@ -2980,7 +3024,7 @@ int genpd_add_fwnode_provider_onecell(struct fwnode_handle *fwnode,
  	unsigned int i;
  	int ret = -EINVAL;
  
@@ -833,7 +846,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  		return -EINVAL;
  
  	if (!genpd_bus_registered)
-@@ -2989,14 +3029,17 @@ int genpd_add_fwnode_provider_onecell(struct fwnode_handle *fwnode,
+@@ -2995,14 +3039,17 @@ int genpd_add_fwnode_provider_onecell(struct fwnode_handle *fwnode,
  		kfree(p);
  		return -EINVAL;
  	}
@@ -852,7 +865,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  		if (genpd->set_performance_state &&
  		    !genpd_is_opp_table_fw(genpd)) {
  			ret = -EOPNOTSUPP;
-@@ -3038,6 +3081,7 @@ err_domains:
+@@ -3044,6 +3091,7 @@ err_domains:
  		genpd->has_provider = false;
  		device_del(&genpd->dev);
  	}
@@ -860,7 +873,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  	fwnode_handle_put(p->fwnode);
  	kfree(p);
  
-@@ -3053,21 +3097,24 @@ void genpd_del_fwnode_provider(struct fwnode_handle *fwnode)
+@@ -3059,21 +3107,24 @@ void genpd_del_fwnode_provider(struct fwnode_handle *fwnode)
  {
  	struct fwnode_genpd_provider *p, *tmp;
  	struct generic_pm_domain *genpd;
@@ -888,7 +901,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  			fwnode_handle_put(p->fwnode);
  			kfree(p);
  			break;
-@@ -3097,6 +3144,7 @@ static bool genpd_fwnode_matches(struct fwnode_handle *provider,
+@@ -3103,6 +3154,7 @@ static bool genpd_fwnode_matches(struct fwnode_handle *provider,
   * genpd_get_from_fwnode_provider() - Look up a PM domain from fwnode providers
   * @fwnode: Firmware node of the provider (from consumer's reference)
   * @index: Domain index within the provider's onecell data
@@ -896,7 +909,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
   *
   * Must be called with gpd_list_lock held (same as genpd_get_from_provider).
   * Takes genpd_provider_mutex internally.
-@@ -3105,7 +3153,8 @@ static bool genpd_fwnode_matches(struct fwnode_handle *provider,
+@@ -3111,7 +3163,8 @@ static bool genpd_fwnode_matches(struct fwnode_handle *provider,
   * on failure.
   */
  static struct generic_pm_domain *
@@ -906,7 +919,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  {
  	struct generic_pm_domain *genpd = ERR_PTR(-ENOENT);
  	struct fwnode_genpd_provider *p;
-@@ -3116,11 +3165,12 @@ genpd_get_from_fwnode_provider(struct fwnode_handle *fwnode, unsigned int index)
+@@ -3122,11 +3175,12 @@ genpd_get_from_fwnode_provider(struct fwnode_handle *fwnode, unsigned int index)
  	mutex_lock(&genpd_provider_mutex);
  	list_for_each_entry(p, &fwnode_genpd_providers, link) {
  		if (genpd_fwnode_matches(p->fwnode, fwnode)) {
@@ -923,7 +936,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  			break;
  		}
  	}
-@@ -3525,7 +3575,7 @@ static void genpd_dev_pm_detach(struct device *dev, bool power_off)
+@@ -3531,7 +3585,7 @@ static void genpd_dev_pm_detach(struct device *dev, bool power_off)
  	}
  
  	for (i = 1; i < GENPD_RETRY_MAX_MS; i <<= 1) {
@@ -932,7 +945,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  		if (ret != -EAGAIN)
  			break;
  
-@@ -3539,9 +3589,6 @@ static void genpd_dev_pm_detach(struct device *dev, bool power_off)
+@@ -3545,9 +3599,6 @@ static void genpd_dev_pm_detach(struct device *dev, bool power_off)
  		return;
  	}
  
@@ -942,7 +955,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  	/* Unregister the device if it was created by genpd. */
  	if (is_virt_dev)
  		device_unregister(dev);
-@@ -3632,10 +3679,11 @@ static int __genpd_dev_pm_attach(struct device *dev, struct device *base_dev,
+@@ -3638,10 +3689,11 @@ static int __genpd_dev_pm_attach(struct device *dev, struct device *base_dev,
  	dev_dbg(dev, "adding to PM domain %s\n", pd->name);
  
  	ret = genpd_add_device(pd, dev, base_dev);
@@ -956,7 +969,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  
  	dev->pm_domain->detach = genpd_dev_pm_detach;
  	dev->pm_domain->sync = genpd_dev_pm_sync;
-@@ -3668,14 +3716,14 @@ static int __genpd_dev_pm_attach(struct device *dev, struct device *base_dev,
+@@ -3674,14 +3726,14 @@ static int __genpd_dev_pm_attach(struct device *dev, struct device *base_dev,
  			dev_gpd_data(dev)->default_pstate = 0;
  		}
  
@@ -973,7 +986,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  	return ret;
  }
  
-@@ -3754,6 +3802,9 @@ static int __genpd_dev_pm_attach_acpi(struct device *dev,
+@@ -3760,6 +3812,9 @@ static int __genpd_dev_pm_attach_acpi(struct device *dev,
  {
  	struct fwnode_reference_args pd_args = {};
  	struct generic_pm_domain *pd;
@@ -983,7 +996,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  	int ret;
  
  	ret = genpd_get_acpi_power_domain_args(base_dev, index, &pd_args);
-@@ -3761,7 +3812,8 @@ static int __genpd_dev_pm_attach_acpi(struct device *dev,
+@@ -3767,7 +3822,8 @@ static int __genpd_dev_pm_attach_acpi(struct device *dev,
  		return ret;
  
  	mutex_lock(&gpd_list_lock);
@@ -993,7 +1006,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  	fwnode_handle_put(pd_args.fwnode);
  	if (IS_ERR(pd)) {
  		ret = PTR_ERR(pd);
-@@ -3773,15 +3825,36 @@ static int __genpd_dev_pm_attach_acpi(struct device *dev,
+@@ -3779,15 +3835,36 @@ static int __genpd_dev_pm_attach_acpi(struct device *dev,
  		return ret;
  	}
  
@@ -1034,7 +1047,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  	dev->pm_domain->detach = genpd_dev_pm_detach;
  	dev->pm_domain->sync = genpd_dev_pm_sync;
  
-@@ -3797,11 +3870,15 @@ static int __genpd_dev_pm_attach_acpi(struct device *dev,
+@@ -3803,11 +3880,15 @@ static int __genpd_dev_pm_attach_acpi(struct device *dev,
  			dev_gpd_data(dev)->default_pstate = 0;
  		}
  

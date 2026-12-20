@@ -563,7 +563,7 @@ diff --git a/drivers/gpu/drm/panthor/panthor_device.h b/drivers/gpu/drm/panthor/
 diff --git a/drivers/gpu/drm/panthor/panthor_drv.c b/drivers/gpu/drm/panthor/panthor_drv.c
 --- a/drivers/gpu/drm/panthor/panthor_drv.c
 +++ b/drivers/gpu/drm/panthor/panthor_drv.c
-@@ -1684,15 +1684,25 @@ ATTRIBUTE_GROUPS(panthor);
+@@ -1686,15 +1686,25 @@ ATTRIBUTE_GROUPS(panthor);
  
  static const struct of_device_id dt_match[] = {
  	{ .compatible = "rockchip,rk3588-mali" },
@@ -593,7 +593,7 @@ diff --git a/drivers/gpu/drm/panthor/panthor_drv.c b/drivers/gpu/drm/panthor/pan
  
  static struct platform_driver panthor_driver = {
  	.probe = panthor_probe,
-@@ -1701,6 +1711,7 @@ static struct platform_driver panthor_driver = {
+@@ -1703,6 +1713,7 @@ static struct platform_driver panthor_driver = {
  		.name = "panthor",
  		.pm = pm_ptr(&panthor_pm_ops),
  		.of_match_table = dt_match,

@@ -563,7 +563,7 @@ diff --git a/drivers/firmware/efi/libstub/efi-stub-entry.c b/drivers/firmware/ef
 diff --git a/drivers/firmware/efi/libstub/efistub.h b/drivers/firmware/efi/libstub/efistub.h
 --- a/drivers/firmware/efi/libstub/efistub.h
 +++ b/drivers/firmware/efi/libstub/efistub.h
-@@ -1092,17 +1092,10 @@ void efi_apply_loadoptions_quirk(const void **load_options, u32 *load_options_si
+@@ -1094,17 +1094,10 @@ void efi_apply_loadoptions_quirk(const void **load_options, u32 *load_options_si
  char *efi_convert_cmdline(efi_loaded_image_t *image);
  
  #ifdef CONFIG_CIX_ORION_HIFI5_EARLY_RESERVE

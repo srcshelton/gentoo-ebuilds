@@ -112,10 +112,11 @@ combining the packaged tables with another set of fixes by hand.
 Linux only replaces an existing PPTT. It never appends a second one.
 The kernel adds MPAM only after ACPICA has installed that replacement.
 The xHCI stream-context change similarly requires the matching replacement
-DSDT to be active. The package build checks the compiled tables and
-derives the expected identities from that build's output. A different
-compiler need not reproduce an older compiler's bytes. The checks against
-the actual native firmware remain independent.
+DSDT to be active. Different boards can use the same firmware table names.
+The kernel therefore checks the DSDT and xHCI overlay against the pair
+compiled for the selected profile. It checks PPTT and MPAM independently
+of the device tables. These checks use your compiler's output. They do
+not require byte-for-byte agreement with an older compiler.
 
 For example, the O6 1.3.3 custom firmware examined with fixes disabled
 already defines `\_SB.DSUP`. The fixes-enabled build also defines
@@ -351,8 +352,9 @@ IORT selections remain unchanged.
 
 Repository source paths below are relative to
 `sys-kernel/cix-sources/files/acpi-table-upgrade/`. Installed source copies are
-beneath `cix-acpi-table-upgrade/source/`. The Python
-generators are build tools and are not embedded in the kernel image.
+beneath `cix-acpi-table-upgrade/source/`. Both boards use the same three
+prebuilt IORT variants for firmware 1.2. The two USE flags select one
+variant. With both flags off, Linux keeps the firmware IORT.
 
 | Installed AML | Source input | Applies to | Subsystem and practical benefit |
 | --- | --- | --- | --- |
@@ -381,8 +383,7 @@ generators are build tools and are not embedded in the kernel image.
 | `ORIONO6N.aml` | `o6n/1.2/ssdt-replacement/ORIONO6N.asl` and `o6n/1.3/ssdt-replacement/ORIONO6N.asl` | O6N full | Removes duplicate pin claims on GPIO outputs including VBUS, keeps overcurrent detection and corrects Type-C graph references. |
 | `PPTT.aml` | `shared/shared/pptt/PPTT.asl` | Every profile | Describes the private CPU caches and shared 12 MiB system cache, including an ID that lets Linux report cache sharing consistently. It does not invent an additional 2 MiB A520 L2. |
 | `MPAM.aml` | `shared/shared/mpam/MPAM.asl` | Linux 7.3 | Describes the DSU-120 controller at `0x0f010000` and links it to PPTT Cache ID 1. Omits the optional error interrupt. |
-| `IORT.aml` | `o6/1.2/iort/IORT.dat` and `o6/1.2/iort/build_iort_upgrade.py` | O6 1.2 full, optional | Generates an upgraded 1.2 IORT. HTTU mode marks SMMUv3 coherent access and advertises hardware access/dirty-table updates. MSI mode supplies valid ITS mappings for the Sky1 PCIe and platform SMMUs. |
-| `IORT.aml` | `o6n/1.2/iort/IORT.dat` and `o6n/1.2/iort/build_iort_upgrade.py` | O6N 1.2 full, optional | Generates the equivalent O6N IORT upgrade. The retained O6 and O6N inputs currently produce the same transformations. |
+| `IORT.aml` | `shared/1.2/iort/{httu,msi,httu-msi}.aml` | O6 and O6N 1.2 full, optional | HTTU marks coherent SMMUv3 access and enables hardware access and dirty-table updates. MSI supplies ITS mappings for the Sky1 PCIe and platform SMMUs. |
 
 The full DSDTs assign separate mailbox resources to the HiFi5 XAF FIFO
 (channel 9) and SOF doorbell (channel 8). They leave the firmware 1.3

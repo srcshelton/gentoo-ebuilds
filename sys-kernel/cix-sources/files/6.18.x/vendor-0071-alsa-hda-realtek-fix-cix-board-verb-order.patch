@@ -9,7 +9,7 @@ EVB lists.
 diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269.c
 --- a/sound/hda/codecs/realtek/alc269.c
 +++ b/sound/hda/codecs/realtek/alc269.c
-@@ -2768,6 +2768,25 @@ static void alc256_fixup_chromebook(struct hda_codec *codec,
+@@ -2769,6 +2769,25 @@ static void alc256_fixup_chromebook(struct hda_codec *codec,
  	}
  }
  
@@ -35,7 +35,7 @@ diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269
  static void alc_fixup_disable_mic_vref(struct hda_codec *codec,
  				  const struct hda_fixup *fix, int action)
  {
-@@ -4060,6 +4079,8 @@ enum {
+@@ -4065,6 +4084,8 @@ enum {
  	ALC256_FIXUP_CIX_SKY1_ORION_O6_COEF,
  	ALC269_FIXUP_CIX_SKY1_ORAPI_6P,
  	ALC269_FIXUP_CIX_SKY1_ORAPI_6P_COEF,
@@ -44,7 +44,7 @@ diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269
  };
  
  /* A special fixup for Lenovo C940 and Yoga Duet 7;
-@@ -4156,6 +4177,26 @@ static void alc287_fixup_legion_s7_amp(struct hda_codec *codec,
+@@ -4161,6 +4182,26 @@ static void alc287_fixup_legion_s7_amp(struct hda_codec *codec,
  	snd_hda_sequence_write(codec, legion_amp_verbs);
  }
  
@@ -71,7 +71,7 @@ diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269
  static const struct hda_fixup alc269_fixups[] = {
  	[ALC233_FIXUP_WUJIE_SPEAKERS] = {
  		.type = HDA_FIXUP_PINS,
-@@ -6734,7 +6775,9 @@ static const struct hda_fixup alc269_fixups[] = {
+@@ -6740,7 +6781,9 @@ static const struct hda_fixup alc269_fixups[] = {
  			{ 0x57, AC_VERB_SET_COEF_INDEX, 0x03 },
  			{ 0x57, AC_VERB_SET_PROC_COEF,  0x09a3 },
  			{ }
@@ -82,7 +82,7 @@ diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269
  	},
  	[ALC256_FIXUP_CIX_SKY1_ORION_O6] = {
  		.type = HDA_FIXUP_PINS,
-@@ -6779,7 +6822,9 @@ static const struct hda_fixup alc269_fixups[] = {
+@@ -6785,7 +6828,9 @@ static const struct hda_fixup alc269_fixups[] = {
  			{ 0x57, AC_VERB_SET_COEF_INDEX, 0x03 },
  			{ 0x57, AC_VERB_SET_PROC_COEF,  0x09a3 },
  			{ }
@@ -93,7 +93,7 @@ diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269
  	},
  	[ALC269_FIXUP_CIX_SKY1_ORAPI_6P] = {
  		.type = HDA_FIXUP_PINS,
-@@ -6818,12 +6863,20 @@ static const struct hda_fixup alc269_fixups[] = {
+@@ -6824,12 +6869,20 @@ static const struct hda_fixup alc269_fixups[] = {
  			{ 0x20, AC_VERB_SET_PROC_COEF,  0x8002 },
  			{ 0x20, AC_VERB_SET_COEF_INDEX, 0x15 },
  			{ 0x20, AC_VERB_SET_PROC_COEF,  0x8002 },

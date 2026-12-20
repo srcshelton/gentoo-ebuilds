@@ -37,7 +37,7 @@ diff --git a/arch/arm64/Kconfig b/arch/arm64/Kconfig
  	select PCI_DOMAINS_GENERIC if PCI
  	select PCI_ECAM if (ACPI && PCI)
  	select PCI_SYSCALL if PCI
-@@ -1636,7 +1636,7 @@ config HOTPLUG_CPU
+@@ -1642,7 +1642,7 @@ config HOTPLUG_CPU
  config NUMA
  	bool "NUMA Memory Allocation and Scheduler Support"
  	select GENERIC_ARCH_NUMA
@@ -46,7 +46,7 @@ diff --git a/arch/arm64/Kconfig b/arch/arm64/Kconfig
  	select HAVE_SETUP_PER_CPU_AREA
  	select NEED_PER_CPU_EMBED_FIRST_CHUNK
  	select NEED_PER_CPU_PAGE_FIRST_CHUNK
-@@ -1693,7 +1693,7 @@ config ARCH_SUPPORTS_KEXEC
+@@ -1699,7 +1699,7 @@ config ARCH_SUPPORTS_KEXEC
  	def_bool PM_SLEEP_SMP
  
  config ARCH_SUPPORTS_KEXEC_FILE
@@ -55,7 +55,7 @@ diff --git a/arch/arm64/Kconfig b/arch/arm64/Kconfig
  
  config ARCH_SELECTS_KEXEC_FILE
  	def_bool y
-@@ -2504,14 +2504,23 @@ endchoice
+@@ -2510,14 +2510,23 @@ endchoice
  config EFI_STUB
  	bool
  

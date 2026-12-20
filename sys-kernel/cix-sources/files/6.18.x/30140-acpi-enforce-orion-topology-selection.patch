@@ -51,62 +51,22 @@ diff --git a/drivers/acpi/Kconfig b/drivers/acpi/Kconfig
 diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
 --- a/drivers/acpi/tables.c
 +++ b/drivers/acpi/tables.c
-@@ -439,21 +439,20 @@ static bool acpi_is_orion_xhci_overlay(const struct acpi_table_header *table)
+@@ -440,6 +440,14 @@ static bool acpi_is_orion_xhci_overlay(const struct acpi_table_header *table)
  	       !memcmp(table->oem_table_id, "S1XHCSCT", ACPI_OEM_TABLE_ID_SIZE);
  }
  
--static void __init orion_hash_payload(const struct acpi_table_header *table,
--				      size_t size)
 +static acpi_physical_address orion_replacement_pptt __initdata;
 +
 +static bool orion_packaged(void)
- {
--	struct sha256_ctx ctx;
++{
 +	return IS_ENABLED(CONFIG_ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD) &&
 +		IS_ENABLED(CONFIG_ACPI_CIX_ORION_PACKAGED_UPGRADE);
 +}
- 
--	/* These profile options neither contain AML nor select executable tables. */
--	if (ACPI_COMPARE_NAMESEG(table->signature, ACPI_SIG_IORT) ||
--	    ACPI_COMPARE_NAMESEG(table->signature, ACPI_SIG_PPTT) ||
--	    ACPI_COMPARE_NAMESEG(table->signature, "MPAM"))
--		return;
-+/* Exclude only compiler ID/revision and the corresponding checksum. */
-+static void __init orion_table_digest(const struct acpi_table_header *table,
-+				      size_t size, u8 *digest)
-+{
-+	struct sha256_ctx ctx;
- 
--	/*
--	 * Hash the executable inventory before exclusions so unrelated opt-outs
--	 * keep working. Ignore the compiler provenance and its checksum change.
--	 */
- 	sha256_init(&ctx);
- 	sha256_update(&ctx, (const u8 *)table,
- 		      offsetof(struct acpi_table_header, checksum));
-@@ -461,7 +460,20 @@ static void __init orion_hash_payload(const struct acpi_table_header *table,
- 		      offsetof(struct acpi_table_header, asl_compiler_id) -
- 		      offsetof(struct acpi_table_header, oem_id));
- 	sha256_update(&ctx, (const u8 *)(table + 1), size - sizeof(*table));
--	sha256_final(&ctx, orion_payload_hashes[orion_payload_count++]);
-+	sha256_final(&ctx, digest);
-+}
 +
-+static void __init orion_hash_payload(const struct acpi_table_header *table,
-+				      size_t size)
-+{
-+	/* These profile options neither contain AML nor select executable tables. */
-+	if (ACPI_COMPARE_NAMESEG(table->signature, ACPI_SIG_IORT) ||
-+	    ACPI_COMPARE_NAMESEG(table->signature, ACPI_SIG_PPTT) ||
-+	    ACPI_COMPARE_NAMESEG(table->signature, "MPAM"))
-+		return;
-+
-+	/* Hash before exclusions so independent opt-outs keep working. */
-+	orion_table_digest(table, size, orion_payload_hashes[orion_payload_count++]);
- }
- 
- static int __init orion_compare_hashes(const void *left, const void *right)
-@@ -477,6 +489,9 @@ static const struct {
+ /* Exclude only compiler ID/revision and the corresponding checksum. */
+ static void __init orion_table_digest(const struct acpi_table_header *table,
+ 				      size_t size, u8 *digest)
+@@ -478,6 +486,9 @@ static const struct {
  	u8 o6_fw12[SHA256_DIGEST_SIZE];
  	u8 o6_fw13[SHA256_DIGEST_SIZE];
  	u8 o6n_fw12[SHA256_DIGEST_SIZE];
@@ -116,7 +76,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  } orion_package __initconst = {
  #if __has_include("cix-orion-package.h")
  #include "cix-orion-package.h"
-@@ -494,6 +509,8 @@ static bool __init orion_verify_payload(void)
+@@ -494,6 +505,8 @@ static bool __init orion_verify_payload(void)
  		expected = orion_package.o6_fw13;
  	else if (IS_ENABLED(CONFIG_ACPI_CIX_O6N_FW12_UPGRADE_GUARD))
  		expected = orion_package.o6n_fw12;
@@ -125,7 +85,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  	else
  		return false;
  
-@@ -524,6 +541,67 @@ static bool __init orion_xhci_overlay_admitted(void)
+@@ -522,6 +535,67 @@ static bool __init orion_xhci_overlay_admitted(void)
  	return false;
  }
  
@@ -193,7 +153,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  static int __init acpi_table_upgrade_setup(char *str)
  {
  	if (!str)
-@@ -628,6 +706,7 @@ static bool __init acpi_table_upgrade_is_excluded(const char *prefix,
+@@ -626,6 +700,7 @@ static bool __init acpi_table_upgrade_is_excluded(const char *prefix,
  void __init acpi_table_upgrade(void)
  {
  	bool orion_payload_verified = false;
@@ -201,7 +161,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  	void *data;
  	size_t size;
  	int sig, no, table_nr = 0, total_offset = 0;
-@@ -689,6 +768,17 @@ void __init acpi_table_upgrade(void)
+@@ -687,6 +762,17 @@ void __init acpi_table_upgrade(void)
  		excluded = acpi_table_upgrade_is_excluded(ACPI_TABLE_UPGRADE_PATH,
  							  file.name);
  
@@ -219,7 +179,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  		if (file.size < sizeof(struct acpi_table_header)) {
  			if (excluded) {
  				pr_info("Table Upgrade: skip [????-??????-????????] (%s%s): excluded by acpi_table_upgrade.exclude\n",
-@@ -745,6 +835,9 @@ void __init acpi_table_upgrade(void)
+@@ -743,6 +829,9 @@ void __init acpi_table_upgrade(void)
  		acpi_initrd_files[table_nr].size = file.size;
  		table_nr++;
  	}
@@ -229,7 +189,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  	if (table_nr == 0)
  		return;
  
-@@ -791,6 +884,8 @@ void __init acpi_table_upgrade(void)
+@@ -789,6 +878,8 @@ void __init acpi_table_upgrade(void)
  
  		if (orion_payload_verified && ACPI_COMPARE_NAMESEG(src_p, ACPI_SIG_DSDT))
  			orion_replacement_dsdt = dest_addr;
@@ -238,7 +198,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  
  		total_offset += size;
  
-@@ -839,7 +934,8 @@ acpi_table_initrd_override(struct acpi_table_header *existing_table,
+@@ -837,7 +928,8 @@ acpi_table_initrd_override(struct acpi_table_header *existing_table,
  		table_length = table->length;
  
  		/* The Orion overlay is admitted only after ACPICA selects the DSDT. */
@@ -248,7 +208,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  			acpi_os_unmap_memory(table, ACPI_HEADER_SIZE);
  			goto next_table;
  		}
-@@ -891,6 +987,8 @@ static void __init acpi_table_initrd_scan(void)
+@@ -889,6 +981,8 @@ static void __init acpi_table_initrd_scan(void)
  	while (table_offset + ACPI_HEADER_SIZE <= all_tables_size) {
  		table = acpi_os_map_memory(acpi_tables_addr + table_offset,
  					   ACPI_HEADER_SIZE);
@@ -257,7 +217,7 @@ diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
  		if (table_offset + table->length > all_tables_size) {
  			acpi_os_unmap_memory(table, ACPI_HEADER_SIZE);
  			WARN_ON(1);
-@@ -899,6 +997,16 @@ static void __init acpi_table_initrd_scan(void)
+@@ -897,6 +991,16 @@ static void __init acpi_table_initrd_scan(void)
  
  		table_length = table->length;
  

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build optional Radxa Orion O6 IORT table-upgrade variants."""
+"""Build optional Radxa Orion O6/O6N firmware 1.2 IORT table-upgrade variants."""
 
 from __future__ import annotations
 
@@ -297,7 +297,7 @@ def main() -> int:
     data = bytearray(args.input.read_bytes())
     validate_header(data)
     validate_mappings = runpy.run_path(
-        str(Path(__file__).resolve().parents[3] / "sky1_smmu.py")
+        str(Path(__file__).with_name("sky1_smmu.py"))
     )["validate_iort"]
     validate_mappings(data, "1.2")
 

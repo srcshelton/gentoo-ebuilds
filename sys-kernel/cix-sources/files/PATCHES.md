@@ -6,9 +6,7 @@ authors, original revisions and licensing for individual changes.
 
 The [current kernels](README.md#maintained-kernels) use upstream Linux and
 [Gentoo genpatches](https://dev.gentoo.org/~alicef/genpatches/) for stable
-updates, security fixes, build changes and distribution defaults. For the
-retained earlier point releases, 6.18.67 uses genpatches 6.18-76 and 7.3.8
-uses 7.3-10. The Ubuntu configuration seeds for Debian builds are 6.17
+updates, security fixes, build changes and distribution defaults. The Ubuntu configuration seeds for Debian builds are 6.17
 for Linux 6.18 and 7.0 for Linux 7.3. The Debian revision starts at 1
 and increases with the Gentoo ebuild revision.
 
@@ -52,8 +50,7 @@ configuration uses the regular Linux scheduler.
 | 7.3 | `90050-arm64-cix-add-radxa-orion-board-profiles.patch` | `radxa-menu` |
 | 6.18 | `6.18.x/90060-arm64-cix-model-orion-acpi-infrastructure.patch` | `radxa-menu` |
 | 7.3 | `90060-arm64-cix-model-orion-acpi-infrastructure.patch` | `radxa-menu` |
-| 6.18.67 | `6.18.x/50010-cifs-fix-softdep-declarations.patch` | — |
-| 6.18.68 | `6.18.x/50010-6.18.68-cifs-fix-softdep-declarations.patch` | — |
+| 6.18 | `6.18.x/50010-cifs-fix-softdep-declarations.patch` | — |
 | 7.3 | `7.3.x/50010-cifs-fix-softdep-declarations.patch` | — |
 
 </details>
@@ -79,21 +76,17 @@ reset diagnostic marks uncertain reasons with `assumed-`.
 | --- | --- | --- |
 | 6.18 | `6.18.x/vendor-0012-irqchip-cix-sky1-pdc-add-audited-wake-domain.patch` | — |
 | 7.3 | `7.3.x/vendor-0012-irqchip-cix-sky1-pdc-add-audited-wake-domain.patch` | — |
-| 6.18.67 | `6.18.x/10000-arm64-stub-fdt.patch` | — |
-| 6.18.68 | `6.18.x/10000-6.18.68-arm64-stub-fdt.patch` | — |
+| 6.18 | `6.18.x/10000-arm64-stub-fdt.patch` | — |
 | 7.3 | `7.3.x/10000-arm64-stub-fdt.patch` | — |
-| 6.18.67 | `6.18.x/10010-arm64-stub-fdt-enable-kexec-file.patch` | — |
-| 6.18.68 | `6.18.x/10010-6.18.68-arm64-stub-fdt-enable-kexec-file.patch` | — |
+| 6.18 | `6.18.x/10010-arm64-stub-fdt-enable-kexec-file.patch` | — |
 | 7.3 | `7.3.x/10010-arm64-stub-fdt-enable-kexec-file.patch` | — |
-| 6.18.68 | `6.18.x/10011-kho-backport-scratch-sizing.patch` | — |
-| 7.3.9 | `7.3.x/10011-kho-backport-scratch-sizing.patch` | — |
-| 6.18.68 | `6.18.x/10012-kho-exclusive-lowmem-limit.patch` | — |
-| 7.3.9 | `7.3.x/10012-kho-exclusive-lowmem-limit.patch` | — |
-| 6.18.68 | `6.18.x/10013-memblock-fix-numa-test-expectations.patch` | — |
-| 6.18.68 | `6.18.x/50060-6.18.68-watchdog-sbsa-gwdt-use-cix-sky1-refresh-value.patch` | — |
-| 7.3.9 | `7.3.x/50060-7.3.9-watchdog-sbsa-gwdt-use-cix-sky1-refresh-value.patch` | — |
-| 7.3.8 | `50060-watchdog-sbsa-gwdt-use-cix-sky1-refresh-value.patch` | — |
-| 6.18.67 | `6.18.x/50060-watchdog-sbsa-gwdt-use-cix-sky1-refresh-value.patch` | — |
+| 6.18 | `6.18.x/10011-kho-backport-scratch-sizing.patch` | — |
+| 7.3 | `7.3.x/10011-kho-backport-scratch-sizing.patch` | — |
+| 6.18 | `6.18.x/10012-kho-exclusive-lowmem-limit.patch` | — |
+| 7.3 | `7.3.x/10012-kho-exclusive-lowmem-limit.patch` | — |
+| 6.18 | `6.18.x/10013-memblock-fix-numa-test-expectations.patch` | — |
+| 6.18 | `6.18.x/50060-watchdog-sbsa-gwdt-use-cix-sky1-refresh-value.patch` | — |
+| 7.3 | `7.3.x/50060-watchdog-sbsa-gwdt-use-cix-sky1-refresh-value.patch` | — |
 | 6.18 | `6.18.x/90096-soc-cix-add-firmware-scratch-diagnostics.patch` | — |
 | 7.3 | `7.3.x/90096-soc-cix-add-firmware-scratch-diagnostics.patch` | — |
 | 6.18 | `6.18.x/90098-pstore-ramoops-parse-firmware-node-properties.patch` | — |
@@ -122,8 +115,6 @@ describes the six-bit stride and cache partitions.
 
 | Version | Patch file | USE condition |
 | --- | --- | --- |
-| 6.18.67 | `6.18.x/10030-arm64-errata-extend-broken-amu-const-counter-workaround.patch` | — |
-| 7.3.9 | `7.3.x/10080-sched-fair-expand-sis-util-for-small-llcs.patch` | — |
 | 7.3 | `20050-topology-has-missing-cpufreq-ref.patch` | — |
 | 6.18 | `6.18.x/20050-topology-has-missing-cpufreq-ref.patch` | — |
 | All | `20060-acpi-processor-clarify-ignore-ppc-module-parameter.patch` | — |
@@ -375,11 +366,11 @@ separate opt-in for Cadence stream contexts on affected controllers.
 | 7.3 | `7.3.x/60063-usb-cdns3-pass-resume-power-loss-snapshot.patch` | — |
 | 6.18 | `6.18.x/60064-usb-cdns3-avoid-recursive-runtime-resume.patch` | — |
 | 7.3 | `7.3.x/60064-usb-cdns3-avoid-recursive-runtime-resume.patch` | — |
-| 6.18.68 | `6.18.x/60065-usb-cdns3-sky1-keep-wrapper-powered-for-bound-child-at-shutdown.patch` | — |
+| 6.18 | `6.18.x/60065-usb-cdns3-sky1-keep-wrapper-powered-for-bound-child-at-shutdown.patch` | — |
 | 7.3 | `7.3.x/60065-usb-cdns3-sky1-keep-wrapper-powered-for-bound-child-at-shutdown.patch` | — |
 | 7.3 | `7.3.x/60066-usb-cdns3-sky1-stub-acpi-child-check-for-dt-only-builds.patch` | — |
-| 6.18.68 | `6.18.x/60067-usb-cdns3-borrow-sky1-dt-wrapper-data.patch` | — |
-| 7.3.9 | `7.3.x/60067-usb-cdns3-borrow-sky1-dt-wrapper-data.patch` | — |
+| 6.18 | `6.18.x/60067-usb-cdns3-borrow-sky1-dt-wrapper-data.patch` | — |
+| 7.3 | `7.3.x/60067-usb-cdns3-borrow-sky1-dt-wrapper-data.patch` | — |
 
 </details>
 
@@ -411,8 +402,7 @@ fails. Actual PCIe translation depends on the firmware's IORT mappings.
 | 7.3 | `7.3.x/40046-acpi-demote-cix-sky1-ecam-duplicate-reservations.patch` | — |
 | 6.18 | `6.18.x/40070-soc-cix-arbitrate-acpi-pcie-models.patch` | — |
 | 7.3 | `7.3.x/40070-soc-cix-arbitrate-acpi-pcie-models.patch` | — |
-| 7.3.9 | `7.3.x/40093-7.3.9-pci-cix-enable-root-port-io-window-assignment.patch` | — |
-| 7.3.8 | `40093-pci-cix-enable-root-port-io-window-assignment.patch` | — |
+| 7.3 | `7.3.x/40093-pci-cix-enable-root-port-io-window-assignment.patch` | — |
 | 6.18 | `6.18.x/40093-pci-cix-enable-root-port-io-window-assignment.patch` | — |
 | 6.18 | `6.18.x/40095-pci-sky1-teardown-root-bus-and-link.patch` | — |
 | 7.3 | `7.3.x/40095-pci-sky1-teardown-root-bus-and-link.patch` | — |
@@ -446,11 +436,10 @@ The Linux bridge reports its missing netfilter hook on first use.
 | All | `80000-pci-rtl8126-disable-unreadable-vpd-quietly.patch` | — |
 | 6.18 | `6.18.x/80010-rtw89-disable-hw-rfkill-polling-on-orion-o6.patch` | — |
 | 7.3 | `7.3.x/80010-rtw89-disable-hw-rfkill-polling-on-orion-o6.patch` | — |
-| All | `80015-bluetooth-btrtl-return-register-read-error.patch` | — |
 | 6.18 | `6.18.x/80020-rtw89-check-acpi-dsm-before-evaluating.patch` | — |
 | 7.3 | `80020-rtw89-check-acpi-dsm-before-evaluating.patch` | — |
-| 6.18.68 | `6.18.x/80021-rtw89-use-only-mmio.patch` | — |
-| 7.3.9 | `7.3.x/80021-rtw89-use-only-mmio.patch` | — |
+| 6.18 | `6.18.x/80021-rtw89-use-only-mmio.patch` | — |
+| 7.3 | `7.3.x/80021-rtw89-use-only-mmio.patch` | — |
 | 6.18 | `6.18.x/80025-cadence-macb-add-sky1-firmware-matches.patch` | — |
 | 7.3 | `7.3.x/80025-cadence-macb-add-sky1-firmware-matches.patch` | — |
 | 6.18 | `6.18.x/80030-net-realtek-import-r8126-driver.patch` | — |
@@ -459,9 +448,9 @@ The Linux bridge reports its missing netfilter hook on first use.
 | All | `80032-net-realtek-r8126-remove-vendor-engineering-interfaces.patch` | — |
 | All | `80033-net-realtek-r8126-remove-unused-tail-pointer-reader.patch` | — |
 | All | `80035-net-realtek-r8126-demote-routine-reset-message.patch` | — |
-| 6.18.68, 7.3.9 | `80036-r8126-use-only-mmio.patch` | — |
-| 6.18.68 | `6.18.x/80037-r8169-use-only-mmio.patch` | — |
-| 7.3.9 | `7.3.x/80037-r8169-use-only-mmio.patch` | — |
+| All | `80036-r8126-use-only-mmio.patch` | — |
+| 6.18 | `6.18.x/80037-r8169-use-only-mmio.patch` | — |
+| 7.3 | `7.3.x/80037-r8169-use-only-mmio.patch` | — |
 
 </details>
 
@@ -477,14 +466,10 @@ ACE-Lite signalling separately when the GPU supports it.
 
 | Version | Patch file | USE condition |
 | --- | --- | --- |
-| 6.18.67 | `6.18.x/vendor-0011-drm-panthor-add-sky1-acpi-support.patch` | — |
-| 6.18.68 | `6.18.x/vendor-0011-6.18.68-drm-panthor-add-sky1-acpi-support.patch` | — |
-| 7.3.9 | `7.3.x/vendor-0011-7.3.9-drm-panthor-add-sky1-acpi-support.patch` | — |
-| 7.3.8 | `7.3.x/vendor-0011-drm-panthor-add-sky1-acpi-support.patch` | — |
-| 6.18.68 | `6.18.x/70200-6.18.68-drm-panthor-declare-scmi-perf-softdep.patch` | — |
-| 7.3.9 | `7.3.x/70200-7.3.9-drm-panthor-declare-scmi-perf-softdep.patch` | — |
-| 6.18.67 | `6.18.x/70200-drm-panthor-declare-scmi-perf-softdep.patch` | — |
-| 7.3.8 | `7.3.x/70200-drm-panthor-declare-scmi-perf-softdep.patch` | — |
+| 6.18 | `6.18.x/vendor-0011-drm-panthor-add-sky1-acpi-support.patch` | — |
+| 7.3 | `7.3.x/vendor-0011-drm-panthor-add-sky1-acpi-support.patch` | — |
+| 6.18 | `6.18.x/70200-drm-panthor-declare-scmi-perf-softdep.patch` | — |
+| 7.3 | `7.3.x/70200-drm-panthor-declare-scmi-perf-softdep.patch` | — |
 | 6.18 | `6.18.x/90210-drm-panthor-correct-sky1-acpi-dma-coherency.patch` | — |
 | 7.3 | `7.3.x/90210-drm-panthor-correct-sky1-acpi-dma-coherency.patch` | — |
 
@@ -562,8 +547,8 @@ before teardown.
 | 7.3 | `7.3.x/70204-drm-cix-bound-display-adapter-register-access.patch` | — |
 | 6.18 | `6.18.x/70205-drm-cix-skip-idle-link-maintenance-and-resume-clients.patch` | — |
 | 7.3 | `7.3.x/70205-drm-cix-skip-idle-link-maintenance-and-resume-clients.patch` | — |
-| 6.18.68 | `6.18.x/70206-drm-cix-drain-hpd-and-recover-late-sst-sinks.patch` | — |
-| 7.3.9 | `7.3.x/70206-drm-cix-drain-hpd-and-recover-late-sst-sinks.patch` | — |
+| 6.18 | `6.18.x/70206-drm-cix-drain-hpd-and-recover-late-sst-sinks.patch` | — |
+| 7.3 | `7.3.x/70206-drm-cix-drain-hpd-and-recover-late-sst-sinks.patch` | — |
 
 </details>
 
@@ -602,13 +587,11 @@ shared payloads and UART DMA remain unavailable on Sky1.
 | All | `30255-dmaengine-arm-dma350-reject-work-on-quarantined-channels.patch` | — |
 | All | `30260-dmaengine-arm-dma350-arm-interrupts-for-fresh-direct-commands.patch` | — |
 | All | `30265-dmaengine-arm-dma350-drain-callbacks-after-final-stop.patch` | — |
-| 6.18.68 | `6.18.x/73067-6.18.68-dmaengine-retain-unquiesced-sky1-pcm-payloads.patch` | — |
-| 7.3.9 | `7.3.x/73067-7.3.9-dmaengine-retain-unquiesced-sky1-pcm-payloads.patch` | — |
-| 6.18.67 | `6.18.x/73067-dmaengine-retain-unquiesced-sky1-pcm-payloads.patch` | — |
-| 7.3.8 | `7.3.x/73067-dmaengine-retain-unquiesced-sky1-pcm-payloads.patch` | — |
+| 6.18 | `6.18.x/73067-dmaengine-retain-unquiesced-sky1-pcm-payloads.patch` | — |
+| 7.3 | `7.3.x/73067-dmaengine-retain-unquiesced-sky1-pcm-payloads.patch` | — |
 | All | `73068-asoc-cix-check-dma-before-directional-fifo-prepare.patch` | — |
-| 6.18.68 | `6.18.x/73069-dmaengine-own-private-sky1-memory-transfers.patch` | — |
-| 7.3.9 | `7.3.x/73069-dmaengine-own-private-sky1-memory-transfers.patch` | — |
+| 6.18 | `6.18.x/73069-dmaengine-own-private-sky1-memory-transfers.patch` | — |
+| 7.3 | `7.3.x/73069-dmaengine-own-private-sky1-memory-transfers.patch` | — |
 
 </details>
 
@@ -626,16 +609,12 @@ avoid disabling an active peer.
 
 | Version | Patch file | USE condition |
 | --- | --- | --- |
-| 6.18.67 | `6.18.x/vendor-0013-sound-hda-cix-add-audited-sky1-support.patch` | — |
-| 6.18.68 | `6.18.x/vendor-0013-6.18.68-sound-hda-cix-add-audited-sky1-support.patch` | — |
-| 7.3.8 | `7.3.x/vendor-0013-sound-hda-cix-add-audited-sky1-support.patch` | — |
-| 7.3.9 | `7.3.x/vendor-0013-7.3.9-sound-hda-cix-add-audited-sky1-support.patch` | — |
+| 6.18 | `6.18.x/vendor-0013-sound-hda-cix-add-audited-sky1-support.patch` | — |
+| 7.3 | `7.3.x/vendor-0013-sound-hda-cix-add-audited-sky1-support.patch` | — |
 | 7.3 | `7.3.x/vendor-0022-sound-soc-add-cix-soc-support.patch` | — |
 | 6.18 | `6.18.x/vendor-0022-sound-soc-cix-retain-platform-base.patch` | — |
-| 6.18.67 | `6.18.x/vendor-0071-alsa-hda-realtek-fix-cix-board-verb-order.patch` | — |
-| 6.18.68 | `6.18.x/vendor-0071-6.18.68-alsa-hda-realtek-fix-cix-board-verb-order.patch` | — |
-| 7.3.9 | `7.3.x/vendor-0071-7.3.9-alsa-hda-realtek-split-orapi-6p-amp-verbs.patch` | — |
-| 7.3.8 | `7.3.x/vendor-0071-alsa-hda-realtek-split-orapi-6p-amp-verbs.patch` | — |
+| 6.18 | `6.18.x/vendor-0071-alsa-hda-realtek-fix-cix-board-verb-order.patch` | — |
+| 7.3 | `7.3.x/vendor-0071-alsa-hda-realtek-split-orapi-6p-amp-verbs.patch` | — |
 | 6.18 | `6.18.x/73050-sound-soc-cix-harden-audio-paths.patch` | — |
 | 7.3 | `73050-sound-soc-cix-harden-audio-paths.patch` | — |
 | 6.18 | `6.18.x/73060-sound-cix-declare-runtime-provider-dependencies.patch` | — |
@@ -674,14 +653,10 @@ stays at 4 KiB even on a large-page kernel.
 | 7.3 | `7.3.x/vendor-0021-sound-soc-cix-sky1-add-audited-sof-support.patch` | — |
 | 7.3 | `vendor-0023-sound-sof-clean-up-debugfs-lifetime.patch` | — |
 | All | `90219-arm64-add-orion-o6-hifi5-ownership-policy.patch` | — |
-| 6.18.68 | `6.18.x/90220-6.18.68-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch` | — |
-| 7.3.9 | `7.3.x/90220-7.3.9-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch` | — |
-| 6.18.67 | `6.18.x/90220-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch` | — |
-| 7.3.8 | `7.3.x/90220-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch` | — |
-| 6.18.68 | `6.18.x/90221-6.18.68-arm64-preserve-orion-hifi5-aperture-compatibly.patch` | — |
-| 7.3.9 | `7.3.x/90221-7.3.9-arm64-preserve-orion-hifi5-aperture-compatibly.patch` | — |
-| 6.18.67 | `6.18.x/90221-arm64-preserve-orion-hifi5-aperture-compatibly.patch` | — |
-| 7.3.8 | `7.3.x/90221-arm64-preserve-orion-hifi5-aperture-compatibly.patch` | — |
+| 6.18 | `6.18.x/90220-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch` | — |
+| 7.3 | `7.3.x/90220-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch` | — |
+| 6.18 | `6.18.x/90221-arm64-preserve-orion-hifi5-aperture-compatibly.patch` | — |
+| 7.3 | `7.3.x/90221-arm64-preserve-orion-hifi5-aperture-compatibly.patch` | — |
 
 </details>
 

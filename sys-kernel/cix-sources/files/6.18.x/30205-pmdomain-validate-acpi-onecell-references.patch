@@ -3,9 +3,10 @@ pmdomain: validate ACPI onecell references before narrowing domain index
 Reject missing arguments and oversized indices before provider lookup.
 Honor a declared one-cell binding and preserve legacy { REF, INT } pairs.
 
+diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
 --- a/drivers/pmdomain/core.c
 +++ b/drivers/pmdomain/core.c
-@@ -3451,48 +3451,36 @@
+@@ -3457,48 +3457,36 @@ static int genpd_get_acpi_power_domain_args(struct device *dev,
  					    unsigned int index,
  					    struct fwnode_reference_args *args)
  {

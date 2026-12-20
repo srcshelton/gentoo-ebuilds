@@ -263,7 +263,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  
  /* Provides a unique ID for each genpd device */
  static DEFINE_IDA(genpd_ida);
-@@ -2526,6 +2528,45 @@ int pm_genpd_remove(struct generic_pm_domain *genpd)
+@@ -2532,6 +2534,45 @@ int pm_genpd_remove(struct generic_pm_domain *genpd)
  }
  EXPORT_SYMBOL_GPL(pm_genpd_remove);
  
@@ -309,7 +309,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  #ifdef CONFIG_PM_GENERIC_DOMAINS_OF
  
  /*
-@@ -2561,14 +2602,6 @@ struct of_genpd_provider {
+@@ -2567,14 +2608,6 @@ struct of_genpd_provider {
  
  /* List of registered PM domain providers. */
  static LIST_HEAD(of_genpd_providers);
@@ -324,7 +324,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  
  /**
   * genpd_xlate_simple() - Xlate function for direct node-domain mapping
-@@ -2637,31 +2670,14 @@ static int genpd_add_provider(struct device_node *np, genpd_xlate_t xlate,
+@@ -2643,31 +2676,14 @@ static int genpd_add_provider(struct device_node *np, genpd_xlate_t xlate,
  	cp->xlate = xlate;
  	fwnode_dev_initialized(of_fwnode_handle(np), true);
  
@@ -358,7 +358,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  static void genpd_sync_state(struct device *dev)
  {
  	return of_genpd_sync_state(dev->of_node);
-@@ -2856,7 +2872,7 @@ void of_genpd_del_provider(struct device_node *np)
+@@ -2862,7 +2878,7 @@ void of_genpd_del_provider(struct device_node *np)
  	struct generic_pm_domain *gpd;
  
  	mutex_lock(&gpd_list_lock);
@@ -367,7 +367,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  	list_for_each_entry_safe(cp, tmp, &of_genpd_providers, link) {
  		if (cp->node == np) {
  			/*
-@@ -2884,11 +2900,197 @@ void of_genpd_del_provider(struct device_node *np)
+@@ -2890,11 +2906,197 @@ void of_genpd_del_provider(struct device_node *np)
  			break;
  		}
  	}
@@ -566,7 +566,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  /**
   * genpd_get_from_provider() - Look-up PM domain
   * @genpdspec: OF phandle args to use for look-up
-@@ -2909,7 +3111,7 @@ static struct generic_pm_domain *genpd_get_from_provider(
+@@ -2915,7 +3117,7 @@ static struct generic_pm_domain *genpd_get_from_provider(
  	if (!genpdspec)
  		return ERR_PTR(-EINVAL);
  
@@ -575,7 +575,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  
  	/* Check if we have such a provider in our array */
  	list_for_each_entry(provider, &of_genpd_providers, link) {
-@@ -2919,7 +3121,7 @@ static struct generic_pm_domain *genpd_get_from_provider(
+@@ -2925,7 +3127,7 @@ static struct generic_pm_domain *genpd_get_from_provider(
  			break;
  	}
  
@@ -584,7 +584,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  
  	return genpd;
  }
-@@ -3235,8 +3437,11 @@ struct generic_pm_domain *of_genpd_remove_last(struct device_node *np)
+@@ -3241,8 +3443,11 @@ struct generic_pm_domain *of_genpd_remove_last(struct device_node *np)
  }
  EXPORT_SYMBOL_GPL(of_genpd_remove_last);
  
@@ -596,7 +596,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  	of_node_put(dev->of_node);
  	kfree(dev);
  }
-@@ -3313,6 +3518,8 @@ static void genpd_dev_pm_sync(struct device *dev)
+@@ -3319,6 +3524,8 @@ static void genpd_dev_pm_sync(struct device *dev)
  	genpd_queue_power_off_work(pd);
  }
  
@@ -605,7 +605,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  static int genpd_set_required_opp_dev(struct device *dev,
  				      struct device *base_dev)
  {
-@@ -3432,6 +3639,115 @@ err:
+@@ -3438,6 +3645,115 @@ err:
  	return ret;
  }
  
@@ -721,7 +721,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  /**
   * genpd_dev_pm_attach - Attach a device to its PM domain using DT.
   * @dev: Device to attach.
-@@ -3462,12 +3778,14 @@ int genpd_dev_pm_attach(struct device *dev)
+@@ -3468,12 +3784,14 @@ int genpd_dev_pm_attach(struct device *dev)
  }
  EXPORT_SYMBOL_GPL(genpd_dev_pm_attach);
  
@@ -737,7 +737,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
   * If such is found, creates a virtual device and attaches it to the retrieved
   * pm_domain ops. To deal with detaching of the virtual device, the ->detach()
   * callback in the struct dev_pm_domain are assigned to genpd_dev_pm_detach().
-@@ -3482,17 +3800,35 @@ struct device *genpd_dev_pm_attach_by_id(struct device *dev,
+@@ -3488,17 +3806,35 @@ struct device *genpd_dev_pm_attach_by_id(struct device *dev,
  					 unsigned int index)
  {
  	struct device *virt_dev;
@@ -779,7 +779,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  
  	if (!genpd_bus_registered)
  		return ERR_PTR(-ENODEV);
-@@ -3505,7 +3841,12 @@ struct device *genpd_dev_pm_attach_by_id(struct device *dev,
+@@ -3511,7 +3847,12 @@ struct device *genpd_dev_pm_attach_by_id(struct device *dev,
  	dev_set_name(virt_dev, "genpd:%u:%s", index, dev_name(dev));
  	virt_dev->bus = &genpd_bus_type;
  	virt_dev->release = genpd_release_dev;
@@ -793,7 +793,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  
  	ret = device_register(virt_dev);
  	if (ret) {
-@@ -3514,7 +3855,14 @@ struct device *genpd_dev_pm_attach_by_id(struct device *dev,
+@@ -3520,7 +3861,14 @@ struct device *genpd_dev_pm_attach_by_id(struct device *dev,
  	}
  
  	/* Try to attach the device to the PM domain at the specified index. */
@@ -809,7 +809,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  	if (ret < 1) {
  		device_unregister(virt_dev);
  		return ret ? ERR_PTR(ret) : NULL;
-@@ -3532,25 +3880,23 @@ EXPORT_SYMBOL_GPL(genpd_dev_pm_attach_by_id);
+@@ -3538,25 +3886,23 @@ EXPORT_SYMBOL_GPL(genpd_dev_pm_attach_by_id);
   * @dev: The device used to lookup the PM domain.
   * @name: The name of the PM domain.
   *
@@ -840,7 +840,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  static const struct of_device_id idle_state_match[] = {
  	{ .compatible = "domain-idle-state", },
  	{ }
-@@ -3701,6 +4047,8 @@ void of_genpd_sync_state(struct device_node *np)
+@@ -3707,6 +4053,8 @@ void of_genpd_sync_state(struct device_node *np)
  }
  EXPORT_SYMBOL_GPL(of_genpd_sync_state);
  
@@ -849,7 +849,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  static int genpd_provider_probe(struct device *dev)
  {
  	return 0;
-@@ -3715,7 +4063,9 @@ static void genpd_provider_sync_state(struct device *dev)
+@@ -3721,7 +4069,9 @@ static void genpd_provider_sync_state(struct device *dev)
  		break;
  
  	case GENPD_SYNC_STATE_ONECELL:
@@ -859,7 +859,7 @@ diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
  		break;
  
  	case GENPD_SYNC_STATE_SIMPLE:
-@@ -3771,8 +4121,6 @@ err_dev:
+@@ -3777,8 +4127,6 @@ err_dev:
  }
  core_initcall(genpd_bus_init);
  

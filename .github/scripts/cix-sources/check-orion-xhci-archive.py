@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -19,18 +20,35 @@ PROFILES = {
 }
 
 
-def archive_digest(aml_dir):
-    table_digests = []
-    for path in aml_dir.glob("*.aml"):
-        table = path.read_bytes()
-        length = int.from_bytes(table[4:8], "little")
-        if len(table) < 36 or length != len(table) or sum(table) % 256:
-            raise ValueError(f"{path}: invalid ACPI table length or checksum")
-        if table[:4] in (b"IORT", b"PPTT", b"MPAM"):
-            continue
-        # Use the same ACPI header fields and order-independent digest as the loader.
-        table_digests.append(hashlib.sha256(table[:9] + table[10:28] + table[36:]).digest())
-    return hashlib.sha256(b"".join(sorted(table_digests))).hexdigest()
+def digest(table):
+    # Match orion_table_digest(). The checksum covers the compiler ID and revision.
+    return hashlib.sha256(table[:9] + table[10:28] + table[36:]).hexdigest()
+
+
+def check_topology(pptt, mpam):
+    # Check the shared DSU contract here. The pinned firmware comparator checks
+    # the complete per-CPU topology and the native producer independently.
+    offset = 36
+    caches = []
+    while offset < len(pptt):
+        kind, length = struct.unpack_from("BB", pptt, offset)
+        if length < 4 or offset + length > len(pptt):
+            raise ValueError("invalid PPTT node length")
+        if kind == 1:
+            if length != 28:
+                raise ValueError("expected revision 3 cache nodes")
+            flags, next_level, size, cache_id = struct.unpack_from("<III8xI", pptt, offset + 4)
+            if flags & 0x80:
+                caches.append((cache_id, next_level, size if flags & 1 else None))
+        offset += length
+    if pptt[8] != 3 or caches != [(1, 0, 12 * 1024 * 1024)]:
+        raise ValueError("expected one 12 MiB shared cache with ID 1")
+    if mpam is not None:
+        # One memory-mapped controller, no IRQs, one cache resource linked to DSU.
+        controller = struct.pack("<HBBIQI", 96, 0, 0, 1, 0x0f010000, 0x10000)
+        resource = struct.pack("<IIIQII", 1, 1, 0, 1, 0, 0)
+        if mpam[8] != 2 or mpam[36:] != controller + bytes(48) + resource:
+            raise ValueError("expected DSU-only MPAM at 0x0f010000 linked to cache 1")
 
 
 def kernel_digest(source, name):
@@ -93,6 +111,7 @@ def check_profiles(source, args):
     names = {s.decode().lower() for s in expected}
     if not args.supplemental_only:
         names.update(PROFILES.values())
+        names.add("xhci")
     if sorted(names) != sorted(re.findall(r"\.(\w+) = \{", source)):
         raise ValueError("generated header disagrees with the selected profiles and CPU tables")
     modes = ["initramfs"] if args.supplemental_only else ["initramfs", "initramfs-dsdt"]
@@ -100,10 +119,10 @@ def check_profiles(source, args):
         for mode in modes:
             base = args.profile_root / board / family / mode / "kernel/firmware/acpi"
             full = mode == "initramfs-dsdt"
-            digest = archive_digest(base)
-            if full and digest != kernel_digest(source, name):
-                raise ValueError(f"{base}: executable AML changed ({digest})")
             tables = {p.name: p.read_bytes() for p in base.glob("*.aml")}
+            for filename, data in tables.items():
+                if len(data) < 36 or len(data) != int.from_bytes(data[4:8], "little") or sum(data) % 256:
+                    raise ValueError(f"{base / filename}: invalid ACPI table length or checksum")
             topology = {p: b for p, b in tables.items() if b[:4] in (b"PPTT", b"MPAM", b"IORT")}
             names = {sig.decode() + ".aml" for sig in expected}
             if full and family == "1.2" and "IORT.aml" in topology:
@@ -113,10 +132,17 @@ def check_profiles(source, args):
             for sig, sha in expected.items():
                 filename = sig.decode() + ".aml"
                 table = tables[filename]
-                if (hashlib.sha256(table[:9] + table[10:28] + table[36:]).hexdigest() != sha or
+                if (digest(table) != sha or
                         table != reference.setdefault(sig, base / filename).read_bytes()):
                     raise ValueError(f"{base / filename}: inconsistent topology payload")
             if not full:
+                check_topology(tables["PPTT.aml"], tables.get("MPAM.aml"))
+                sources = Path(__file__).resolve().parents[3] / "sys-kernel/cix-sources/files/acpi-table-upgrade"
+                count = sum(1 for model in ("shared", board) for fw in ("shared", family)
+                            for _ in (sources / model / fw / "ssdt").glob("*.asl"))
+                ids = {t[10:24] for t in tables.values() if t[:4] == b"SSDT"}
+                if not count or len(ids) != count or len(tables) != count + len(expected):
+                    raise ValueError(f"{base}: missing or duplicate supplemental tables")
                 supplemental = tables
                 if ("S1TZSNS.aml" not in tables or ("O6TZSNS.aml" in tables) != (board == "o6")
                         or any(b[:4] != b"SSDT" and b[:4] not in expected for b in tables.values())
@@ -124,8 +150,19 @@ def check_profiles(source, args):
                                for b in tables.values())):
                     raise ValueError(f"{base}: invalid supplemental scope")
             else:
-                for replacement in ("DSDT", "ORION" + board.upper(), "S1XHCSCT", "IORT"):
-                    tables.pop(replacement + ".aml", None)
+                oem = "ORION" + board.upper()
+                required = {"DSDT": (b"DSDT", b"SKY1EDK2"), "S1XHCSCT": (b"SSDT", b"S1XHCSCT"),
+                            oem: (b"SSDT", oem.encode())}
+                if family == "1.2" and "IORT.aml" in tables:
+                    required["IORT"] = (b"IORT", b"SKY1EDK2")
+                for replacement, identity in required.items():
+                    data = tables.pop(replacement + ".aml", b"")
+                    if (data[:4], data[16:24].rstrip(b" \0")) != identity:
+                        raise ValueError(f"{base}: invalid or missing {replacement}.aml")
+                    if replacement in ("DSDT", "S1XHCSCT"):
+                        field = name if replacement == "DSDT" else "xhci"
+                        if digest(data) != kernel_digest(source, field):
+                            raise ValueError(f"{base}: {replacement} differs from the loader identity")
                 if tables != supplemental:
                     raise ValueError(f"{base}: full and supplemental payloads disagree")
     if args.firmware_repo:
@@ -155,7 +192,7 @@ def main():
             raise ValueError("the loader does not include the compiled table identities")
         header = args.tables_source.with_name("cix-orion-package.h")
         check_profiles(header.read_text(encoding="ascii"), args)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, struct.error) as error:
         raise SystemExit(str(error)) from None
 
 
