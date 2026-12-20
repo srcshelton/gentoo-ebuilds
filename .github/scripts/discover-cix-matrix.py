@@ -13,7 +13,7 @@ from cix_repo import MAINTAINED_LINES, UBUNTU_CONFIG_SEED_BY_LINE, release_ebuil
 
 # Both maintained stacks expose the separate NPU backends. The source
 # validator verifies the ABI and stops UAPI replay at this exact patch.
-UAPI_PREIMAGE_BOUNDARY = "0001-mailbox-cix-add-audited-acpi-support.patch"
+UAPI_PREIMAGE_BOUNDARY = "vendor-0001-mailbox-cix-add-audited-acpi-support.patch"
 CONFIG_FLAVOURS = (
     {
         "config_flavour": "generic",

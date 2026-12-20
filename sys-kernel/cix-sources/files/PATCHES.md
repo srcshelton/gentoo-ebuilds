@@ -52,9 +52,9 @@ configuration uses the regular Linux scheduler.
 | 7.3 | `90050-arm64-cix-add-radxa-orion-board-profiles.patch` | `radxa-menu` |
 | 6.18 | `6.18.x/90060-arm64-cix-model-orion-acpi-infrastructure.patch` | `radxa-menu` |
 | 7.3 | `90060-arm64-cix-model-orion-acpi-infrastructure.patch` | `radxa-menu` |
-| 6.18.67 | `6.18.x/linux-6.18.67-cifs-fix-softdep-declarations.patch` | — |
-| 6.18.68 | `6.18.x/linux-6.18.68-cifs-fix-softdep-declarations.patch` | — |
-| 7.3 | `7.3.x/linux-7.3.8-cifs-fix-softdep-declarations.patch` | — |
+| 6.18.67 | `6.18.x/50010-cifs-fix-softdep-declarations.patch` | — |
+| 6.18.68 | `6.18.x/50010-6.18.68-cifs-fix-softdep-declarations.patch` | — |
+| 7.3 | `7.3.x/50010-cifs-fix-softdep-declarations.patch` | — |
 
 </details>
 
@@ -77,12 +77,12 @@ reset diagnostic marks uncertain reasons with `assumed-`.
 
 | Version | Patch file | USE condition |
 | --- | --- | --- |
-| 6.18 | `6.18.x/0012-irqchip-cix-sky1-pdc-add-audited-wake-domain.patch` | — |
-| 7.3 | `7.3.x/0012-irqchip-cix-sky1-pdc-add-audited-wake-domain.patch` | — |
-| 6.18.67 | `6.18.x/10000-6.18.66-arm64-stub-fdt.patch` | — |
+| 6.18 | `6.18.x/vendor-0012-irqchip-cix-sky1-pdc-add-audited-wake-domain.patch` | — |
+| 7.3 | `7.3.x/vendor-0012-irqchip-cix-sky1-pdc-add-audited-wake-domain.patch` | — |
+| 6.18.67 | `6.18.x/10000-arm64-stub-fdt.patch` | — |
 | 6.18.68 | `6.18.x/10000-6.18.68-arm64-stub-fdt.patch` | — |
 | 7.3 | `7.3.x/10000-arm64-stub-fdt.patch` | — |
-| 6.18.67 | `6.18.x/10010-6.18.66-arm64-stub-fdt-enable-kexec-file.patch` | — |
+| 6.18.67 | `6.18.x/10010-arm64-stub-fdt-enable-kexec-file.patch` | — |
 | 6.18.68 | `6.18.x/10010-6.18.68-arm64-stub-fdt-enable-kexec-file.patch` | — |
 | 7.3 | `7.3.x/10010-arm64-stub-fdt-enable-kexec-file.patch` | — |
 | 6.18.68 | `6.18.x/10011-kho-backport-scratch-sizing.patch` | — |
@@ -96,10 +96,10 @@ reset diagnostic marks uncertain reasons with `assumed-`.
 | 6.18.67 | `6.18.x/50060-watchdog-sbsa-gwdt-use-cix-sky1-refresh-value.patch` | — |
 | 6.18 | `6.18.x/90096-soc-cix-add-firmware-scratch-diagnostics.patch` | — |
 | 7.3 | `7.3.x/90096-soc-cix-add-firmware-scratch-diagnostics.patch` | — |
-| 6.18 | `6.18.x/90098-6.18.65-pstore-ramoops-parse-firmware-node-properties.patch` | — |
+| 6.18 | `6.18.x/90098-pstore-ramoops-parse-firmware-node-properties.patch` | — |
 | 7.3 | `7.3.x/90098-pstore-ramoops-parse-firmware-node-properties.patch` | — |
-| 7.3 | `7.3.x/linux-rtc-efi-restore-verified-wakeup-alarm.patch` | — |
-| 6.18 | `linux-rtc-efi-restore-verified-wakeup-alarm.patch` | — |
+| 7.3 | `7.3.x/50020-rtc-efi-restore-verified-wakeup-alarm.patch` | — |
+| 6.18 | `50020-rtc-efi-restore-verified-wakeup-alarm.patch` | — |
 
 </details>
 
@@ -151,26 +151,26 @@ clock/reset references used by the platform drivers.
 
 | Version | Patch file | USE condition |
 | --- | --- | --- |
-| 7.3 | `0002-acpi-cix-resolve-legacy-graph-references.patch` | — |
-| 6.18 | `6.18.x/0002-acpi-cix-resolve-legacy-graph-references.patch` | — |
-| 6.18 | `6.18.x/0007-soc-cix-harden-acpi-resource-lookup-driver.patch` | — |
-| 7.3 | `7.3.x/0007-soc-cix-harden-acpi-resource-lookup-driver.patch` | — |
+| 7.3 | `vendor-0002-acpi-cix-resolve-legacy-graph-references.patch` | — |
+| 6.18 | `6.18.x/vendor-0002-acpi-cix-resolve-legacy-graph-references.patch` | — |
+| 6.18 | `6.18.x/vendor-0007-soc-cix-harden-acpi-resource-lookup-driver.patch` | — |
+| 7.3 | `7.3.x/vendor-0007-soc-cix-harden-acpi-resource-lookup-driver.patch` | — |
 | All | `vendor:2004-acpi-add-backward-complibility-to-old-firmware-with-.patch` | — |
-| All | `30124-acpi-check-orion-native-full-profile-tables.patch` | — |
-| 6.18 | `6.18.x/30125-6.18.65-acpi-table-upgrade-add-disable-and-exclude-options.patch` | — |
-| 7.3 | `7.3.x/30125-acpi-table-upgrade-add-disable-and-exclude-options.patch` | — |
-| 6.18 | `6.18.x/30126-acpi-wire-orion-full-upgrade-guard.patch` | — |
-| 7.3 | `7.3.x/30126-acpi-wire-orion-full-upgrade-guard.patch` | — |
-| 6.18 | `6.18.x/30126a-acpi-guard-orion-xhci-overlay.patch` | — |
-| 7.3 | `7.3.x/30126a-acpi-guard-orion-xhci-overlay.patch` | — |
-| 6.18 | `6.18.x/30126b-acpi-honor-orion-firmware-veto.patch` | — |
-| 7.3 | `7.3.x/30126b-acpi-honor-orion-firmware-veto.patch` | — |
-| All | `30126c-acpi-check-orion-supplemental-native-namespace.patch` | — |
-| 6.18 | `6.18.x/30126d-acpi-wire-orion-supplemental-admission.patch` | — |
-| 7.3 | `7.3.x/30126d-acpi-wire-orion-supplemental-admission.patch` | — |
-| All | `30126e-acpi-validate-orion-native-cpu-topology.patch` | — |
-| 6.18 | `6.18.x/30126f-acpi-enforce-orion-topology-selection.patch` | — |
-| 7.3 | `7.3.x/30126f-acpi-enforce-orion-topology-selection.patch` | — |
+| All | `30100-acpi-check-orion-native-full-profile-tables.patch` | — |
+| 6.18 | `6.18.x/30105-acpi-table-upgrade-add-disable-and-exclude-options.patch` | — |
+| 7.3 | `7.3.x/30105-acpi-table-upgrade-add-disable-and-exclude-options.patch` | — |
+| 6.18 | `6.18.x/30110-acpi-wire-orion-full-upgrade-guard.patch` | — |
+| 7.3 | `7.3.x/30110-acpi-wire-orion-full-upgrade-guard.patch` | — |
+| 6.18 | `6.18.x/30115-acpi-guard-orion-xhci-overlay.patch` | — |
+| 7.3 | `7.3.x/30115-acpi-guard-orion-xhci-overlay.patch` | — |
+| 6.18 | `6.18.x/30120-acpi-honor-orion-firmware-veto.patch` | — |
+| 7.3 | `7.3.x/30120-acpi-honor-orion-firmware-veto.patch` | — |
+| All | `30125-acpi-check-orion-supplemental-native-namespace.patch` | — |
+| 6.18 | `6.18.x/30130-acpi-wire-orion-supplemental-admission.patch` | — |
+| 7.3 | `7.3.x/30130-acpi-wire-orion-supplemental-admission.patch` | — |
+| All | `30135-acpi-validate-orion-native-cpu-topology.patch` | — |
+| 6.18 | `6.18.x/30140-acpi-enforce-orion-topology-selection.patch` | — |
+| 7.3 | `7.3.x/30140-acpi-enforce-orion-topology-selection.patch` | — |
 | 7.3 | `40042-platform-acpi-resolve-named-irq-resources.patch` | — |
 | 6.18 | `6.18.x/40042-platform-acpi-resolve-named-irq-resources.patch` | — |
 
@@ -196,34 +196,34 @@ domains have no utilisation counter for automatic load scaling.
 
 | Version | Patch file | USE condition |
 | --- | --- | --- |
-| 6.18 | `6.18.x/0001-mailbox-cix-add-audited-acpi-support.patch` | — |
-| 7.3 | `7.3.x/0001-mailbox-cix-add-audited-acpi-support.patch` | — |
-| 6.18 | `6.18.x/0003-6.18.67-firmware-arm-scmi-add-audited-acpi-support.patch` | — |
-| 7.3 | `7.3.x/0003-7.3.8-firmware-arm-scmi-add-audited-acpi-support.patch` | — |
-| 7.3 | `7.3.x/0008-7.3.8-pmdomain-add-audited-acpi-scmi-support.patch` | — |
-| 6.18 | `6.18.x/0008-pmdomain-add-audited-acpi-scmi-support.patch` | — |
+| 6.18 | `6.18.x/vendor-0001-mailbox-cix-add-audited-acpi-support.patch` | — |
+| 7.3 | `7.3.x/vendor-0001-mailbox-cix-add-audited-acpi-support.patch` | — |
+| 6.18 | `6.18.x/vendor-0003-firmware-arm-scmi-add-audited-acpi-support.patch` | — |
+| 7.3 | `7.3.x/vendor-0003-firmware-arm-scmi-add-audited-acpi-support.patch` | — |
+| 7.3 | `7.3.x/vendor-0008-pmdomain-add-audited-acpi-scmi-support.patch` | — |
+| 6.18 | `6.18.x/vendor-0008-pmdomain-add-audited-acpi-scmi-support.patch` | — |
 | 6.18 | `vendor:0058-firmware-arm_scmi-mailbox-set-max_rx_timeout_ms-to-3.patch` | — |
 | 6.18 | `vendor:2003-firmware-arm_scmi-add-backward-complibility-to-old-f.patch` | — |
-| 6.18 | `6.18.x/30030-6.18.65-scmi-demote-unsupported-fastchannel-fallback.patch` | — |
+| 6.18 | `6.18.x/30030-scmi-demote-unsupported-fastchannel-fallback.patch` | — |
 | 7.3 | `7.3.x/30030-scmi-demote-unsupported-fastchannel-fallback.patch` | — |
-| All | `30130-acpi-scope-cix-scmi-sta-quirk.patch` | — |
+| All | `30165-acpi-scope-cix-scmi-sta-quirk.patch` | — |
 | 7.3 | `30195-firmware-arm-scmi-use-rational-perf-frequency-conversion.patch` | — |
 | 6.18 | `6.18.x/30195-firmware-arm-scmi-use-rational-perf-frequency-conversion.patch` | — |
 | 7.3 | `30196-power-opp-accept-acpi-only-configurations.patch` | — |
 | 6.18 | `6.18.x/30196-power-opp-accept-acpi-only-configurations.patch` | — |
 | 7.3 | `30200-pmdomain-read-provider-performance-state.patch` | — |
 | 6.18 | `6.18.x/30200-pmdomain-read-provider-performance-state.patch` | — |
-| 6.18 | `6.18.x/30201-pmdomain-validate-acpi-onecell-references.patch` | — |
-| 7.3 | `7.3.x/30201-pmdomain-validate-acpi-onecell-references.patch` | — |
-| 6.18 | `6.18.x/30202-firmware-arm-scmi-scope-sky1-mailbox-timeout.patch` | — |
-| 7.3 | `7.3.x/30202-firmware-arm-scmi-scope-sky1-mailbox-timeout.patch` | — |
-| 6.18 | `6.18.x/30203-pmdomain-scmi-retain-perf-consumer-lifetime.patch` | — |
-| 7.3 | `7.3.x/30203-pmdomain-scmi-retain-perf-consumer-lifetime.patch` | — |
+| 6.18 | `6.18.x/30205-pmdomain-validate-acpi-onecell-references.patch` | — |
+| 7.3 | `7.3.x/30205-pmdomain-validate-acpi-onecell-references.patch` | — |
+| 6.18 | `6.18.x/30210-firmware-arm-scmi-scope-sky1-mailbox-timeout.patch` | — |
+| 7.3 | `7.3.x/30210-firmware-arm-scmi-scope-sky1-mailbox-timeout.patch` | — |
+| 6.18 | `6.18.x/30215-pmdomain-scmi-retain-perf-consumer-lifetime.patch` | — |
+| 7.3 | `7.3.x/30215-pmdomain-scmi-retain-perf-consumer-lifetime.patch` | — |
 | 6.18 | `6.18.x/40056-soc-cix-add-safe-bus-performance-domain-driver.patch` | — |
 | 7.3 | `7.3.x/40056-soc-cix-add-safe-bus-performance-domain-driver.patch` | — |
-| 6.18 | `6.18.x/30216-mailbox-cix-skip-shutdown-after-failed-startup.patch` | — |
-| 6.18 | `6.18.x/30220-mailbox-cix-reserve-only-the-SCMI-register-window.patch` | — |
-| 7.3 | `7.3.x/30220-mailbox-cix-reserve-only-the-SCMI-register-window.patch` | — |
+| 6.18 | `6.18.x/30270-mailbox-cix-skip-shutdown-after-failed-startup.patch` | — |
+| 6.18 | `6.18.x/30275-mailbox-cix-reserve-only-the-SCMI-register-window.patch` | — |
+| 7.3 | `7.3.x/30275-mailbox-cix-reserve-only-the-SCMI-register-window.patch` | — |
 
 </details>
 
@@ -245,21 +245,21 @@ gates. Other register fields retain their values.
 
 | Version | Patch file | USE condition |
 | --- | --- | --- |
-| 6.18 | `6.18.x/0004-clk-scmi-add-audited-acpi-publication.patch` | — |
-| 7.3 | `7.3.x/0004-clk-scmi-add-audited-acpi-publication.patch` | — |
-| 7.3 | `7.3.x/0005-clk-cix-add-audited-acpi-clkt-consumer.patch` | — |
-| 6.18 | `6.18.x/0005-clk-cix-add-audited-sky1-support.patch` | — |
-| 7.3 | `7.3.x/0005a-soc-cix-add-audited-acpi-syscon.patch` | — |
-| 7.3 | `7.3.x/0005b-clk-cix-retain-audited-audss-acpi-support.patch` | — |
-| 7.3 | `7.3.x/0006-reset-cix-add-audited-acpi-system-support.patch` | — |
-| 6.18 | `6.18.x/0006-reset-cix-add-audited-sky1-support.patch` | — |
-| 7.3 | `7.3.x/0006a-reset-cix-retain-audited-audss-acpi-support.patch` | — |
-| 7.3 | `0018-clk-clkdev-accept-long-identifiers.patch` | — |
-| 6.18 | `6.18.x/0018-clk-clkdev-increase-clkdev-MAX_CON_ID-from-16-to-32.patch` | — |
-| 6.18 | `6.18.x/30131-clk-scmi-protect-sky1-critical-roots.patch` | — |
-| 7.3 | `7.3.x/30131-clk-scmi-protect-sky1-critical-roots.patch` | — |
-| All | `30210-clk-cix-restore-audss-cru-context.patch` | — |
-| 6.18 | `6.18.x/linux-clk-composite-export-devm-pdata-helper.patch` | — |
+| 6.18 | `6.18.x/vendor-0004-clk-scmi-add-audited-acpi-publication.patch` | — |
+| 7.3 | `7.3.x/vendor-0004-clk-scmi-add-audited-acpi-publication.patch` | — |
+| 7.3 | `7.3.x/vendor-0005-clk-cix-add-audited-acpi-clkt-consumer.patch` | — |
+| 6.18 | `6.18.x/vendor-0005-clk-cix-add-audited-sky1-support.patch` | — |
+| 7.3 | `7.3.x/vendor-0005-10-soc-cix-add-audited-acpi-syscon.patch` | — |
+| 7.3 | `7.3.x/vendor-0005-20-clk-cix-retain-audited-audss-acpi-support.patch` | — |
+| 7.3 | `7.3.x/vendor-0006-reset-cix-add-audited-acpi-system-support.patch` | — |
+| 6.18 | `6.18.x/vendor-0006-reset-cix-add-audited-sky1-support.patch` | — |
+| 7.3 | `7.3.x/vendor-0006-10-reset-cix-retain-audited-audss-acpi-support.patch` | — |
+| 7.3 | `vendor-0018-clk-clkdev-accept-long-identifiers.patch` | — |
+| 6.18 | `6.18.x/vendor-0018-clk-clkdev-increase-clkdev-MAX_CON_ID-from-16-to-32.patch` | — |
+| 6.18 | `6.18.x/30170-clk-scmi-protect-sky1-critical-roots.patch` | — |
+| 7.3 | `7.3.x/30170-clk-scmi-protect-sky1-critical-roots.patch` | — |
+| All | `30220-clk-cix-restore-audss-cru-context.patch` | — |
+| 6.18 | `6.18.x/30010-clk-composite-export-devm-pdata-helper.patch` | — |
 
 </details>
 
@@ -278,17 +278,17 @@ through hwmon and releases shared resources on removal.
 | Version | Patch file | USE condition |
 | --- | --- | --- |
 | All | `vendor:0042-thermal-set-thermal_zone-type-from-firmware-in-acpi_.patch` | — |
-| 7.3 | `0060-acpi-thermal-bind-devfreq-cooling-devices-safely.patch` | — |
-| 6.18 | `6.18.x/0060-acpi-thermal-bind-devfreq-cooling-devices-safely.patch` | — |
+| 7.3 | `vendor-0060-acpi-thermal-bind-devfreq-cooling-devices-safely.patch` | — |
+| 6.18 | `6.18.x/vendor-0060-acpi-thermal-bind-devfreq-cooling-devices-safely.patch` | — |
 | All | `30090-scmi-hwmon-do-not-use-of-thermal-zones-on-acpi.patch` | — |
-| 7.3 | `30127-acpi-thermal-filter-orion-o6-ectz-zero-readings.patch` | — |
-| 6.18 | `6.18.x/30127-acpi-thermal-filter-orion-o6-ectz-zero-readings.patch` | — |
-| 6.18 | `6.18.x/30128-6.18.58-acpi-thermal-retain-downstream-improvements.patch` | — |
-| 7.3 | `30128-acpi-thermal-retain-downstream-improvements.patch` | — |
-| 6.18 | `6.18.x/30129-6.18.67-thermal-cix-add-safe-ipa-support.patch` | — |
-| 7.3 | `7.3.x/30129-7.3.8-thermal-cix-add-safe-ipa-support.patch` | — |
-| 6.18 | `6.18.x/30129a-acpi-thermal-reject-sky1-unavailable-sensors.patch` | — |
-| 7.3 | `7.3.x/30129a-acpi-thermal-reject-sky1-unavailable-sensors.patch` | — |
+| 7.3 | `30145-acpi-thermal-filter-orion-o6-ectz-zero-readings.patch` | — |
+| 6.18 | `6.18.x/30145-acpi-thermal-filter-orion-o6-ectz-zero-readings.patch` | — |
+| 6.18 | `6.18.x/30150-acpi-thermal-retain-downstream-improvements.patch` | — |
+| 7.3 | `30150-acpi-thermal-retain-downstream-improvements.patch` | — |
+| 6.18 | `6.18.x/30155-thermal-cix-add-safe-ipa-support.patch` | — |
+| 7.3 | `7.3.x/30155-thermal-cix-add-safe-ipa-support.patch` | — |
+| 6.18 | `6.18.x/30160-acpi-thermal-reject-sky1-unavailable-sensors.patch` | — |
+| 7.3 | `7.3.x/30160-acpi-thermal-reject-sky1-unavailable-sensors.patch` | — |
 | 6.18 | `6.18.x/90040-hwmon-cix-add-safe-acpi-fan-control.patch` | — |
 | 7.3 | `7.3.x/90040-hwmon-cix-add-safe-acpi-fan-control.patch` | — |
 
@@ -308,20 +308,20 @@ and clock lifetime.
 
 | Version | Patch file | USE condition |
 | --- | --- | --- |
-| 6.18 | `6.18.x/0017-gpio-cadence-add-audited-cix-sky1-support.patch` | — |
-| 7.3 | `7.3.x/0017-gpio-cadence-add-audited-cix-sky1-support.patch` | — |
-| 7.3 | `0019-i2c-cadence-add-audited-acpi-support.patch` | — |
-| 6.18 | `6.18.x/0019-i2c-cadence-add-audited-acpi-support.patch` | — |
+| 6.18 | `6.18.x/vendor-0017-gpio-cadence-add-audited-cix-sky1-support.patch` | — |
+| 7.3 | `7.3.x/vendor-0017-gpio-cadence-add-audited-cix-sky1-support.patch` | — |
+| 7.3 | `vendor-0019-i2c-cadence-add-audited-acpi-support.patch` | — |
+| 6.18 | `6.18.x/vendor-0019-i2c-cadence-add-audited-acpi-support.patch` | — |
 | All | `vendor:0028-pwm-add-pwm-support-for-CIX-SoC.patch` | — |
-| 7.3 | `0044-pwm-sky1-harden-lifecycle-and-state-validation.patch` | — |
-| 6.18 | `6.18.x/0044-pwm-sky1-harden-lifecycle-and-state-validation.patch` | — |
-| 7.3 | `0048-pinctrl-sky1-add-audited-acpi-support.patch` | — |
-| 6.18 | `6.18.x/0048-pinctrl-sky1-add-audited-acpi-support.patch` | — |
+| 7.3 | `vendor-0044-pwm-sky1-harden-lifecycle-and-state-validation.patch` | — |
+| 6.18 | `6.18.x/vendor-0044-pwm-sky1-harden-lifecycle-and-state-validation.patch` | — |
+| 7.3 | `vendor-0048-pinctrl-sky1-add-audited-acpi-support.patch` | — |
+| 6.18 | `6.18.x/vendor-0048-pinctrl-sky1-add-audited-acpi-support.patch` | — |
 | 6.18 | `vendor:00481-pinctrl-cix-Add-pin-controller-support-for-sky1.patch` | — |
 | 6.18 | `vendor:00482-pinctrl-cix-sky1-Provide-pin-control-dummy-states.patch` | — |
 | 6.18 | `vendor:00483-pinctrl-cix-Fix-obscure-dependency.patch` | — |
 | 6.18 | `vendor:00484-pinctrl-cix-sky1-Unexport-sky1_pinctrl_pm_ops.patch` | — |
-| All | `0067-backlight-pwm-add-safe-firmware-node-support.patch` | — |
+| All | `vendor-0067-backlight-pwm-add-safe-firmware-node-support.patch` | — |
 | All | `40052-pinctrl-sky1-validate-o6-camera-mclk-duplication.patch` | — |
 | All | `40053-pinctrl-acpi-own-deferred-config-pathnames.patch` | — |
 | 7.3 | `40055-gpio-pinctrl-enforce-sky1-pad-ownership.patch` | — |
@@ -349,19 +349,19 @@ separate opt-in for Cadence stream contexts on affected controllers.
 
 | Version | Patch file | USE condition |
 | --- | --- | --- |
-| 7.3 | `7.3.x/0024-7.3.8-phy-cix-add-audited-usbdp-combo-phy.patch` | — |
-| 6.18 | `6.18.x/0024-phy-cix-add-audited-usbdp-combo-phy.patch` | — |
-| 6.18 | `6.18.x/0025-usb-cdns3-add-audited-sky1-platform-support.patch` | — |
-| 7.3 | `7.3.x/0025-usb-cdns3-add-audited-sky1-platform-support.patch` | — |
-| 7.3 | `0026-usb-typec-rts5453-add-audited-driver.patch` | — |
-| 6.18 | `6.18.x/0026-usb-typec-rts5453-add-audited-driver.patch` | — |
-| 6.18 | `6.18.x/0027-soc-cix-arbitrate-acpi-usb-models.patch` | — |
-| 7.3 | `7.3.x/0027-soc-cix-arbitrate-acpi-usb-models.patch` | — |
-| 6.18 | `6.18.x/0029-usb-cdns3-propagate-role-pm-errors.patch` | — |
+| 7.3 | `7.3.x/vendor-0024-phy-cix-add-audited-usbdp-combo-phy.patch` | — |
+| 6.18 | `6.18.x/vendor-0024-phy-cix-add-audited-usbdp-combo-phy.patch` | — |
+| 6.18 | `6.18.x/vendor-0025-usb-cdns3-add-audited-sky1-platform-support.patch` | — |
+| 7.3 | `7.3.x/vendor-0025-usb-cdns3-add-audited-sky1-platform-support.patch` | — |
+| 7.3 | `vendor-0026-usb-typec-rts5453-add-audited-driver.patch` | — |
+| 6.18 | `6.18.x/vendor-0026-usb-typec-rts5453-add-audited-driver.patch` | — |
+| 6.18 | `6.18.x/vendor-0027-soc-cix-arbitrate-acpi-usb-models.patch` | — |
+| 7.3 | `7.3.x/vendor-0027-soc-cix-arbitrate-acpi-usb-models.patch` | — |
+| 6.18 | `6.18.x/vendor-0029-usb-cdns3-propagate-role-pm-errors.patch` | — |
 | 6.18 | `6.18.x/60010-usb-cdns3-sky1-declare-phy-dependency.patch` | — |
 | 7.3 | `60010-usb-cdns3-sky1-declare-phy-dependency.patch` | — |
-| 7.3 | `60020-usb-cdns3-fix-resume-order-and-v2-marker.patch` | — |
-| 6.18 | `6.18.x/60020-usb-cdnsp-fix-resume-order-and-v2-marker.patch` | — |
+| 7.3 | `60020-usb-cadence-fix-resume-order-and-v2-marker.patch` | — |
+| 6.18 | `6.18.x/60020-usb-cadence-fix-resume-order-and-v2-marker.patch` | — |
 | 7.3 | `60030-usb-cdns3-retain-phy-ownership-on-unwind-failure.patch` | — |
 | 6.18 | `6.18.x/60040-usb-cdns3-propagate-phy-mode-errors.patch` | — |
 | 7.3 | `60040-usb-cdns3-propagate-phy-mode-errors.patch` | — |
@@ -404,9 +404,9 @@ fails. Actual PCIe translation depends on the firmware's IORT mappings.
 | 6.18 | `vendor:00301-PCI-cadence-Add-module-support-for-platform-controll.patch` | — |
 | 6.18 | `vendor:00302-PCI-cadence-Split-PCIe-controller-header-file.patch` | — |
 | 6.18 | `vendor:00303-PCI-cadence-Move-PCIe-RP-common-functions-to-a-separ.patch` | — |
-| 6.18 | `6.18.x/00304-pci-cadence-add-hpa-host-support.patch` | — |
+| 6.18 | `6.18.x/vendor-00304-pci-cadence-add-hpa-host-support.patch` | — |
 | 6.18 | `vendor:00305-PCI-sky1-Add-PCIe-host-support-for-CIX-Sky1.patch` | — |
-| 6.18 | `6.18.x/00307-pci-sky1-fix-ecam-cleanup-on-probe-failure.patch` | — |
+| 6.18 | `6.18.x/vendor-00307-pci-sky1-fix-ecam-cleanup-on-probe-failure.patch` | — |
 | 6.18 | `6.18.x/40046-acpi-demote-cix-sky1-ecam-duplicate-reservations.patch` | — |
 | 7.3 | `7.3.x/40046-acpi-demote-cix-sky1-ecam-duplicate-reservations.patch` | — |
 | 6.18 | `6.18.x/40070-soc-cix-arbitrate-acpi-pcie-models.patch` | — |
@@ -416,7 +416,7 @@ fails. Actual PCIe translation depends on the firmware's IORT mappings.
 | 6.18 | `6.18.x/40093-pci-cix-enable-root-port-io-window-assignment.patch` | — |
 | 6.18 | `6.18.x/40095-pci-sky1-teardown-root-bus-and-link.patch` | — |
 | 7.3 | `7.3.x/40095-pci-sky1-teardown-root-bus-and-link.patch` | — |
-| 6.18 | `6.18.x/80070-6.18.65-pci-disable-aspm-for-sky1-smmu-faulting-endpoints.patch` | — |
+| 6.18 | `6.18.x/80070-pci-disable-aspm-for-sky1-smmu-faulting-endpoints.patch` | — |
 | 7.3 | `7.3.x/80070-pci-disable-aspm-for-sky1-smmu-faulting-endpoints.patch` | — |
 | 7.3 | `7.3.x/80080-iommu-arm-smmu-v3-fix-duplicate-stream-cleanup.patch` | — |
 
@@ -444,14 +444,14 @@ The Linux bridge reports its missing netfilter hook on first use.
 | 7.3 | `50030-net-bridge-warn-for-missing-netfilter-on-first-device.patch` | — |
 | 6.18 | `6.18.x/50030-net-bridge-warn-for-missing-netfilter-on-first-device.patch` | — |
 | All | `80000-pci-rtl8126-disable-unreadable-vpd-quietly.patch` | — |
-| 6.18 | `6.18.x/80010-6.18.67-rtw89-disable-hw-rfkill-polling-on-orion-o6.patch` | — |
-| 7.3 | `7.3.x/80010-7.3.8-rtw89-disable-hw-rfkill-polling-on-orion-o6.patch` | — |
+| 6.18 | `6.18.x/80010-rtw89-disable-hw-rfkill-polling-on-orion-o6.patch` | — |
+| 7.3 | `7.3.x/80010-rtw89-disable-hw-rfkill-polling-on-orion-o6.patch` | — |
 | All | `80015-bluetooth-btrtl-return-register-read-error.patch` | — |
 | 6.18 | `6.18.x/80020-rtw89-check-acpi-dsm-before-evaluating.patch` | — |
 | 7.3 | `80020-rtw89-check-acpi-dsm-before-evaluating.patch` | — |
 | 6.18.68 | `6.18.x/80021-rtw89-use-only-mmio.patch` | — |
 | 7.3.9 | `7.3.x/80021-rtw89-use-only-mmio.patch` | — |
-| 6.18 | `6.18.x/80025-6.18.66-cadence-macb-add-sky1-firmware-matches.patch` | — |
+| 6.18 | `6.18.x/80025-cadence-macb-add-sky1-firmware-matches.patch` | — |
 | 7.3 | `7.3.x/80025-cadence-macb-add-sky1-firmware-matches.patch` | — |
 | 6.18 | `6.18.x/80030-net-realtek-import-r8126-driver.patch` | — |
 | 7.3 | `80030-net-realtek-import-r8126-driver.patch` | — |
@@ -477,10 +477,10 @@ ACE-Lite signalling separately when the GPU supports it.
 
 | Version | Patch file | USE condition |
 | --- | --- | --- |
-| 6.18.67 | `6.18.x/0011-6.18.66-drm-panthor-add-sky1-acpi-support.patch` | — |
-| 6.18.68 | `6.18.x/0011-6.18.68-drm-panthor-add-sky1-acpi-support.patch` | — |
-| 7.3.9 | `7.3.x/0011-7.3.9-drm-panthor-add-sky1-acpi-support.patch` | — |
-| 7.3.8 | `7.3.x/0011-drm-panthor-add-sky1-acpi-support.patch` | — |
+| 6.18.67 | `6.18.x/vendor-0011-drm-panthor-add-sky1-acpi-support.patch` | — |
+| 6.18.68 | `6.18.x/vendor-0011-6.18.68-drm-panthor-add-sky1-acpi-support.patch` | — |
+| 7.3.9 | `7.3.x/vendor-0011-7.3.9-drm-panthor-add-sky1-acpi-support.patch` | — |
+| 7.3.8 | `7.3.x/vendor-0011-drm-panthor-add-sky1-acpi-support.patch` | — |
 | 6.18.68 | `6.18.x/70200-6.18.68-drm-panthor-declare-scmi-perf-softdep.patch` | — |
 | 7.3.9 | `7.3.x/70200-7.3.9-drm-panthor-declare-scmi-perf-softdep.patch` | — |
 | 6.18.67 | `6.18.x/70200-drm-panthor-declare-scmi-perf-softdep.patch` | — |
@@ -509,7 +509,7 @@ before teardown.
 | Version | Patch file | USE condition |
 | --- | --- | --- |
 | All | `vendor:00100-drm-add-cix-linlon-dp-driver.patch` | — |
-| 7.3 | `7.3.x/00101-drm-linlondp-merge-updates-from-26q2.patch` | — |
+| 7.3 | `7.3.x/vendor-00101-drm-linlondp-merge-updates-from-26q2.patch` | — |
 | 6.18 | `vendor:00101-drm-linlondp-merge-updates-from-26q2.patch` | — |
 | 6.18 | `vendor:00102-drm-widen-plane-mask-to-64-bits.patch` | — |
 | All | `vendor:0043-DPTSW-19618-linlon-dp-Set-AFBC-32x8-to-the-highest-p.patch` | — |
@@ -521,7 +521,7 @@ before teardown.
 | All | `vendor:1006-drm-panel-add-fwnode_drm_find_panel.patch` | — |
 | All | `vendor:1007-fix-26q2-linlondp-for-mainline.patch` | — |
 | 7.3 | `vendor:1008-linlondp-add-api-fix-up-to-v7.1.patch` | — |
-| 7.3 | `7.3.x/1009-drm-cix-fix-build-warnings.patch` | — |
+| 7.3 | `7.3.x/vendor-1008-10-drm-cix-fix-build-warnings.patch` | — |
 | 6.18 | `vendor:1009-linlondp-fix-WERROR.patch` | — |
 | All | `70020-drm-cix-gate-virtual-encoder-build.patch` | — |
 | 6.18 | `6.18.x/70030-drm-cix-dptx-make-extra-stream-clocks-optional.patch` | — |
@@ -591,17 +591,17 @@ shared payloads and UART DMA remain unavailable on Sky1.
 
 | Version | Patch file | USE condition |
 | --- | --- | --- |
-| 6.18 | `6.18.x/0016-dma-arm-dma350-add-audited-cix-support.patch` | — |
-| 7.3 | `7.3.x/0016-dma-arm-dma350-add-audited-cix-support.patch` | — |
-| 6.18 | `6.18.x/30215-dmaengine-arm-dma350-handle-reset-failure-on-suspend.patch` | — |
-| 7.3 | `7.3.x/30215-dmaengine-arm-dma350-handle-reset-failure-on-suspend.patch` | — |
-| All | `30216-dmaengine-arm-dma350-report-submitted-cookies.patch` | — |
-| All | `30217-dmaengine-arm-dma350-serialize-stop-and-interrupts.patch` | — |
-| All | `30218-dmaengine-arm-dma350-preserve-terminal-errors.patch` | — |
-| All | `30219-dmaengine-arm-dma350-recognize-finite-transfer-completion.patch` | — |
-| All | `30220-dmaengine-arm-dma350-reject-work-on-quarantined-channels.patch` | — |
-| All | `30221-dmaengine-arm-dma350-arm-interrupts-for-fresh-direct-commands.patch` | — |
-| All | `30222-dmaengine-arm-dma350-drain-callbacks-after-final-stop.patch` | — |
+| 6.18 | `6.18.x/vendor-0016-dma-arm-dma350-add-audited-cix-support.patch` | — |
+| 7.3 | `7.3.x/vendor-0016-dma-arm-dma350-add-audited-cix-support.patch` | — |
+| 6.18 | `6.18.x/30230-dmaengine-arm-dma350-handle-reset-failure-on-suspend.patch` | — |
+| 7.3 | `7.3.x/30230-dmaengine-arm-dma350-handle-reset-failure-on-suspend.patch` | — |
+| All | `30235-dmaengine-arm-dma350-report-submitted-cookies.patch` | — |
+| All | `30240-dmaengine-arm-dma350-serialize-stop-and-interrupts.patch` | — |
+| All | `30245-dmaengine-arm-dma350-preserve-terminal-errors.patch` | — |
+| All | `30250-dmaengine-arm-dma350-recognize-finite-transfer-completion.patch` | — |
+| All | `30255-dmaengine-arm-dma350-reject-work-on-quarantined-channels.patch` | — |
+| All | `30260-dmaengine-arm-dma350-arm-interrupts-for-fresh-direct-commands.patch` | — |
+| All | `30265-dmaengine-arm-dma350-drain-callbacks-after-final-stop.patch` | — |
 | 6.18.68 | `6.18.x/73067-6.18.68-dmaengine-retain-unquiesced-sky1-pcm-payloads.patch` | — |
 | 7.3.9 | `7.3.x/73067-7.3.9-dmaengine-retain-unquiesced-sky1-pcm-payloads.patch` | — |
 | 6.18.67 | `6.18.x/73067-dmaengine-retain-unquiesced-sky1-pcm-payloads.patch` | — |
@@ -626,16 +626,16 @@ avoid disabling an active peer.
 
 | Version | Patch file | USE condition |
 | --- | --- | --- |
-| 6.18.67 | `6.18.x/0013-6.18.67-sound-hda-cix-add-audited-sky1-support.patch` | — |
-| 6.18.68 | `6.18.x/0013-6.18.68-sound-hda-cix-add-audited-sky1-support.patch` | — |
-| 7.3.8 | `7.3.x/0013-7.3.8-sound-hda-cix-add-audited-sky1-support.patch` | — |
-| 7.3.9 | `7.3.x/0013-7.3.9-sound-hda-cix-add-audited-sky1-support.patch` | — |
-| 7.3 | `7.3.x/0022-sound-soc-add-cix-soc-support.patch` | — |
-| 6.18 | `6.18.x/0022-sound-soc-cix-retain-platform-base.patch` | — |
-| 6.18.67 | `6.18.x/0071-6.18.66-alsa-hda-realtek-fix-cix-board-verb-order.patch` | — |
-| 6.18.68 | `6.18.x/0071-6.18.68-alsa-hda-realtek-fix-cix-board-verb-order.patch` | — |
-| 7.3.9 | `7.3.x/0071-7.3.9-alsa-hda-realtek-split-orapi-6p-amp-verbs.patch` | — |
-| 7.3.8 | `7.3.x/0071-alsa-hda-realtek-split-orapi-6p-amp-verbs.patch` | — |
+| 6.18.67 | `6.18.x/vendor-0013-sound-hda-cix-add-audited-sky1-support.patch` | — |
+| 6.18.68 | `6.18.x/vendor-0013-6.18.68-sound-hda-cix-add-audited-sky1-support.patch` | — |
+| 7.3.8 | `7.3.x/vendor-0013-sound-hda-cix-add-audited-sky1-support.patch` | — |
+| 7.3.9 | `7.3.x/vendor-0013-7.3.9-sound-hda-cix-add-audited-sky1-support.patch` | — |
+| 7.3 | `7.3.x/vendor-0022-sound-soc-add-cix-soc-support.patch` | — |
+| 6.18 | `6.18.x/vendor-0022-sound-soc-cix-retain-platform-base.patch` | — |
+| 6.18.67 | `6.18.x/vendor-0071-alsa-hda-realtek-fix-cix-board-verb-order.patch` | — |
+| 6.18.68 | `6.18.x/vendor-0071-6.18.68-alsa-hda-realtek-fix-cix-board-verb-order.patch` | — |
+| 7.3.9 | `7.3.x/vendor-0071-7.3.9-alsa-hda-realtek-split-orapi-6p-amp-verbs.patch` | — |
+| 7.3.8 | `7.3.x/vendor-0071-alsa-hda-realtek-split-orapi-6p-amp-verbs.patch` | — |
 | 6.18 | `6.18.x/73050-sound-soc-cix-harden-audio-paths.patch` | — |
 | 7.3 | `73050-sound-soc-cix-harden-audio-paths.patch` | — |
 | 6.18 | `6.18.x/73060-sound-cix-declare-runtime-provider-dependencies.patch` | — |
@@ -669,10 +669,10 @@ stays at 4 KiB even on a large-page kernel.
 
 | Version | Patch file | USE condition |
 | --- | --- | --- |
-| 6.18 | `6.18.x/0009-remoteproc-cix-sky1-add-audited-hifi5-support.patch` | — |
-| 7.3 | `7.3.x/0009-remoteproc-cix-sky1-add-audited-hifi5-support.patch` | — |
-| 7.3 | `7.3.x/0021-sound-soc-cix-sky1-add-audited-sof-support.patch` | — |
-| 7.3 | `0023-sound-sof-clean-up-debugfs-lifetime.patch` | — |
+| 6.18 | `6.18.x/vendor-0009-remoteproc-cix-sky1-add-audited-hifi5-support.patch` | — |
+| 7.3 | `7.3.x/vendor-0009-remoteproc-cix-sky1-add-audited-hifi5-support.patch` | — |
+| 7.3 | `7.3.x/vendor-0021-sound-soc-cix-sky1-add-audited-sof-support.patch` | — |
+| 7.3 | `vendor-0023-sound-sof-clean-up-debugfs-lifetime.patch` | — |
 | All | `90219-arm64-add-orion-o6-hifi5-ownership-policy.patch` | — |
 | 6.18.68 | `6.18.x/90220-6.18.68-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch` | — |
 | 7.3.9 | `7.3.x/90220-7.3.9-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch` | — |
@@ -816,12 +816,16 @@ the chosen policy. Loading the driver alone leaves DDR policy unchanged.
 
 ## Patch numbers
 
-Numbers group related changes for maintenance. The complete filename
-identifies each patch, including any version-specific changes in context.
+A stable number identifies the same logical change across kernel series.
+The ebuild determines the application phase and order. Local numbers use five digits.
+Vendor-relative IDs retain their established spelling; they do not determine
+application order. A point-release qualifier is the first affected kernel
+version, used only while an older variant has a retained consumer. Alphabetic
+number suffixes are not used. The 74000-79999 range is reserved for future use.
 
 | Range | Area |
 | --- | --- |
-| `0000`-`0999` | replacements at the corresponding CIX/vendor queue position |
+| `vendor-` | Vendor-sequence replacements and associated insertions; optional two-digit numeric insertion slot |
 | `10000`-`19999` | architecture, boot, and core diagnostics |
 | `20000`-`29999` | CPU, Kconfig, compiler, and section lifetime |
 | `30000`-`39999` | ACPI, firmware, SCMI, clocks, reset, and power policy |
@@ -835,3 +839,4 @@ identifies each patch, including any version-specific changes in context.
 | `73000`-`73999` | HDA and ASoC audio |
 | `80000`-`89999` | networking and PCIe policy |
 | `90000`-`98999` | CIX SoC, board profiles, diagnostics, and platform hwmon |
+| `99000`-`99999` | Temporary or explicitly experimental changes |

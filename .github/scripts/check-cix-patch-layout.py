@@ -15,13 +15,159 @@ GIT_EXTENDED_HEADERS = (
     b'similarity index ', b'dissimilarity index ',
 )
 SERIES_DIR = re.compile(r'(\d+\.\d+)\.x')
-VERSION_QUALIFIER = re.compile(r'(?:\d+|linux)-(\d+\.\d+\.\d+)-')
 PROFILE_PATCHES = (
     (re.compile(r'100(?:50|70)-experimental-'), 'experimental'),
     (re.compile(r'90050-arm64-cix-add-radxa-orion-board-profiles\.patch$'), 'radxa-menu'),
 )
 MANIFEST_DIRS = {'AUX': PACKAGE / 'files', 'EBUILD': PACKAGE, 'MISC': PACKAGE}
 MANIFEST_HASHES = {'BLAKE2B': 'blake2b', 'SHA512': 'sha512'}
+
+
+# Ordinary IDs are five digits. The 74000-79999 band is not allocated yet.
+# Vendor IDs are a separate namespace: preserve the vendor-relative spelling
+# (including leading zeroes), with optional numeric insertion slots.
+PATCH_NAME = re.compile(
+    r'(?:(?P<local>[1-9][0-9]{4})|'
+    r'vendor-(?P<vendor>[0-9]{4,5})(?:-(?P<slot>[0-9]{2}))?)'
+    r'(?:-(?P<boundary>[0-9]+\.[0-9]+\.[0-9]+))?'
+    r'-(?P<description>[A-Za-z][A-Za-z0-9_.+-]*)\.patch\Z'
+)
+ORDERED_ARRAY = re.compile(r'^\s*(?:local\s+(?:-a\s+)?)?(PATCHES|CIX_CORE_PATCHES|post_vendor_patches)\s*=\(')
+
+
+def patch_key(match):
+    """Stable logical ID; vendor-relative positions have their own namespace."""
+    if match['local']:
+        return ('local', int(match['local']))
+    return ('vendor', match['vendor'], match['slot'] or '')
+
+
+def profile_variant(match):
+    # The existing core array substitutions are mutually exclusive. Do not
+    # generalise arbitrary USE conditions into proof of mutual exclusion.
+    return (match['local'] in ('10050', '10070')
+            and match['description'].startswith('experimental-'))
+
+
+def description(match):
+    value = match['description']
+    return value.removeprefix('experimental-') if profile_variant(match) else value
+
+
+def check_patch_names(repo, aux):
+    names = {}
+    for ref, path in sorted(aux.items()):
+        if ref.suffix != '.patch':
+            continue
+        match = PATCH_NAME.fullmatch(ref.name)
+        if not match:
+            repo.fail(path, 1, 'patch filename must be NNNNN[-version]-description.patch '
+                      'or vendor-NNNN[N][-NN][-version]-description.patch; no alphabetic numeric suffixes')
+            continue
+        if match['local'] and 74000 <= int(match['local']) <= 79999:
+            repo.fail(path, 1, 'patch number is in the unallocated 74000-79999 range')
+        if match['slot'] == '00':
+            repo.fail(path, 1, 'vendor insertion slot must be 01-99')
+        series = SERIES_DIR.fullmatch(ref.parts[0]) if len(ref.parts) == 2 else None
+        if len(ref.parts) != 1 and not series:
+            repo.fail(path, 1, 'patch placement must be files/ or files/<major>.<minor>.x/')
+        if match['boundary'] and (not series or version(match['boundary'])[:2] != version(series[1])):
+            repo.fail(path, 1, 'kernel-version qualifier must match its series directory')
+        names[str(ref)] = match
+
+    # The same ordinary number must retain a common description across series.
+    # Use a subsystem-level description if implementation names differ.
+    labels = {}
+    for ref, match in names.items():
+        if match['local']:
+            labels.setdefault(patch_key(match), {}).setdefault(description(match), []).append(ref)
+    for key, alternatives in labels.items():
+        if len(alternatives) > 1:
+            repo.fail(PACKAGE / 'files' / next(iter(alternatives.values()))[0], 1,
+                      f'inconsistent descriptions for logical ID {key[1]}: ' + '; '.join(sorted(alternatives)))
+
+    by_ebuild = {}
+    consumers = {}
+    for path, line_no, ref, _ in repo.references:
+        if ref not in names:
+            continue
+        by_ebuild.setdefault(path, []).append((line_no, ref))
+        v, line, _ = repo.ebuilds[path]
+        consumers.setdefault(ref, set()).add((line, version(v.partition('-r')[0])))
+
+    for path, refs in by_ebuild.items():
+        # Same number is legal across versions, or for the two explicit
+        # experimental substitutions. It must not identify two co-applied patches.
+        seen = {}
+        for line_no, ref in refs:
+            match = names[ref]
+            key = patch_key(match)
+            for other in seen.get(key, ()):
+                if other == ref:
+                    continue
+                previous = names[other]
+                if (profile_variant(match) != profile_variant(previous)
+                        and description(match) == description(previous)
+                        and match['boundary'] == previous['boundary']):
+                    continue
+                repo.fail(path, line_no, f'duplicate logical patch ID: {other}, {ref}')
+            seen.setdefault(key, set()).add(ref)
+            if match['boundary']:
+                v = repo.ebuilds[path][0].partition('-r')[0]
+                if version(v) < version(match['boundary']):
+                    repo.fail(path, line_no, f'{ref}: filename suggests applicability from {match["boundary"]}')
+
+        # These arrays are separate application phases. Vendor archive case
+        # arms are deliberately not numerically sorted; their dependencies and
+        # original vendor order remain authoritative.
+        array = None
+        previous = None
+        array_refs = {}
+        for line_no, ref in refs:
+            array_refs.setdefault(line_no, []).append(ref)
+        for line_no, line in enumerate(repo.read(path).splitlines(), 1):
+            line = re.split(r'(?:^|\s)#', line, maxsplit=1)[0]
+            start = ORDERED_ARRAY.match(line)
+            if start:
+                array, previous = start[1], None
+            if array:
+                for ref in array_refs.get(line_no, ()):
+                    match = names[ref]
+                    if not match['local']:
+                        repo.fail(path, line_no, f'{array}: vendor-relative patch in ordinary array: {ref}')
+                        continue
+                    number = int(match['local'])
+                    if previous and number <= previous[0]:
+                        repo.fail(path, line_no, f'{array}: patch IDs must increase: {previous[1]}, {ref}')
+                    previous = (number, ref)
+                # The maintained ebuild arrays contain literal patch paths.
+                if re.search(r'\)\s*$', line):
+                    array, previous = None, None
+
+    # A point-version suffix exists only to select a newer alternative while
+    # a genuinely older consumer in that same series remains supported.
+    for ref, match in names.items():
+        if not match['boundary']:
+            continue
+        if not consumers.get(ref):
+            repo.fail(PACKAGE / 'files' / ref, 1, 'version-qualified patch has no retained consumer')
+        boundary = version(match['boundary'])
+        series = '.'.join(match['boundary'].split('.')[:2])
+        older_variants = [
+            other for other, previous in names.items()
+            if other != ref and patch_key(previous) == patch_key(match)
+            and description(previous) == description(match)
+            and profile_variant(previous) == profile_variant(match)
+            and (not previous['boundary'] or version(previous['boundary']) < boundary)
+        ]
+        if not any(line == series and v < boundary for other in older_variants
+                   for line, v in consumers.get(other, ())):
+            repo.fail(PACKAGE / 'files' / ref, 1,
+                      'redundant kernel-version qualifier: no retained older consumer of another variant')
+        for other in older_variants:
+            if any(line == series and v >= boundary for line, v in consumers.get(other, ())):
+                repo.fail(PACKAGE / 'files' / other, 1,
+                          f'older patch variant selected after boundary {match["boundary"]}: {ref}')
 
 
 def check_git_index_headers(repo, path, data):
@@ -103,6 +249,7 @@ def check(repo):
     expected.update(('EBUILD', p.name) for p in repo.paths
                     if p.parent == PACKAGE and p.suffix == '.ebuild')
     check_manifest(repo, expected)
+    check_patch_names(repo, aux)
     for path in sorted(repo.paths):
         if path.is_relative_to('sys-kernel/cix-headers/files') and path.suffix == '.patch':
             check_git_index_headers(repo, path, (repo.root / path).read_bytes())
@@ -128,16 +275,11 @@ def check(repo):
                 or flag not in {item.lstrip('+-') for item in values['IUSE'].split()}
             ):
                 repo.fail(path, number, f'{ref}: expected explicit use {flag} selection and IUSE')
-        boundary = VERSION_QUALIFIER.match(relative.name)
-        if boundary and version(v.partition('-r')[0]) < version(boundary[1]):
-            repo.advise(path, number, f'{ref}: filename suggests applicability from {boundary[1]}')
 
     hashes = {}
     for ref, path in sorted(aux.items()):
         if path.suffix != '.patch' or not (repo.root / path).is_file():
             continue
-        if len(ref.parts) > 1 and (not SERIES_DIR.fullmatch(ref.parts[0]) or len(ref.parts) != 2):
-            repo.advise(path, 1, 'usual patch placement is files/ or files/<major>.<minor>.x/')
         data = (repo.root / path).read_bytes()
         check_git_index_headers(repo, path, data)
         hashes.setdefault(hashlib.sha256(data).digest(), []).append(str(ref))

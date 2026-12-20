@@ -86,13 +86,12 @@ sha256sum "$scratch"/distfiles/* > "$evidence/distfiles.sha256"
 # Retain hashes of effective USB sources, Kconfig and Makefiles as well.
 (cd "$source_dir"; find drivers/usb/cdns3 drivers/phy/cix -type f -print0 |
 	LC_ALL=C sort -z | xargs -0 sha256sum) > "$evidence/effective-usb.sha256"
-python3 - "$evidence/patch-order.tsv" "$controller" <<'PY'
+python3 - "$evidence/patch-order.tsv" <<'PY'
 import csv
 import sys
 with open(sys.argv[1]) as stream:
     rows = list(csv.DictReader(stream, delimiter='\t'))
-controller = sys.argv[2]
-name = f'60020-usb-{controller}-fix-resume-order-and-v2-marker.patch'
+name = '60020-usb-cadence-fix-resume-order-and-v2-marker.patch'
 indices = [i for i, row in enumerate(rows) if row['basename'] == name]
 if len(indices) != 1 or indices[0] == 0 or not rows[indices[0]-1]['basename'].startswith('60010-'):
     raise SystemExit('60020 missing, duplicated, or not immediately after 60010')

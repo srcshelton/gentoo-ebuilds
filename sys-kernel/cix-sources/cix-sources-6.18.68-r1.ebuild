@@ -60,9 +60,9 @@ BDEPEND="
 "
 
 PATCHES=(
-	"${FILESDIR}"/6.18.x/linux-clk-composite-export-devm-pdata-helper.patch
-	"${FILESDIR}"/6.18.x/linux-6.18.68-cifs-fix-softdep-declarations.patch
-	"${FILESDIR}"/linux-rtc-efi-restore-verified-wakeup-alarm.patch
+	"${FILESDIR}"/6.18.x/30010-clk-composite-export-devm-pdata-helper.patch
+	"${FILESDIR}"/6.18.x/50010-6.18.68-cifs-fix-softdep-declarations.patch
+	"${FILESDIR}"/50020-rtc-efi-restore-verified-wakeup-alarm.patch
 )
 
 # Applied explicitly between vendor replacements and the post-vendor series.
@@ -101,7 +101,7 @@ src_prepare() {
 			0001-mailbox-add-acpi-support-to-cix-mailbox-driver.patch)
 				# Retain both firmware property encodings, propagate transfer
 				# errors, balance module lifetime and avoid the SCMI shmem prefix.
-				eapply "${FILESDIR}"/6.18.x/0001-mailbox-cix-add-audited-acpi-support.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0001-mailbox-cix-add-audited-acpi-support.patch || die
 				return
 				;;
 			0034-mailbox-cix-set-IRQF_NO_SUSPEND-for-STR.patch)
@@ -112,25 +112,25 @@ src_prepare() {
 				# Replace the vendor SCMI fwnode conversion with balanced
 				# mailbox, protocol-child, transport and shared-memory ownership.
 				# The audited path already follows stable fwnode lifetime rules.
-				eapply "${FILESDIR}"/6.18.x/0003-6.18.67-firmware-arm-scmi-add-audited-acpi-support.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0003-firmware-arm-scmi-add-audited-acpi-support.patch || die
 				return
 				;;
 			0002-acpi-Add-a-property-reference-count-interface.patch)
 				# Resolve only deployed CIX graph tuples after the canonical ACPI
 				# graph parser fails; do not alter generic reference parsing.
-				eapply "${FILESDIR}"/6.18.x/0002-acpi-cix-resolve-legacy-graph-references.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0002-acpi-cix-resolve-legacy-graph-references.patch || die
 				return
 				;;
 			0004-clk-clk-scmi-register-clkdev-for-acpi.patch)
 				# Publish complete CIX ACPI SCMI clock maps with supplier lifetime
 				# and CIX-scoped unused-clock handling.
-				eapply "${FILESDIR}"/6.18.x/0004-clk-scmi-add-audited-acpi-publication.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0004-clk-scmi-add-audited-acpi-publication.patch || die
 				return
 				;;
 			00050-dt-bindings-soc-cix-add-sky1-audss-cru-controller.patch)
 				# Vendor 0005 became 00050–00054. Install the audited clock,
 				# AUDSS and shared-syscon owners at the first family member.
-				eapply "${FILESDIR}"/6.18.x/0005-clk-cix-add-audited-sky1-support.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0005-clk-cix-add-audited-sky1-support.patch || die
 				return
 				;;
 			00051-clk-cix-add-sky1-audss-clock-controller.patch|\
@@ -144,7 +144,7 @@ src_prepare() {
 			00059-reset-add-cix-reset-driver.patch)
 				# Vendor 0006 became 00059–00063. Install the audited reset
 				# providers with shared regmaps and validated resets.
-				eapply "${FILESDIR}"/6.18.x/0006-reset-cix-add-audited-sky1-support.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0006-reset-cix-add-audited-sky1-support.patch || die
 				return
 				;;
 			00060-reset-cix-add-sky1-audss-auxiliary-reset-driver.patch|\
@@ -160,13 +160,13 @@ src_prepare() {
 				# balanced references and persistent namespace ownership. Resolve
 				# named ACPI IRQs through the same lazy path as indexed lookups.
 				# Keep persistent RSTL lookups for the retained 6.18 reset core.
-				eapply "${FILESDIR}"/6.18.x/0007-soc-cix-harden-acpi-resource-lookup-driver.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0007-soc-cix-harden-acpi-resource-lookup-driver.patch || die
 				return
 				;;
 			0008-pmdomain-add-acpi-support-to-cix-soc.patch)
 				# Attach ACPI SCMI performance domains through an owned, exact
 				# provider fwnode without leaking OF-only or early-init policy.
-				eapply "${FILESDIR}"/6.18.x/0008-pmdomain-add-audited-acpi-scmi-support.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0008-pmdomain-add-audited-acpi-scmi-support.patch || die
 				return
 				;;
 			0041-pmdomain-fix-dev_pm_domain_attach_by_name-for-sky1-m.patch)
@@ -183,32 +183,32 @@ src_prepare() {
 			0018-clk-clkdev-increase-clkdev-MAX_CON_ID-from-16-to-32.patch)
 				# Preserve firmware connection names up to the validated 32-byte
 				# CLKT/CLKA bound without changing the device-ID field.
-				eapply "${FILESDIR}"/6.18.x/0018-clk-clkdev-increase-clkdev-MAX_CON_ID-from-16-to-32.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0018-clk-clkdev-increase-clkdev-MAX_CON_ID-from-16-to-32.patch || die
 				return
 				;;
 			0025-usb-add-usb-cdns3-driver-for-cix-soc.patch)
 				# Preserve the Sky1 wrapper and CDNSP platform path with per-device
 				# state, balanced PHY/reset/clock ownership and retryable PM.
-				eapply "${FILESDIR}"/6.18.x/0025-usb-cdns3-add-audited-sky1-platform-support.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0025-usb-cdns3-add-audited-sky1-platform-support.patch || die
 				return
 				;;
 			0026-typec-add-rts5453-driver.patch)
 				# Keep RTS5453 functionality behind public Type-C providers,
 				# transactional routing and per-client shared IRQ ownership.
-				eapply "${FILESDIR}"/6.18.x/0026-usb-typec-rts5453-add-audited-driver.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0026-usb-typec-rts5453-add-audited-driver.patch || die
 				return
 				;;
 			0027-soc-add-cix-acpi-usb-scan-handler.patch)
 				# Prefer the generic PNP0D10 controller when firmware exposes
 				# duplicate models, while preserving the non-overlapping role
 				# companion and vendor-only firmware descriptions.
-				eapply "${FILESDIR}"/6.18.x/0027-soc-cix-arbitrate-acpi-usb-models.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0027-soc-cix-arbitrate-acpi-usb-models.patch || die
 				return
 				;;
 			0029-usb-cdns3-fix-spin-lock-issue-in-suspend-resume.patch)
 				# Keep sleepable resume outside the spinlock, propagate every role
 				# and platform PM error, and leave failed recovery retryable.
-				eapply "${FILESDIR}"/6.18.x/0029-usb-cdns3-propagate-role-pm-errors.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0029-usb-cdns3-propagate-role-pm-errors.patch || die
 				return
 				;;
 			0054-usb-cdns3-fix-TypeC-hotplug-enumerati-on-failure.patch|\
@@ -226,7 +226,7 @@ src_prepare() {
 			00131-ALSA-hda-core-add-addr_offset-field-for-bus-address-.patch)
 				# Consolidate the accepted HDA backports and CIX controller,
 				# prefer standard firmware DMA ranges, and harden PM/ownership.
-				eapply "${FILESDIR}"/6.18.x/0013-6.18.68-sound-hda-cix-add-audited-sky1-support.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0013-6.18.68-sound-hda-cix-add-audited-sky1-support.patch || die
 				return
 				;;
 			00132-ALSA-hda-add-CIX-IPBLOQ-HDA-controller-support.patch|\
@@ -243,13 +243,13 @@ src_prepare() {
 			0071-DPTSW-26459-ALSA-hda-realtek-suppress-auto-mic-on-CI.patch)
 				# Keep the no-auto-mic topology and adapt the ORAPI 6P
 				# codec verb ordering fix to the audited HDA source.
-				eapply "${FILESDIR}"/6.18.x/0071-6.18.68-alsa-hda-realtek-fix-cix-board-verb-order.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0071-6.18.68-alsa-hda-realtek-fix-cix-board-verb-order.patch || die
 				return
 				;;
 			0009-remoteproc-add-cix-dsp-remoteproc-driver.patch)
 				# Replace the vendor fixed-memory transport with the audited
 				# ACPI/DT owner adapted from the O6-qualified Linux 7.1 XAF path.
-				eapply "${FILESDIR}"/6.18.x/0009-remoteproc-cix-sky1-add-audited-hifi5-support.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0009-remoteproc-cix-sky1-add-audited-hifi5-support.patch || die
 				return
 				;;
 			0020-firmware-add-cix-dsp-ipc-driver.patch|\
@@ -262,7 +262,7 @@ src_prepare() {
 			00220-sound-soc-add-cix-soc-support.patch)
 				# Retain the 0022 ASoC base for the 73050/73060 hardening.
 				# The later DP codec fix already has an audited equivalent.
-				eapply "${FILESDIR}"/6.18.x/0022-sound-soc-cix-retain-platform-base.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0022-sound-soc-cix-retain-platform-base.patch || die
 				return
 				;;
 			00221-snd-soc-cix-fix-mainline.patch|\
@@ -273,7 +273,7 @@ src_prepare() {
 			0016-dma-arm-dma350-add-acpi-support-for-cix-soc.patch)
 				# Replace the vendor driver with bounded command construction,
 				# DMA-API-correct addressing and fail-safe channel ownership.
-				eapply "${FILESDIR}"/6.18.x/0016-dma-arm-dma350-add-audited-cix-support.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0016-dma-arm-dma350-add-audited-cix-support.patch || die
 				return
 				;;
 			00170-dma-str.patch)
@@ -284,18 +284,18 @@ src_prepare() {
 			0017-gpio-add-acpi-support-to-cadence-driver.patch)
 				# Preserve generic Cadence behavior while bounding Sky1 banks,
 				# serialising wake masks and making PM/SMC failures transactional.
-				eapply "${FILESDIR}"/6.18.x/0017-gpio-cadence-add-audited-cix-sky1-support.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0017-gpio-cadence-add-audited-cix-sky1-support.patch || die
 				return
 				;;
 			0019-i2c-add-acpi-support-for-cadence-driver.patch)
 				# Retain CIX ACPI enumeration with firmware-neutral properties,
 				# bounded clock/FIFO metadata and scoped clock-provider deferral.
-				eapply "${FILESDIR}"/6.18.x/0019-i2c-cadence-add-audited-acpi-support.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0019-i2c-cadence-add-audited-acpi-support.patch || die
 				return
 				;;
 			0011-drm-panthor-add-acpi-support-for-cix-p1.patch)
 				# Replace the vendor import at its stable logical position.
-				eapply "${FILESDIR}"/6.18.x/0011-6.18.68-drm-panthor-add-sky1-acpi-support.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0011-6.18.68-drm-panthor-add-sky1-acpi-support.patch || die
 				return
 				;;
 			0038-gpu-panthor-fix-suspend-resume-for-sky1.patch|\
@@ -307,13 +307,13 @@ src_prepare() {
 				# Keep the firmware-backed wake domain, but bound it to the
 				# TF-A SPI contract. Vendor 0012 retargets the unused
 				# syscore hooks already omitted by the audited driver.
-				eapply "${FILESDIR}"/6.18.x/0012-irqchip-cix-sky1-pdc-add-audited-wake-domain.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0012-irqchip-cix-sky1-pdc-add-audited-wake-domain.patch || die
 				return
 				;;
 			0024-phy-add-cix-phy-driver.patch)
 				# Retain only the audited CIXH2033 USB/DisplayPort combo PHY.
 				# The unrelated PCIe, USB2 and USB3 vendor PHYs remain deferred.
-				eapply "${FILESDIR}"/6.18.x/0024-phy-cix-add-audited-usbdp-combo-phy.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0024-phy-cix-add-audited-usbdp-combo-phy.patch || die
 				return
 				;;
 			0033-regulator-add-acpi-support.patch)
@@ -326,37 +326,37 @@ src_prepare() {
 			00485-pinctrl-sky1-add-acpi-support.patch)
 				# Add bounded firmware group parsing and module-safe pin-group
 				# publication without suppressing conflicting configurations.
-				eapply "${FILESDIR}"/6.18.x/0048-pinctrl-sky1-add-audited-acpi-support.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0048-pinctrl-sky1-add-audited-acpi-support.patch || die
 				return
 				;;
 			0044-pwm-sky1-check-pwm-state-before-enable-disable-clk-i.patch)
 				# Balance clock ownership independently from PWM output state and
 				# validate every hardware-programming conversion and bound.
-				eapply "${FILESDIR}"/6.18.x/0044-pwm-sky1-harden-lifecycle-and-state-validation.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0044-pwm-sky1-harden-lifecycle-and-state-validation.patch || die
 				return
 				;;
 			0067-PROJ031-2-backlight-pwm-backlight-add-acpi-support-f.patch)
 				# Keep firmware-node backlight parsing without raw ACPI notify
 				# lifetime hazards or hard-coded brightness policy.
-				eapply "${FILESDIR}"/0067-backlight-pwm-add-safe-firmware-node-support.patch || die
+				eapply "${FILESDIR}"/vendor-0067-backlight-pwm-add-safe-firmware-node-support.patch || die
 				return
 				;;
 			0060-ACPI-thermal-bind-devfreq-cooling-devices-via-devfre.patch)
 				# Preserve ACPI devfreq cooling discovery without exposing or
 				# guessing the private devfreq-cooling implementation layout.
-				eapply "${FILESDIR}"/6.18.x/0060-acpi-thermal-bind-devfreq-cooling-devices-safely.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-0060-acpi-thermal-bind-devfreq-cooling-devices-safely.patch || die
 				return
 				;;
 			00304-PCI-cadence-Add-support-for-High-Perf-Architecture-H.patch)
 				# Keep the audited 6.18.65 probe error and driver-data handling
 				# with the local HPA backport, including after the context refresh.
-				eapply "${FILESDIR}"/6.18.x/00304-pci-cadence-add-hpa-host-support.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-00304-pci-cadence-add-hpa-host-support.patch || die
 				return
 				;;
 			00306-disable-acpi-pcie-devices.patch)
 				# Skip the duplicate disable policy, then retain the upstream
 				# ECAM cleanup at its lexical 00307 queue position.
-				eapply "${FILESDIR}"/6.18.x/00307-pci-sky1-fix-ecam-cleanup-on-probe-failure.patch || die
+				eapply "${FILESDIR}"/6.18.x/vendor-00307-pci-sky1-fix-ecam-cleanup-on-probe-failure.patch || die
 				return
 				;;
 			0030-disable-acpi-pcie-devices.patch|\
@@ -414,40 +414,40 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/20050-topology-has-missing-cpufreq-ref.patch
 		"${FILESDIR}"/20060-acpi-processor-clarify-ignore-ppc-module-parameter.patch
 		"${FILESDIR}"/6.18.x/20065-cacheinfo-share-global-firmware-ids-across-levels.patch
-		"${FILESDIR}"/6.18.x/30030-6.18.65-scmi-demote-unsupported-fastchannel-fallback.patch
+		"${FILESDIR}"/6.18.x/30030-scmi-demote-unsupported-fastchannel-fallback.patch
 		"${FILESDIR}"/30090-scmi-hwmon-do-not-use-of-thermal-zones-on-acpi.patch
-		"${FILESDIR}"/30124-acpi-check-orion-native-full-profile-tables.patch
-		"${FILESDIR}"/6.18.x/30125-6.18.65-acpi-table-upgrade-add-disable-and-exclude-options.patch
-		"${FILESDIR}"/6.18.x/30126-acpi-wire-orion-full-upgrade-guard.patch
-		"${FILESDIR}"/6.18.x/30126a-acpi-guard-orion-xhci-overlay.patch
-		"${FILESDIR}"/6.18.x/30126b-acpi-honor-orion-firmware-veto.patch
-		"${FILESDIR}"/30126c-acpi-check-orion-supplemental-native-namespace.patch
-		"${FILESDIR}"/6.18.x/30126d-acpi-wire-orion-supplemental-admission.patch
-		"${FILESDIR}"/30126e-acpi-validate-orion-native-cpu-topology.patch
-		"${FILESDIR}"/6.18.x/30126f-acpi-enforce-orion-topology-selection.patch
-		"${FILESDIR}"/6.18.x/30127-acpi-thermal-filter-orion-o6-ectz-zero-readings.patch
-		"${FILESDIR}"/6.18.x/30128-6.18.58-acpi-thermal-retain-downstream-improvements.patch
-		"${FILESDIR}"/6.18.x/30129-6.18.67-thermal-cix-add-safe-ipa-support.patch
-		"${FILESDIR}"/6.18.x/30129a-acpi-thermal-reject-sky1-unavailable-sensors.patch
-		"${FILESDIR}"/30130-acpi-scope-cix-scmi-sta-quirk.patch
-		"${FILESDIR}"/6.18.x/30131-clk-scmi-protect-sky1-critical-roots.patch
+		"${FILESDIR}"/30100-acpi-check-orion-native-full-profile-tables.patch
+		"${FILESDIR}"/6.18.x/30105-acpi-table-upgrade-add-disable-and-exclude-options.patch
+		"${FILESDIR}"/6.18.x/30110-acpi-wire-orion-full-upgrade-guard.patch
+		"${FILESDIR}"/6.18.x/30115-acpi-guard-orion-xhci-overlay.patch
+		"${FILESDIR}"/6.18.x/30120-acpi-honor-orion-firmware-veto.patch
+		"${FILESDIR}"/30125-acpi-check-orion-supplemental-native-namespace.patch
+		"${FILESDIR}"/6.18.x/30130-acpi-wire-orion-supplemental-admission.patch
+		"${FILESDIR}"/30135-acpi-validate-orion-native-cpu-topology.patch
+		"${FILESDIR}"/6.18.x/30140-acpi-enforce-orion-topology-selection.patch
+		"${FILESDIR}"/6.18.x/30145-acpi-thermal-filter-orion-o6-ectz-zero-readings.patch
+		"${FILESDIR}"/6.18.x/30150-acpi-thermal-retain-downstream-improvements.patch
+		"${FILESDIR}"/6.18.x/30155-thermal-cix-add-safe-ipa-support.patch
+		"${FILESDIR}"/6.18.x/30160-acpi-thermal-reject-sky1-unavailable-sensors.patch
+		"${FILESDIR}"/30165-acpi-scope-cix-scmi-sta-quirk.patch
+		"${FILESDIR}"/6.18.x/30170-clk-scmi-protect-sky1-critical-roots.patch
 		"${FILESDIR}"/6.18.x/30195-firmware-arm-scmi-use-rational-perf-frequency-conversion.patch
 		"${FILESDIR}"/6.18.x/30196-power-opp-accept-acpi-only-configurations.patch
 		"${FILESDIR}"/6.18.x/30200-pmdomain-read-provider-performance-state.patch
-		"${FILESDIR}"/6.18.x/30201-pmdomain-validate-acpi-onecell-references.patch
-		"${FILESDIR}"/6.18.x/30202-firmware-arm-scmi-scope-sky1-mailbox-timeout.patch
-		"${FILESDIR}"/6.18.x/30203-pmdomain-scmi-retain-perf-consumer-lifetime.patch
-		"${FILESDIR}"/30210-clk-cix-restore-audss-cru-context.patch
-		"${FILESDIR}"/6.18.x/30215-dmaengine-arm-dma350-handle-reset-failure-on-suspend.patch
-		"${FILESDIR}"/30216-dmaengine-arm-dma350-report-submitted-cookies.patch
-		"${FILESDIR}"/30217-dmaengine-arm-dma350-serialize-stop-and-interrupts.patch
-		"${FILESDIR}"/30218-dmaengine-arm-dma350-preserve-terminal-errors.patch
-		"${FILESDIR}"/30219-dmaengine-arm-dma350-recognize-finite-transfer-completion.patch
-		"${FILESDIR}"/30220-dmaengine-arm-dma350-reject-work-on-quarantined-channels.patch
-		"${FILESDIR}"/30221-dmaengine-arm-dma350-arm-interrupts-for-fresh-direct-commands.patch
-		"${FILESDIR}"/30222-dmaengine-arm-dma350-drain-callbacks-after-final-stop.patch
-		"${FILESDIR}"/6.18.x/30216-mailbox-cix-skip-shutdown-after-failed-startup.patch
-		"${FILESDIR}"/6.18.x/30220-mailbox-cix-reserve-only-the-SCMI-register-window.patch
+		"${FILESDIR}"/6.18.x/30205-pmdomain-validate-acpi-onecell-references.patch
+		"${FILESDIR}"/6.18.x/30210-firmware-arm-scmi-scope-sky1-mailbox-timeout.patch
+		"${FILESDIR}"/6.18.x/30215-pmdomain-scmi-retain-perf-consumer-lifetime.patch
+		"${FILESDIR}"/30220-clk-cix-restore-audss-cru-context.patch
+		"${FILESDIR}"/6.18.x/30230-dmaengine-arm-dma350-handle-reset-failure-on-suspend.patch
+		"${FILESDIR}"/30235-dmaengine-arm-dma350-report-submitted-cookies.patch
+		"${FILESDIR}"/30240-dmaengine-arm-dma350-serialize-stop-and-interrupts.patch
+		"${FILESDIR}"/30245-dmaengine-arm-dma350-preserve-terminal-errors.patch
+		"${FILESDIR}"/30250-dmaengine-arm-dma350-recognize-finite-transfer-completion.patch
+		"${FILESDIR}"/30255-dmaengine-arm-dma350-reject-work-on-quarantined-channels.patch
+		"${FILESDIR}"/30260-dmaengine-arm-dma350-arm-interrupts-for-fresh-direct-commands.patch
+		"${FILESDIR}"/30265-dmaengine-arm-dma350-drain-callbacks-after-final-stop.patch
+		"${FILESDIR}"/6.18.x/30270-mailbox-cix-skip-shutdown-after-failed-startup.patch
+		"${FILESDIR}"/6.18.x/30275-mailbox-cix-reserve-only-the-SCMI-register-window.patch
 		"${FILESDIR}"/6.18.x/40042-platform-acpi-resolve-named-irq-resources.patch
 		# CIX-QUESTIONED-PATCH: stock-firmware log demotion; upgraded DSDTs remove the duplicate.
 		"${FILESDIR}"/6.18.x/40046-acpi-demote-cix-sky1-ecam-duplicate-reservations.patch
@@ -462,7 +462,7 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/50060-6.18.68-watchdog-sbsa-gwdt-use-cix-sky1-refresh-value.patch
 		"${FILESDIR}"/6.18.x/50130-spi-cadence-add-audited-cix-acpi-support.patch
 		"${FILESDIR}"/6.18.x/60010-usb-cdns3-sky1-declare-phy-dependency.patch
-		"${FILESDIR}"/6.18.x/60020-usb-cdnsp-fix-resume-order-and-v2-marker.patch
+		"${FILESDIR}"/6.18.x/60020-usb-cadence-fix-resume-order-and-v2-marker.patch
 		"${FILESDIR}"/6.18.x/60040-usb-cdns3-propagate-phy-mode-errors.patch
 		"${FILESDIR}"/60050-usb-xhci-plat-add-acpi-cadence-stream-context-opt-in.patch
 		"${FILESDIR}"/6.18.x/60060-usb-cdns3-publish-role-switch-after-controller-setup.patch
@@ -546,11 +546,11 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/73069-dmaengine-own-private-sky1-memory-transfers.patch
 		"${FILESDIR}"/6.18.x/73070-alsa-hda-cix-configure-jack-polling.patch
 		"${FILESDIR}"/80000-pci-rtl8126-disable-unreadable-vpd-quietly.patch
-		"${FILESDIR}"/6.18.x/80010-6.18.67-rtw89-disable-hw-rfkill-polling-on-orion-o6.patch
+		"${FILESDIR}"/6.18.x/80010-rtw89-disable-hw-rfkill-polling-on-orion-o6.patch
 		"${FILESDIR}"/80015-bluetooth-btrtl-return-register-read-error.patch
 		"${FILESDIR}"/6.18.x/80020-rtw89-check-acpi-dsm-before-evaluating.patch
 		"${FILESDIR}"/6.18.x/80021-rtw89-use-only-mmio.patch
-		"${FILESDIR}"/6.18.x/80025-6.18.66-cadence-macb-add-sky1-firmware-matches.patch
+		"${FILESDIR}"/6.18.x/80025-cadence-macb-add-sky1-firmware-matches.patch
 		"${FILESDIR}"/6.18.x/80030-net-realtek-import-r8126-driver.patch
 		# CIX-QUESTIONED-PATCH: comment this entry to omit the CPU-affinity policy.
 		"${FILESDIR}"/80031-net-realtek-r8126-prefer-performance-core-irqs.patch
@@ -559,7 +559,7 @@ src_prepare() {
 		"${FILESDIR}"/80035-net-realtek-r8126-demote-routine-reset-message.patch
 		"${FILESDIR}"/80036-r8126-use-only-mmio.patch
 		"${FILESDIR}"/6.18.x/80037-r8169-use-only-mmio.patch
-		"${FILESDIR}"/6.18.x/80070-6.18.65-pci-disable-aspm-for-sky1-smmu-faulting-endpoints.patch
+		"${FILESDIR}"/6.18.x/80070-pci-disable-aspm-for-sky1-smmu-faulting-endpoints.patch
 		"${FILESDIR}"/6.18.x/90040-hwmon-cix-add-safe-acpi-fan-control.patch
 		"${FILESDIR}"/6.18.x/90045-cix-close-platform-driver-dependencies.patch
 	)
@@ -576,7 +576,7 @@ src_prepare() {
 	fi
 	eapply \
 		"${FILESDIR}"/6.18.x/90096-soc-cix-add-firmware-scratch-diagnostics.patch \
-		"${FILESDIR}"/6.18.x/90098-6.18.65-pstore-ramoops-parse-firmware-node-properties.patch || die
+		"${FILESDIR}"/6.18.x/90098-pstore-ramoops-parse-firmware-node-properties.patch || die
 	eapply "${FILESDIR}"/6.18.x/90210-drm-panthor-correct-sky1-acpi-dma-coherency.patch || die
 	eapply "${FILESDIR}"/90219-arm64-add-orion-o6-hifi5-ownership-policy.patch || die
 	eapply "${FILESDIR}"/6.18.x/90220-6.18.68-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch || die

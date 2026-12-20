@@ -121,7 +121,7 @@ class MetadataTests(unittest.TestCase):
             self.assertEqual(entry["npu_abi"], "separate")
             self.assertEqual(
                 entry["uapi_preimage_boundary"],
-                "0001-mailbox-cix-add-audited-acpi-support.patch",
+                "vendor-0001-mailbox-cix-add-audited-acpi-support.patch",
             )
             self.assertEqual(entry["ubuntu_config_seed"], "7.0")
             self.assertEqual(entry["ubuntu_config_artifact"], "cix-ubuntu-config-7.0")
