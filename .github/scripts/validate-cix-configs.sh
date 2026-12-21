@@ -131,7 +131,7 @@ reject_enabled_config() {
 }
 
 # MEDIA_SUBDRV_AUTOSELECT promotes I2C to built-in on Linux 6.18 even
-# when the media and board buckets are modular. Linux 7.3 preserves I2C's
+# when the media and board buckets are modular. Linux 7.4 preserves I2C's
 # modular state in the same configuration.
 profile_i2c_state() {
 	if [[ $1 == builtin || ${kernel_line} == 6.18 ]]; then
@@ -799,7 +799,7 @@ mpam_acpi_args=(--acpi-table-upgrade off)
 if [[ -s ${fw12_full_list} ]]; then
 	mpam_acpi_args=(--firmware 1.2 --acpi-table-upgrade dsdt)
 fi
-if [[ ${kernel_line} == 7.3 ]]; then
+if [[ ${kernel_line} == 7.4 ]]; then
 	build_dir=${build_root}/mpam-kconfig-o6-acpi
 	rm -rf -- "${build_dir}"
 	mkdir -p -- "${build_dir}"
@@ -1427,7 +1427,7 @@ done
 # toolchains so the normally dormant compressed-offload object is not hidden
 # by a successful CIX-only directory build.  Full package builds provide the
 # final vmlinux and module-link gates.
-if [[ ${kernel_line} == 7.3 ]]; then
+if [[ ${kernel_line} == 7.4 ]]; then
 	for compiler in clang gcc; do
 		if [[ ${compiler} == clang ]]; then
 			toolchain=(LLVM=1)
@@ -1454,7 +1454,7 @@ if [[ ${kernel_line} == 7.3 ]]; then
 			for object in \
 				sound/core/compress_offload.o \
 				sound/soc/soc-compress.o \
-				sound/soc/sof/compress.o \
+				sound/soc/sof/ipc3-compress.o \
 				sound/soc/sof/cix/cix-sky1.o \
 				sound/soc/sof/cix/cix-sky1-ipc3.o \
 				sound/soc/sof/cix/snd-sof-cix-sky1-nocodec.o; do
@@ -1567,7 +1567,7 @@ for preference in module builtin; do
 	done
 	if [[ ${preference} == module ]]; then
 		usb_sky1_module=()
-		if [[ ${kernel_line} == 7.3 ]]; then
+		if [[ ${kernel_line} == 7.4 ]]; then
 			usb_sky1_module=(drivers/usb/cdns3/cdns3-sky1.ko)
 		fi
 		# A directory target stops after the composite module object. Link the
@@ -1616,7 +1616,7 @@ for preference in module builtin; do
 		modinfo -F softdep \
 			"${build_dir}/sound/soc/cix/snd-soc-cdns-i2s-mc.ko" |
 			grep -Fx 'pre: arm_dma350 clk_sky1_audss reset_sky1_audss'
-		if [[ ${kernel_line} == 7.3 ]]; then
+		if [[ ${kernel_line} == 7.4 ]]; then
 			modinfo -F softdep \
 				"${build_dir}/sound/soc/cix/snd-soc-sky1-card.ko" |
 				grep -Fx 'pre: snd_soc_cdns_i2s_mc'
@@ -1700,7 +1700,7 @@ make -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 W=1 \
 # buildable beyond the drivers selected by maintained board profiles.
 build_dir=${build_root}/allmod
 usb_sky1_object=drivers/usb/cdns3/cdnsp-sky1.o
-if [[ ${kernel_line} == 7.3 ]]; then
+if [[ ${kernel_line} == 7.4 ]]; then
 	usb_sky1_object=drivers/usb/cdns3/cdns3-sky1.o
 fi
 make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 \
@@ -1722,7 +1722,7 @@ make -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 W=1 \
 	sound/soc/cix/
 
 # Context analysis is absent from Linux 6.18 and requires Clang 23 on Linux
-# 7.3. Keep the tree-wide switch
+# 7.4. Keep the tree-wide switch
 # disabled and opt only the objects in this explicit CIX-focused build into the
 # analysis. Generic DRM, media, ASoC, and OPP helpers currently emit known
 # cross-function false positives, so fail only when the primary diagnostic is
@@ -1733,7 +1733,7 @@ if [[ ${kernel_line} == 6.18 ]]; then
 			"${kernel_line}" >&2
 		exit 1
 	fi
-elif [[ ${kernel_line} == 7.3 ]]; then
+elif [[ ${kernel_line} == 7.4 ]]; then
 	[[ -x ${context_analysis_llvm}/clang ]] || {
 		printf 'error: Linux %s requires CIX_CONTEXT_ANALYSIS_LLVM\n' \
 			"${kernel_line}" >&2

@@ -471,7 +471,7 @@ jobs:
           set -euo pipefail
 
           case "${KERNEL_LINE}" in
-            7.3)
+            7.4)
               version=23.1.0-rc3
               sha256=85fda70d68d80d2c88408dbabc6fc98a5d1bbe722a1cabec6238d6b1de6d41a3
               ;;
@@ -522,7 +522,7 @@ jobs:
             --distdir "${distdir}" \
             "${KERNEL_EBUILD}" \
             "${uapi_preimage_dir}"
-          if [[ ${KERNEL_LINE} == 6.18 || ${KERNEL_LINE} == 7.3 ]]; then
+          if [[ ${KERNEL_LINE} == 6.18 || ${KERNEL_LINE} == 7.4 ]]; then
             python3 .github/scripts/cix-sources/test-linlondp-acpi-components.py "${source_dir}"
             python3 .github/scripts/test-cix-dpu-sequencing.py \
               --kernel-tree "${source_dir}" --work-dir "${work_root}/dpu-tests"
@@ -593,7 +593,7 @@ jobs:
           fi
 
           expected_uapi=()
-          if [[ ${KERNEL_LINE} == 7.3 ]]; then
+          if [[ ${KERNEL_LINE} == 7.4 ]]; then
             expected_uapi=(sys-kernel/cix-headers/files/7.1-cix-sof-topology-tokens.patch)
           fi
           .github/scripts/cix-sources/validate-cix-uapi.sh \
@@ -958,7 +958,7 @@ jobs:
           )
           # The Ubuntu seed predates the split of resctrl from the MPAM driver.
           # Building the filesystem leaves allocation policy to the administrator.
-          if [[ ${KERNEL_LINE} == 7.3 ]]; then
+          if [[ ${KERNEL_LINE} == 7.4 ]]; then
             kconfig_update_args+=(--mpam on)
           fi
           if grep -Fq -- '-arm64-preserve-orion-hifi5-aperture-compatibly.patch' "${KERNEL_EBUILD}"; then
@@ -1061,7 +1061,7 @@ jobs:
             fi
           done
 
-          if [[ ${KERNEL_LINE} == 7.3 ]]; then
+          if [[ ${KERNEL_LINE} == 7.4 ]]; then
             require_config 'CONFIG_ARM64_MPAM=y'
             require_config 'CONFIG_ACPI_MPAM=y'
             require_config 'CONFIG_ARM64_MPAM_DRIVER=y'
@@ -1076,7 +1076,7 @@ jobs:
 
           if grep -Fq -- '-arm64-preserve-orion-hifi5-aperture-compatibly.patch' "${KERNEL_EBUILD}"; then
             require_config 'CONFIG_CIX_DSP_RPROC=m'
-            if [[ ${KERNEL_LINE} == 7.3 ]]; then
+            if [[ ${KERNEL_LINE} == 7.4 ]]; then
               require_config 'CONFIG_CIX_HIFI5_FIRMWARE_XAF=y'
               reject_enabled_config SND_SOC_SOF_CIX_SKY1
             fi

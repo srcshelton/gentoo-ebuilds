@@ -62,14 +62,14 @@ class MetadataTests(unittest.TestCase):
             {"name": f"gentoo-sources-{version}.ebuild", "unused": "discard"}
             for version in (
                 "6.18.9-r9", "6.18.10", "6.18.10-r2", "6.18.10-r10", "7.1.13-r2", "7.1.13-r10",
-                "7.2.6", "7.2.5-r99", "6.1.200", "7.3.1",
+                "7.2.6", "7.2.5-r99", "6.1.200", "7.4.1",
             )
         ] + [{"name": "Manifest"}, {"name": "metadata.xml"}]
         compact = compact_gentoo_metadata(entries)
         self.assertEqual(compact, [
             {"name": "gentoo-sources-6.18.9-r9.ebuild"},
             {"name": "gentoo-sources-6.18.10-r10.ebuild"},
-            {"name": "gentoo-sources-7.3.1.ebuild"},
+            {"name": "gentoo-sources-7.4.1.ebuild"},
         ])
         self.assertEqual(compact_gentoo_metadata(list(reversed(entries))), compact)
         self.assertEqual(compact_gentoo_metadata(compact), compact)
@@ -77,7 +77,7 @@ class MetadataTests(unittest.TestCase):
             VERSIONS.gentoo_versions(entries),
             {
                 "6.18": {"6.18.9": "6.18.9-r9", "6.18.10": "6.18.10-r10"},
-                "7.3": {"7.3.1": "7.3.1"},
+                "7.4": {"7.4.1": "7.4.1"},
             },
         )
 
@@ -87,7 +87,7 @@ class MetadataTests(unittest.TestCase):
         versions = VERSIONS.local_versions(package)
         self.assertEqual(
             {entry["line"]: entry["version"] for entry in selected},
-            {line: versions[line] for line in ("6.18", "7.3")},
+            {line: versions[line] for line in ("6.18", "7.4")},
         )
         self.assertNotIn("7.2", versions)
         build = MATRIX.expand_build_matrix(selected)["include"]
@@ -98,7 +98,7 @@ class MetadataTests(unittest.TestCase):
         }), 16)
         self.assertEqual(MATRIX.expand_ubuntu_config_matrix(selected)["include"], [
             {"seed": "6.17", "artifact": "cix-ubuntu-config-6.17", "consumers": "6.18"},
-            {"seed": "7.0", "artifact": "cix-ubuntu-config-7.0", "consumers": "7.3"},
+            {"seed": "7.0", "artifact": "cix-ubuntu-config-7.0", "consumers": "7.4"},
         ])
         config_by_line = {entry["line"]: entry for entry in selected}
         for entry in build:
@@ -110,14 +110,14 @@ class MetadataTests(unittest.TestCase):
                                  entry["ubuntu_config_seed"] / "metadata.json")
             self.assertIn(entry["line"], metadata["consumer_lines"])
 
-    def test_7_3_release_inherits_retained_seed(self):
+    def test_7_4_inherits_seed_and_excludes_standby(self):
         with tempfile.TemporaryDirectory(prefix="cix-matrix-test-") as directory:
             package = Path(directory)
-            for version in ("6.18.62", "7.3.7", "7.3.6-r10"):
+            for version in ("6.18.62", "7.3.10", "7.4.7", "7.4.6-r10"):
                 (package / f"cix-sources-{version}.ebuild").touch()
             selected = MATRIX.select_ebuilds(package)
             entry = selected[-1]
-            self.assertEqual(entry["version"], "7.3.7")
+            self.assertEqual(entry["version"], "7.4.7")
             self.assertEqual(entry["npu_abi"], "separate")
             self.assertEqual(
                 entry["uapi_preimage_boundary"],
@@ -128,7 +128,7 @@ class MetadataTests(unittest.TestCase):
             self.assertEqual(MATRIX.expand_ubuntu_config_matrix(selected)["include"][-1], {
                 "seed": "7.0",
                 "artifact": "cix-ubuntu-config-7.0",
-                "consumers": "7.3",
+                "consumers": "7.4",
             })
             with self.assertRaisesRegex(SystemExit, "missing Orion ACPI profile"):
                 MATRIX.expand_build_matrix(selected)
@@ -148,7 +148,7 @@ class MetadataTests(unittest.TestCase):
     def test_unclassified_line_cannot_enter_matrix(self):
         with tempfile.TemporaryDirectory(prefix="cix-matrix-test-") as directory:
             package = Path(directory)
-            for version in ("6.18.53", "7.1.13", "7.2.7", "7.3.7"):
+            for version in ("6.18.53", "7.1.13", "7.2.7", "7.4.7"):
                 (package / f"cix-sources-{version}.ebuild").touch()
             with self.assertRaisesRegex(SystemExit, "Linux 7.1 has no declared"):
                 MATRIX.select_ebuilds(package)
@@ -156,7 +156,7 @@ class MetadataTests(unittest.TestCase):
     def test_incomplete_gentoo_metadata_rejected(self):
         for entries in ({}, [None], [], [{}], [{"name": 42}], [{"name": "Manifest"}],
                         [{"name": "gentoo-sources-broken.ebuild"}],
-                        [{"name": "gentoo-sources-7.3.1.ebuild", "type": "dir"}]):
+                        [{"name": "gentoo-sources-7.4.1.ebuild", "type": "dir"}]):
             with self.subTest(entries=entries), self.assertRaises(ValueError):
                 compact_gentoo_metadata(entries)
 
@@ -293,7 +293,7 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(records["acpica"]["state"], "refreshed")
 
     def test_retirement_refresh_does_not_retain_obsolete_versions(self):
-        for versions in (("6.18.999",), ("7.3.1",)):
+        for versions in (("6.18.999",), ("7.4.1",)):
             with self.subTest(versions=versions):
                 if self.output.exists():
                     shutil.rmtree(self.output)
@@ -431,13 +431,13 @@ class RefreshTests(unittest.TestCase):
             output.write("\n")  # Break only the checksum.
         scope = sorted(RELEVANT_GENTOO_LINES)
         legacy = ("6.18.67",)
-        both = ("6.18.68", "7.3.9")
+        both = ("6.18.68", "7.4.9")
         relative = Path("gentoo-sources/contents.json")
         cases = (
-            ("legacy-missing-7.3", legacy, None, FALLBACK, True),
+            ("legacy-missing-7.4", legacy, None, FALLBACK, True),
             ("legacy-both", both, None, FALLBACK, False),
             ("fresh-both", both, scope, FALLBACK, False),
-            ("fresh-7.3-absent", ("6.18.68",), scope, FALLBACK, False),
+            ("fresh-7.4-absent", ("6.18.68",), scope, FALLBACK, False),
             ("invalid-coverage-fallback", legacy, None, invalid, False),
         )
         for name, versions, declared_scope, fallback, use_fallback in cases:
@@ -475,13 +475,13 @@ class RefreshTests(unittest.TestCase):
                                  load_json(expected / "retention.json")["components"]["gentoo-sources"])
                 if name == "invalid-coverage-fallback":
                     self.assertIn("Gentoo coverage is unverified", report)
-                if name == "fresh-7.3-absent":
+                if name == "fresh-7.4-absent":
                     result = subprocess.run([
                         sys.executable, SCRIPTS / "check-cix-source-versions.py", "--package-dir",
                         ROOT / "sys-kernel/cix-sources", "--upstream-json", restored / relative,
                     ], text=True, capture_output=True)
                     self.assertEqual(result.returncode, 1)
-                    self.assertIn("missing Gentoo series: Linux 7.3:", result.stdout)
+                    self.assertIn("missing Gentoo series: Linux 7.4:", result.stdout)
 
     def test_restored_bundle_and_version_checker_cli(self):
         restored = self.root / "restored"
@@ -509,32 +509,38 @@ class RefreshTests(unittest.TestCase):
         ]
         result = subprocess.run(command, check=True, capture_output=True, text=True)
         self.assertNotIn("Linux 7.2:", result.stdout)
-        for line in ("6.18", "7.3"):
+        # A newly released series may have only .0 in the retained input.
+        # Exercise the stale-version diagnostic against a known newer point.
+        newer = self.root / "newer.json"
+        newer.write_text(json.dumps([{"name": f"gentoo-sources-{line}.1.ebuild"}
+                                     for line in ("6.18", "7.4")]))
+        command[-1] = newer
+        for line in ("6.18", "7.4"):
             for old in package.glob(f"cix-sources-{line}.*.ebuild"):
                 old.unlink()
             (package / f"cix-sources-{line}.0.ebuild").touch()
         result = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn("out of date: Linux 6.18:", result.stdout)
-        self.assertIn("out of date: Linux 7.3:", result.stdout)
+        self.assertIn("out of date: Linux 7.4:", result.stdout)
         self.assertNotIn("out of date: Linux 7.2:", result.stdout)
 
 
 class VersionCheckTests(unittest.TestCase):
     def test_comparisons_and_retirement(self):
-        base = ("6.18.60", "7.3.7")
-        maintained = ("6.18.60", "7.3.7")
+        base = ("6.18.60", "7.4.7")
+        maintained = ("6.18.60", "7.4.7")
         cases = (
-            (base, ("6.18.61", "7.3.7"), 1, "out of date: Linux 6.18"),
-            (base, ("7.2.15",), 1, "missing Gentoo series: Linux 7.3: cix-sources 7.3.7, upstream absent"),
-            (base[:1], maintained, 1, "Missing required maintained cix-sources line(s): 7.3"),
+            (base, ("6.18.61", "7.4.7"), 1, "out of date: Linux 6.18"),
+            (base, ("7.2.15",), 1, "missing Gentoo series: Linux 7.4: cix-sources 7.4.7, upstream absent"),
+            (base[:1], maintained, 1, "Missing required maintained cix-sources line(s): 7.4"),
             (base[1:], maintained, 1, "Missing required maintained cix-sources line(s): 6.18"),
-            (base, ("6.18.60", "7.3.8"), 1, "out of date: Linux 7.3"),
-            (base, ("6.18.60", "7.3.1"), 1, "ahead of Gentoo metadata: Linux 7.3"),
-            (base, ("6.18.60",), 1, "missing Gentoo series: Linux 7.3"),
-            (("6.18.60-r9", "7.3.7"), ("6.18.60-r10", "7.3.7"), 0, "cix-sources 6.18.60-r9, Gentoo 6.18.60-r10"),
-            (("6.18.60-r10", "7.3.7"), ("6.18.60-r9", "7.3.7"), 0, "cix-sources 6.18.60-r10, Gentoo 6.18.60-r9"),
-            (("6.18.60-r0", "7.3.7-r1"), ("6.18.60", "7.3.7-r3"), 0, "cix-sources 7.3.7-r1, Gentoo 7.3.7-r3"),
+            (base, ("6.18.60", "7.4.8"), 1, "out of date: Linux 7.4"),
+            (base, ("6.18.60", "7.4.1"), 1, "ahead of Gentoo metadata: Linux 7.4"),
+            (base, ("6.18.60",), 1, "missing Gentoo series: Linux 7.4"),
+            (("6.18.60-r9", "7.4.7"), ("6.18.60-r10", "7.4.7"), 0, "cix-sources 6.18.60-r9, Gentoo 6.18.60-r10"),
+            (("6.18.60-r10", "7.4.7"), ("6.18.60-r9", "7.4.7"), 0, "cix-sources 6.18.60-r10, Gentoo 6.18.60-r9"),
+            (("6.18.60-r0", "7.4.7-r1"), ("6.18.60", "7.4.7-r3"), 0, "cix-sources 7.4.7-r1, Gentoo 7.4.7-r3"),
             ((*base, "6.18.59-r2"), maintained, 1, "absent from Gentoo metadata: cix-sources-6.18.59-r2.ebuild"),
             ((*base, "6.18.59-r2"), (*maintained, "6.18.59-r1"), 0, "cix-sources 6.18.60, Gentoo 6.18.60"),
         )
@@ -557,7 +563,7 @@ class VersionCheckTests(unittest.TestCase):
         for payload in ("[]", "{}", "[null]", "not JSON"):
             with self.subTest(payload=payload), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                for v in ("6.18.60", "7.3.7"):
+                for v in ("6.18.60", "7.4.7"):
                     (root / f"cix-sources-{v}.ebuild").touch()
                 metadata = root / "upstream.json"
                 metadata.write_text(payload)

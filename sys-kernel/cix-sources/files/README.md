@@ -16,9 +16,10 @@ the firmware's ACPI tables and the selected kernel configuration.
   working kernel in the boot menu and use `acpi_table_upgrade=off` for a
   one-boot return to native ACPI.
 
-Linux 7.3 is the primary release. Linux 6.18 is the long-term support
-alternative. Builds of both kernel lines have run on O6 with stock Radxa
-firmware 1.2.4.
+Linux 7.4 is the primary development target and 6.18 is the long-term
+support alternative. The 7.3.10 ebuild remains available during the
+transition. Earlier 7.3 and 6.18 builds ran on O6 with stock Radxa 1.2.4.
+Linux 7.4 has yet to be tested on the board.
 O6N support is best-effort. Driver availability alone cannot establish
 whether a specific sensor, panel or audio route works on your board.
 
@@ -26,7 +27,7 @@ whether a specific sensor, panel or audio route works on your board.
 
 | Kernel | Gentoo package | Gentoo patch set | CIX source |
 | --- | --- | --- | --- |
-| [Linux 7.3.10](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v7.3.10) | `cix-sources-7.3.10` | `7.3-12` base, extras, and experimental | [`cix-linux-main` at `99c1300`](https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780) |
+| [Linux 7.4.0](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v7.4) | `cix-sources-7.4.0` | `7.4-1` base, extras, and experimental | [`cix-linux-main` at `99c1300`](https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780) |
 | [Linux 6.18.69](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v6.18.69) | `cix-sources-6.18.69` | `6.18-78` base and extras | [`cix-linux-main` at `99c1300`](https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780) |
 
 For the changes to upstream Linux, individual drivers and kernel versions,
@@ -44,7 +45,7 @@ firmware family and page size.
 | Board | `o6`, `o6n` | Match the physical board. |
 | Firmware | `fw1.2`, `fw1.3` | Match your firmware family. See the [ACPI guide](ACPI_TABLE_UPGRADE.md#available-profiles) for compatible stock releases and custom firmware. |
 | Page size | `arm64`, `arm64-64k` | The default `arm64` uses 4 KiB pages. Choose 64 KiB only if your userspace and drivers support it. |
-| Kernel | `7.3.10`, `6.18.69` | Choose the primary or LTS kernel. |
+| Kernel | `7.4.0`, `6.18.69` | Choose the primary or LTS kernel. |
 
 O6 images and O6N firmware 1.2 images include full ACPI corrections.
 O6N firmware 1.3 images use supplemental corrections. All images use
@@ -58,7 +59,7 @@ The following example installs the O6 image for firmware 1.2 and 4 KiB
 pages from the directory containing your downloaded packages.
 
 ```sh
-sudo apt install ./linux-image-7.3.10-cix-o6-acpi-fw1.2-arm64_7.3.10-1_arm64.deb
+sudo apt install ./linux-image-7.4.0-cix-o6-acpi-fw1.2-arm64_7.4.0-1_arm64.deb
 ```
 
 For external modules, install both the flavour headers and their matching
@@ -66,8 +67,8 @@ common package. The flavour headers contain this kernel's configuration
 and module symbol versions. The common package provides shared build files.
 
 ```sh
-sudo apt install ./linux-headers-7.3.10-cix-common_7.3.10-1_arm64.deb \
-  ./linux-headers-7.3.10-cix-o6-acpi-fw1.2-arm64_7.3.10-1_arm64.deb
+sudo apt install ./linux-headers-7.4.0-cix-common_7.4.0-1_arm64.deb \
+  ./linux-headers-7.4.0-cix-o6-acpi-fw1.2-arm64_7.4.0-1_arm64.deb
 ```
 
 Applications normally use the distribution's `linux-libc-dev`. The CIX
@@ -166,7 +167,7 @@ insufficient to boot a particular root filesystem.
   the controller confirms a stop. A persistent failure can prevent reuse,
   driver removal or sleep. Do not force removal. HDA uses a separate path.
 - **HiFi5 DSP.** Select `--enable-hifi5-dsp xaf` for the CIX Audio SDK
-  offload interface, or `sof` on Linux 7.3 for Linux SOF/ALSA processing.
+  offload interface, or `sof` on Linux 7.4 for Linux SOF/ALSA processing.
   The O6 SOF configuration supports codec-free processing and needs the
   `sof` firmware, compatible memory ownership and ACPI doorbell resources.
   Use `--enable-hifi5-dsp off` to exclude the DSP paths. See
@@ -176,7 +177,7 @@ insufficient to boot a particular root filesystem.
   `--without-npu` to disable them. Pre-built kernels include both modules.
   Install userspace matching your NPU ABI before submitting jobs. See
   [NPU drivers and userspace](#switching-npu-drivers).
-- **Cache partitioning.** Linux 7.3 packages include the resctrl interface.
+- **Cache partitioning.** Linux 7.4 packages include the resctrl interface.
   For a custom kernel, use `--mpam on`. Check the running controller and
   filesystem before applying a cache or bandwidth policy. See
   [using MPAM](ACPI_TABLE_UPGRADE.md#using-mpam).
@@ -192,7 +193,7 @@ insufficient to boot a particular root filesystem.
 Keep the existing Gentoo userspace headers provider when changing kernels.
 External modules use your configured kernel build tree. Applications needing
 the CIX SOF topology tokens can use `sys-kernel/cix-headers-7.1-r1`.
-You can also export a private copy from the prepared 7.3 tree with
+You can also export a private copy from the prepared 7.4 tree with
 `make ARCH=arm64 headers_install INSTALL_HDR_PATH=/path/to/private-headers`.
 
 The ACPI platform profile also makes the upstream GPIO Aggregator available.
@@ -283,7 +284,7 @@ using different argument layouts.
   NOE can load an installation elsewhere by
   setting `AIPU_LIB_PATH` to the exact object, or can find an unversioned
   `libaipudrv.so` through the normal dynamic-loader search path.
-- Linux 7.3 with 64 KiB pages may lack a suitable contiguous block of low
+- Linux 7.4 with 64 KiB pages may lack a suitable contiguous block of low
   memory for Kexec Handover. In that case Linux disables handover for that
   boot. Ordinary kernel startup can continue.
 - The 1.3 firmware IORT lacks the PCIe SMMU topology supplied by 1.2.

@@ -70,8 +70,8 @@ case $seed in
 		)
 		;;
 	7.0)
-		compatibility_note="Ubuntu 7.0 seed for CIX Linux 7.2 and 7.3; both inherit the retained seed"
-		consumers_json='["7.2","7.3"]'
+		compatibility_note="Ubuntu 7.0 seed for CIX Linux 7.3 and 7.4; both inherit the retained seed"
+		consumers_json='["7.3","7.4"]'
 		candidates=(
 			"Ubuntu Resolute|https://git.launchpad.net/~ubuntu-kernel/ubuntu/+source/linux/+git/resolute|master-next|resolute"
 			"Ubuntu Noble HWE 7.0|https://git.launchpad.net/~ubuntu-kernel/ubuntu/+source/linux/+git/noble|hwe-7.0-next|noble"

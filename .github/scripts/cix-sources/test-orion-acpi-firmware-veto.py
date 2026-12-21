@@ -74,9 +74,9 @@ struct linux_efi_memreserve {
 struct linux_efi_initrd { unsigned long base, size; };
 struct efi_unaccepted_memory { int version; };
 static struct {
-    unsigned long flags, unaccepted;
+    unsigned long flags, unaccepted, mem_reserve;
     unsigned int runtime_supported_mask;
-} efi = { .unaccepted = EFI_INVALID_TABLE_ADDR };
+} efi = { .unaccepted = EFI_INVALID_TABLE_ADDR, .mem_reserve = EFI_INVALID_TABLE_ADDR };
 static unsigned long efi_rng_seed = EFI_INVALID_TABLE_ADDR;
 static unsigned long mem_reserve = EFI_INVALID_TABLE_ADDR;
 static unsigned long rt_prop = EFI_INVALID_TABLE_ADDR;

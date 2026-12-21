@@ -1,0 +1,157 @@
+mailbox: cix: reserve only the register window of each Sky1 SCMI mailbox
+
+CIXHA001 UID 6 (TX) and 7 (RX) share the first 128 bytes of their
+64 KiB mailbox windows with SCMI shared memory. Select the register
+suffix before its single managed resource request, for both legacy
+full-window and already split firmware. Check the physical endpoints,
+HID, UID and numeric direction. Fail probe for inconsistent overlapping
+ACPI resources and propagate a busy mapping without trying a different
+range. Other mailbox mappings retain their declared extent.
+
+Channel 10 uses the message registers in the prefix. Advertise only
+channels 0 through 9 when the mapped register window excludes it.
+
+Orion SCMI forward port:
+  874cb25839888beaade884e7e8726e679d210700
+
+diff --git a/drivers/mailbox/cix-mailbox.c b/drivers/mailbox/cix-mailbox.c
+--- a/drivers/mailbox/cix-mailbox.c
++++ b/drivers/mailbox/cix-mailbox.c
+@@ -31,7 +31,7 @@
+ #define CIX_MBOX_DB_IDX		8
+ #define CIX_MBOX_FIFO_IDX	9
+ #define CIX_MBOX_REG_IDX	10
+-#define CIX_MBOX_CHANS	11
++#define CIX_MBOX_CHANS		(CIX_MBOX_REG_IDX + 1)
+ 
+ /* Register define */
+ #define CIX_REG_MSG(n)	(0x0 + 0x4*(n))			/* 0x0~0x7c */
+@@ -101,30 +101,35 @@ struct cix_mbox_priv {
+ 	struct mbox_chan mbox_chans[CIX_MBOX_CHANS];
+ 	struct mbox_controller mbox;
+ 	bool use_shmem;
+-	bool acpi_scmi_window;
+ };
+ 
+-static bool cix_mbox_fix_acpi_resource(struct device *dev, int dir,
+-				      struct resource *res)
++/* The first 128 bytes of each SCMI mailbox belong to its shmem device. */
++static int cix_mbox_acpi_adjust_resource(struct device *dev, int dir,
++					struct resource *res)
+ {
+ 	struct acpi_device *adev = ACPI_COMPANION(dev);
+ 	resource_size_t base;
+ 
++	if (!adev || res->end < CIX_SCMI_TX_BASE ||
++	    res->start >= CIX_SCMI_RX_BASE + SZ_64K)
++		return 0;
++
++	if (!device_property_present(dev, "cix,mbox_dir"))
++		return -EINVAL;
++
+ 	if (dir == CIX_MBOX_TX && acpi_dev_hid_uid_match(adev, "CIXHA001", 6))
+ 		base = CIX_SCMI_TX_BASE;
+ 	else if (dir == CIX_MBOX_RX && acpi_dev_hid_uid_match(adev, "CIXHA001", 7))
+ 		base = CIX_SCMI_RX_BASE;
+ 	else
+-		return false;
+-
+-	if (res->end != base + SZ_64K - 1)
+-		return false;
++		return -EINVAL;
+ 
+-	/* Legacy AML includes the separate SCMI shared memory in _CRS. */
+-	if (res->start == base)
+-		res->start += CIX_SHMEM_OFFSET;
++	if (res->end != base + SZ_64K - 1 ||
++	    (res->start != base && res->start != base + CIX_SHMEM_OFFSET))
++		return -EINVAL;
+ 
+-	return res->start == base + CIX_SHMEM_OFFSET;
++	res->start = base + CIX_SHMEM_OFFSET;
++	return 0;
+ }
+ 
+ /*
+@@ -428,10 +433,6 @@ static int cix_mbox_startup(struct mbox_chan *chan)
+ 	int index = cp->index, ret;
+ 	u32 val;
+ 
+-	/* Register-mode messages would access the SCMI shared-memory prefix. */
+-	if (priv->acpi_scmi_window && cp->type == CIX_MBOX_TYPE_REG)
+-		return -EINVAL;
+-
+ 	ret = request_irq(priv->irq, cix_mbox_isr, IRQF_NO_SUSPEND,
+ 			  dev_name(priv->dev), chan);
+ 	if (ret) {
+@@ -567,7 +568,7 @@ static void cix_mbox_init(struct cix_mbox_priv *priv)
+ 	struct cix_mbox_con_priv *cp;
+ 	int i;
+ 
+-	for (i = 0; i < CIX_MBOX_CHANS; i++) {
++	for (i = 0; i < priv->mbox.num_chans; i++) {
+ 		cp = &priv->con_priv[i];
+ 		cp->index = i;
+ 		cp->chan = &priv->mbox_chans[i];
+@@ -614,6 +615,7 @@ static int cix_mbox_probe(struct platform_device *pdev)
+ 	struct cix_mbox_priv *priv;
+ 	struct resource mbox_res;
+ 	struct resource *res;
++	resource_size_t min_size = CIX_FIFO_RST + sizeof(u32);
+ 	int ret;
+ 
+ 	priv = devm_kzalloc_obj(dev, *priv);
+@@ -631,35 +633,38 @@ static int cix_mbox_probe(struct platform_device *pdev)
+ 		return -ENODEV;
+ 
+ 	mbox_res = *res;
+-	priv->acpi_scmi_window = cix_mbox_fix_acpi_resource(dev, priv->dir, &mbox_res);
+-	priv->base = devm_ioremap_resource(dev, &mbox_res);
+-	if (IS_ERR(priv->base))
+-		return PTR_ERR(priv->base);
++	ret = cix_mbox_acpi_adjust_resource(dev, priv->dir, &mbox_res);
++	if (ret)
++		return dev_err_probe(dev, ret, "invalid SCMI mailbox resource %pr\n", res);
+ 
+ 	/*
+-	 * The first 0x80 bytes of the register space of the cix mailbox controller
+-	 * can be used as shared memory for clients. When this shared memory is in
+-	 * use, the base address of the mailbox is offset by 0x80. Therefore, when
+-	 * performing subsequent read/write operations, it is necessary to subtract
+-	 * the offset CIX_SHMEM_OFFSET.
+-	 *
+-	 * When the base address of the mailbox is offset by 0x80, it indicates
+-	 * that shmem is in use.
++	 * A window starting at offset 0x80 omits the message RAM. Translate
++	 * register accesses for the remaining channels to this smaller mapping.
+ 	 */
+-	priv->use_shmem = !!(mbox_res.start & CIX_SHMEM_OFFSET);
++	priv->use_shmem = mbox_res.start & CIX_SHMEM_OFFSET;
++	if (priv->use_shmem)
++		min_size -= CIX_SHMEM_OFFSET;
++	if (mbox_res.end < mbox_res.start ||
++	    !IS_ALIGNED(mbox_res.start, sizeof(u32)) || resource_size(&mbox_res) < min_size)
++		return dev_err_probe(dev, -EINVAL, "invalid mailbox register window %pr\n",
++				     &mbox_res);
+ 
+ 	priv->irq = platform_get_irq(pdev, 0);
+ 	if (priv->irq < 0)
+ 		return priv->irq;
+ 
+-	cix_mbox_init(priv);
++	priv->base = devm_ioremap_resource(dev, &mbox_res);
++	if (IS_ERR(priv->base))
++		return PTR_ERR(priv->base);
+ 
+ 	priv->mbox.dev = dev;
+ 	priv->mbox.ops = &cix_mbox_chan_ops;
+ 	priv->mbox.chans = priv->mbox_chans;
+ 	priv->mbox.txdone_irq = true;
+-	priv->mbox.num_chans = CIX_MBOX_CHANS;
++	/* Register channel 10 requires message RAM at offsets 0..0x7c. */
++	priv->mbox.num_chans = priv->use_shmem ? CIX_MBOX_REG_IDX : CIX_MBOX_CHANS;
+ 	priv->mbox.of_xlate = NULL;
++	cix_mbox_init(priv);
+ 
+ 	platform_set_drvdata(pdev, priv);
+ 	ret = devm_mbox_controller_register(dev, &priv->mbox);

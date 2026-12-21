@@ -28,7 +28,7 @@ Firmware settings and the tables created during boot must also match.
 The 1.3 and O6N references come from offline table comparisons. O6N
 support is best-effort. Both page sizes use the same tables.
 
-Both packaged profiles offer corrected CPU cache topology. Linux 7.3
+Both packaged profiles offer corrected CPU cache topology. Linux 7.4
 also offers [MPAM cache allocation](#using-mpam). The kernel leaves the
 original tables in place if the [compatibility checks](#automatic-compatibility-checks)
 reject a profile. It does not silently change a full selection to supplemental.
@@ -206,7 +206,7 @@ later missing device.
 
 ### Using MPAM
 
-Linux 7.3 images include [arm64 MPAM](https://docs.kernel.org/arch/arm64/mpam.html)
+Linux 7.4 images include [arm64 MPAM](https://docs.kernel.org/arch/arm64/mpam.html)
 and the [resctrl filesystem](https://docs.kernel.org/filesystems/resctrl.html).
 The administrator decides whether to mount it and how to divide the shared
 cache. Both packaged ACPI profiles include the DSU-120 controller description.
@@ -335,7 +335,7 @@ uses the kernel's own checks.
 ## Exact profile contents
 
 Every current profile offers `S1DMACLK.aml`, `S1AUD.aml`, `S1DMAR.aml`,
-`S1TZSNS.aml` and `PPTT.aml`. Linux 7.3 adds `MPAM.aml`. Both page
+`S1TZSNS.aml` and `PPTT.aml`. Linux 7.4 adds `MPAM.aml`. Both page
 sizes use the same tables. The following board-specific files are included
 in both modes.
 
@@ -382,7 +382,7 @@ variant. With both flags off, Linux keeps the firmware IORT.
 | `ORIONO6.aml` | `o6/1.2/ssdt-replacement/ORIONO6.asl` and `o6/1.3/ssdt-replacement/ORIONO6.asl` | O6 full | Separates USB overcurrent inputs and VBUS GPIOs, fixes camera and eDP pin ownership and connects Type-C graph endpoints. Preserves EC PWM fan control. |
 | `ORIONO6N.aml` | `o6n/1.2/ssdt-replacement/ORIONO6N.asl` and `o6n/1.3/ssdt-replacement/ORIONO6N.asl` | O6N full | Removes duplicate pin claims on GPIO outputs including VBUS, keeps overcurrent detection and corrects Type-C graph references. |
 | `PPTT.aml` | `shared/shared/pptt/PPTT.asl` | Every profile | Describes the private CPU caches and shared 12 MiB system cache, including an ID that lets Linux report cache sharing consistently. It does not invent an additional 2 MiB A520 L2. |
-| `MPAM.aml` | `shared/shared/mpam/MPAM.asl` | Linux 7.3 | Describes the DSU-120 controller at `0x0f010000` and links it to PPTT Cache ID 1. Omits the optional error interrupt. |
+| `MPAM.aml` | `shared/shared/mpam/MPAM.asl` | Linux 7.4 | Describes the DSU-120 controller at `0x0f010000` and links it to PPTT Cache ID 1. Omits the optional error interrupt. |
 | `IORT.aml` | `shared/1.2/iort/{httu,msi,httu-msi}.aml` | O6 and O6N 1.2 full, optional | HTTU marks coherent SMMUv3 access and enables hardware access and dirty-table updates. MSI supplies ITS mappings for the Sky1 PCIe and platform SMMUs. |
 
 The full DSDTs assign separate mailbox resources to the HiFi5 XAF FIFO

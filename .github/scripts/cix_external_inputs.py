@@ -24,7 +24,7 @@ RELEVANT_GENTOO_LINES = set(MAINTAINED_LINES)
 # Compatibility metadata for retained artifacts, including recovery consumers.
 UBUNTU_SEEDS = {
     "6.17": ["6.18"],
-    "7.0": ["7.2", "7.3"],
+    "7.0": ["7.3", "7.4"],
 }
 UBUNTU_CONFIGS = {
     "arm64-generic.config",

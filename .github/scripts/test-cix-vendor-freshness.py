@@ -216,10 +216,10 @@ class FreshnessTests(unittest.TestCase):
         self.ebuild("6.18.9-r99", ACTIVE, "ignored")
         self.ebuild("6.18.10-r2", ACTIVE, "ignored")
         self.ebuild("6.18.10-r10", ACTIVE, self.head)
-        with self.assertRaisesRegex(SystemExit, "Missing required .*7.3"):
+        with self.assertRaisesRegex(SystemExit, "Missing required .*7.4"):
             self.run_check()
 
-        self.ebuild("7.3.7", "patches-7.3", self.head)
+        self.ebuild("7.4.7", "patches-7.3", self.head)
         real_clone = freshness.clone
         with patch.object(freshness, "clone", side_effect=lambda _, scratch: real_clone(str(self.vendor), scratch)) as clone:
             result, output = self.run_check()
@@ -228,18 +228,18 @@ class FreshnessTests(unittest.TestCase):
             self.assertEqual(len(output.splitlines()), 2)
             self.assertIn(f"Linux 6.18 (6.18.10-r10) {VENDOR} branch=main directory={ACTIVE} "
                           f"pin={self.head} target={self.active}: CURRENT", output)
-            self.assertIn("Linux 7.3 (7.3.7)", output)
+            self.assertIn("Linux 7.4 (7.4.7)", output)
             self.ebuild("6.18.10-r10", ACTIVE, self.initial)
             result, output = self.run_check()
             self.assertEqual(result, 1)
             self.assertIn("OUTDATED", output)
-            self.ebuild("7.4.1", "patches-7.4", self.head)
-            with self.assertRaisesRegex(SystemExit, "Linux 7.4.*onboarding"):
+            self.ebuild("7.5.1", "patches-7.5", self.head)
+            with self.assertRaisesRegex(SystemExit, "Linux 7.5.*onboarding"):
                 self.run_check()
 
     def test_live_retry_and_exhaustion(self):
         self.ebuild("6.18.62", ACTIVE, self.head)
-        self.ebuild("7.3.7", "patches-7.3", self.head)
+        self.ebuild("7.4.7", "patches-7.3", self.head)
         real_git = freshness.git
         attempts = []
 

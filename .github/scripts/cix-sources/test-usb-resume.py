@@ -396,6 +396,6 @@ def main(tree: Path, line: str) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[2] not in {"6.18", "7.3"}:
-        raise SystemExit(f"Usage: {sys.argv[0]} PREPARED_KERNEL_TREE <6.18|7.3>")
+    if len(sys.argv) != 3 or sys.argv[2] not in {"6.18", "7.4"}:
+        raise SystemExit(f"Usage: {sys.argv[0]} PREPARED_KERNEL_TREE <6.18|7.4>")
     main(Path(sys.argv[1]), sys.argv[2])

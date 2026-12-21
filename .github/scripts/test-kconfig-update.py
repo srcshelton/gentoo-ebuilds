@@ -30,13 +30,13 @@ SPEC.loader.exec_module(KCONFIG)
 
 class CommandLineTests(unittest.TestCase):
     def test_maintained_kernel_choices(self) -> None:
-        self.assertEqual(KCONFIG.KERNEL_VERSION_CHOICES, ("6.18", "7.3"))
+        self.assertEqual(KCONFIG.KERNEL_VERSION_CHOICES, ("6.18", "7.3", "7.4"))
 
-    def test_detects_linux_7_3_source(self) -> None:
+    def test_detects_linux_7_4_source(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory)
-            (source / "Makefile").write_text("VERSION = 7\nPATCHLEVEL = 3\n")
-            self.assertEqual(KCONFIG.detect_kernel_version(source), "7.3")
+            (source / "Makefile").write_text("VERSION = 7\nPATCHLEVEL = 4\n")
+            self.assertEqual(KCONFIG.detect_kernel_version(source), "7.4")
 
     def test_retired_kernel_has_no_new_menu_template(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -333,7 +333,7 @@ class CommandLineTests(unittest.TestCase):
             fs_kconfig = tree / "fs/resctrl/Kconfig"
             fs_kconfig.parent.mkdir(parents=True)
             fs_kconfig.write_text('config RESCTRL_FS\n\tbool "CPU Resource Control Filesystem"\n')
-            (tree / "Makefile").write_text("VERSION = 7\nPATCHLEVEL = 3\n")
+            (tree / "Makefile").write_text("VERSION = 7\nPATCHLEVEL = 4\n")
             optional = {
                 "CIX_DSP_RPROC": "n", "SND_SOC_SOF_CIX_SKY1": "y", "ARMCHINA_NPU": "m",
                 "ARM64_MPAM": "y", "RESCTRL_FS": "y", "DRM_PANTHOR": "y",

@@ -1,0 +1,54 @@
+firmware: arm_scmi: scope the Sky1 mailbox response budget to its transport
+
+Keep the upstream 30 ms mailbox default on other platforms. Apply the
+300 ms budget to the per-instance descriptor on CIXHA006 or when the
+standard DT transport uses a Sky1 mailbox. Preserve the firmware override.
+
+Orion SCMI forward port:
+  2cd22c2d6d3654750b020955ba88508f8fa1349f
+
+diff --git a/drivers/firmware/arm_scmi/driver.c b/drivers/firmware/arm_scmi/driver.c
+--- a/drivers/firmware/arm_scmi/driver.c
++++ b/drivers/firmware/arm_scmi/driver.c
+@@ -31,6 +31,7 @@
+ #include <linux/hashtable.h>
+ #include <linux/list.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/property.h>
+ #include <linux/platform_device.h>
+ #include <linux/processor.h>
+@@ -3222,6 +3223,23 @@ static int scmi_debugfs_raw_mode_setup(struct scmi_info *info)
+ 	return ret;
+ }
+ 
++/* The Sky1 SCP needs a longer response budget on its mailbox transport. */
++static bool scmi_uses_sky1_mailbox(struct device *supplier)
++{
++	struct device_node *mbox;
++	bool sky1;
++
++	if (scmi_legacy_cix_mailbox(dev_fwnode(supplier)))
++		return true;
++	if (!supplier->of_node || !of_device_is_compatible(supplier->of_node, "arm,scmi"))
++		return false;
++
++	mbox = of_parse_phandle(supplier->of_node, "mboxes", 0);
++	sky1 = mbox && of_device_is_compatible(mbox, "cix,sky1-mbox");
++	of_node_put(mbox);
++	return sky1;
++}
++
+ static const struct scmi_desc *scmi_transport_setup(struct device *dev)
+ {
+ 	struct scmi_transport *trans;
+@@ -3242,6 +3260,9 @@ static const struct scmi_desc *scmi_transport_setup(struct device *dev)
+ 
+ 	dev_info(dev, "Using %s\n", dev_driver_string(trans->supplier));
+ 
++	if (scmi_uses_sky1_mailbox(trans->supplier))
++		trans->desc.max_rx_timeout_ms = 300;
++
+ 	ret = fwnode_property_read_u32(dev_fwnode(dev), "arm,max-rx-timeout-ms",
+ 				       &trans->desc.max_rx_timeout_ms);
+ 	if (ret && ret != -EINVAL)

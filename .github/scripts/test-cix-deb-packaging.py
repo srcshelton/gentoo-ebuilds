@@ -158,7 +158,7 @@ class PackageTests(unittest.TestCase):
         package = self.work / "ebuilds"
         package.mkdir()
         (package / "files").symlink_to(ROOT / "sys-kernel/cix-sources/files", target_is_directory=True)
-        for version in ("6.18.54", "7.3.7-r1"):
+        for version in ("6.18.54", "7.4.7-r1"):
             (package / f"cix-sources-{version}.ebuild").touch()
         return MATRIX.expand_build_matrix(
             MATRIX.select_ebuilds(package), o6_ssdt_qualification=o6_ssdt_qualification,
@@ -169,12 +169,12 @@ class PackageTests(unittest.TestCase):
         package = self.work / "ebuilds"
         package.mkdir()
         for suffix, expected in (("", 1), ("-r0", 1), ("-r1", 2), ("-r9", 10)):
-            for line in ("6.18.54", "7.3.7"):
+            for line in ("6.18.54", "7.4.7"):
                 (package / f"cix-sources-{line}{suffix}.ebuild").touch()
             selected = MATRIX.select_ebuilds(package)
             self.assertEqual({row["deb_revision"] for row in selected}, {expected})
             self.assertEqual({row["deb_version"] for row in selected},
-                             {f"6.18.54-{expected}", f"7.3.7-{expected}"})
+                             {f"6.18.54-{expected}", f"7.4.7-{expected}"})
             for ebuild in package.iterdir():
                 ebuild.unlink()
 
@@ -182,10 +182,10 @@ class PackageTests(unittest.TestCase):
         package = self.work / "ebuilds"
         package.mkdir()
         (package / "files").symlink_to(ROOT / "sys-kernel/cix-sources/files", target_is_directory=True)
-        for version in ("6.18.66-r1", "6.18.67", "7.3.7-r1", "7.3.8"):
+        for version in ("6.18.66-r1", "6.18.67", "7.4.7-r1", "7.4.8"):
             (package / f"cix-sources-{version}.ebuild").touch()
         selected = MATRIX.select_ebuilds(package)
-        self.assertEqual({row["deb_version"] for row in selected}, {"6.18.67-1", "7.3.8-1"})
+        self.assertEqual({row["deb_version"] for row in selected}, {"6.18.67-1", "7.4.8-1"})
         defaults = MATRIX.expand_build_matrix(selected)["include"]
         rows = MATRIX.expand_build_matrix(selected, o6_ssdt_qualification=True)["include"]
         self.assertEqual(len(defaults), 16)

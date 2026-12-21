@@ -304,7 +304,7 @@ GRAPHICS_PROFILE_CHOICES = (
 )
 AUDIO_PROFILE_CHOICES = ("auto", "none", "analog", "display", "all")
 NPU_ABI_CHOICES = ("auto", "r2p0", "r2p1", "separate")
-KERNEL_VERSION_CHOICES = ("6.18", "7.3")
+KERNEL_VERSION_CHOICES = ("6.18", "7.3", "7.4")
 FIRMWARE_CHOICES = ("auto", "1.2", "1.3")
 FIRMWARE_METAVAR = "{" + ",".join(FIRMWARE_CHOICES) + "}"
 DMI_FIRMWARE_VERSION_PATHS = (Path("/sys/class/dmi/id/bios_version"),)
@@ -1110,7 +1110,7 @@ def parse_args() -> argparse.Namespace:
             "Configure arm64 MPAM and resctrl when the target kernel source "
             "provides the arm64 MPAM and ACPI driver integration. The running "
             "firmware must supply matching MPAM/PPTT "
-            "tables. Linux 7.3 can use either packaged profile.",
+            "tables. Linux 7.3 and 7.4 can use either packaged profile.",
             "unchanged for updates, no MPAM settings in fragments",
         ),
     )
@@ -2650,7 +2650,7 @@ def hifi5_sof_updates(
     if symbol_types.get("SND_SOC_SOF_CIX_SKY1") not in ("bool", "tristate"):
         raise SystemExit(
             "error: this prepared kernel tree does not provide the "
-            "CIX Sky1 SOF driver. Select a supported Linux 7.3 source tree."
+            "CIX Sky1 SOF driver. Select a supported Linux 7.3 or 7.4 source tree."
         )
 
     updates: list[tuple[str, str]] = []

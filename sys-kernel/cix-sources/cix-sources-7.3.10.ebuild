@@ -63,7 +63,7 @@ BDEPEND="
 
 PATCHES=(
 	"${FILESDIR}"/7.3.x/50010-cifs-fix-softdep-declarations.patch
-	"${FILESDIR}"/7.3.x/50020-rtc-efi-restore-verified-wakeup-alarm.patch
+	"${FILESDIR}"/50020-rtc-efi-restore-verified-wakeup-alarm.patch
 )
 
 # Applied explicitly between vendor replacements and the post-vendor series.
@@ -110,7 +110,7 @@ src_prepare() {
 			1008-linlondp-add-api-fix-up-to-v7.1.patch)
 				# Retain the vendor API prerequisites and the audited warning fixes.
 				eapply "${pf}" || die
-				eapply "${FILESDIR}"/7.3.x/vendor-1008-10-drm-cix-fix-build-warnings.patch || die
+				eapply "${FILESDIR}"/vendor-1008-10-drm-cix-fix-build-warnings.patch || die
 				return
 				;;
 			0001-mailbox-add-acpi-support-to-cix-mailbox-driver.patch)
@@ -163,7 +163,7 @@ src_prepare() {
 				# Preserve the CIX firmware bridge with validated AML parsing,
 				# balanced references and persistent namespace ownership. Resolve
 				# named ACPI IRQs through the same lazy path as indexed lookups.
-				eapply "${FILESDIR}"/7.3.x/vendor-0007-soc-cix-harden-acpi-resource-lookup-driver.patch || die
+				eapply "${FILESDIR}"/vendor-0007-soc-cix-harden-acpi-resource-lookup-driver.patch || die
 				return
 				;;
 			0008-pmdomain-add-acpi-support-to-cix-soc.patch)
@@ -184,7 +184,7 @@ src_prepare() {
 				;;
 			00220-sound-soc-add-cix-soc-support.patch)
 				# Keep the maintained ASoC source and its current kernel API conversions.
-				eapply "${FILESDIR}"/7.3.x/vendor-0022-sound-soc-add-cix-soc-support.patch || die
+				eapply "${FILESDIR}"/vendor-0022-sound-soc-add-cix-soc-support.patch || die
 				return
 				;;
 			00221-snd-soc-cix-fix-mainline.patch|\
@@ -195,7 +195,7 @@ src_prepare() {
 			0023-syscon-add-device_syscon_regmap_lookup_by_property.patch)
 				# The vendor syscon helper is absorbed by 0005. Reuse its now-free
 				# ordinal for the independent SOF debugfs lifetime correction.
-				eapply "${FILESDIR}"/vendor-0023-sound-sof-clean-up-debugfs-lifetime.patch || die
+				eapply "${FILESDIR}"/7.3.x/vendor-0023-sound-sof-clean-up-debugfs-lifetime.patch || die
 				return
 				;;
 			0018-clk-clkdev-increase-clkdev-MAX_CON_ID-from-16-to-32.patch)
@@ -220,7 +220,7 @@ src_prepare() {
 				# Prefer the generic PNP0D10 controller when firmware exposes
 				# duplicate models, while preserving the non-overlapping role
 				# companion and vendor-only firmware descriptions.
-				eapply "${FILESDIR}"/7.3.x/vendor-0027-soc-cix-arbitrate-acpi-usb-models.patch || die
+				eapply "${FILESDIR}"/vendor-0027-soc-cix-arbitrate-acpi-usb-models.patch || die
 				return
 				;;
 			0029-usb-cdns3-fix-spin-lock-issue-in-suspend-resume.patch)
@@ -292,7 +292,7 @@ src_prepare() {
 			0019-i2c-add-acpi-support-for-cadence-driver.patch)
 				# Retain CIX ACPI enumeration with firmware-neutral properties,
 				# bounded clock/FIFO metadata and scoped clock-provider deferral.
-				eapply "${FILESDIR}"/vendor-0019-i2c-cadence-add-audited-acpi-support.patch || die
+				eapply "${FILESDIR}"/7.3.x/vendor-0019-i2c-cadence-add-audited-acpi-support.patch || die
 				return
 				;;
 			0044-pwm-sky1-check-pwm-state-before-enable-disable-clk-i.patch)
@@ -355,13 +355,13 @@ src_prepare() {
 			0048-pinctrl-sky1-add-acpi-support.patch)
 				# Add bounded firmware group parsing and module-safe pin-group
 				# publication without suppressing conflicting configurations.
-				eapply "${FILESDIR}"/vendor-0048-pinctrl-sky1-add-audited-acpi-support.patch || die
+				eapply "${FILESDIR}"/7.3.x/vendor-0048-pinctrl-sky1-add-audited-acpi-support.patch || die
 				return
 				;;
 			0060-ACPI-thermal-bind-devfreq-cooling-devices-via-devfre.patch)
 				# Preserve ACPI devfreq cooling discovery without exposing or
 				# guessing the private devfreq-cooling implementation layout.
-				eapply "${FILESDIR}"/vendor-0060-acpi-thermal-bind-devfreq-cooling-devices-safely.patch || die
+				eapply "${FILESDIR}"/7.3.x/vendor-0060-acpi-thermal-bind-devfreq-cooling-devices-safely.patch || die
 				return
 				;;
 			0030-disable-acpi-pcie-devices.patch|\
@@ -422,35 +422,35 @@ src_prepare() {
 
 	# The post-vendor overlay series is authoritative and numerically ordered.
 	post_vendor_patches=(
-		"${FILESDIR}"/20050-topology-has-missing-cpufreq-ref.patch
+		"${FILESDIR}"/7.3.x/20050-topology-has-missing-cpufreq-ref.patch
 		"${FILESDIR}"/20060-acpi-processor-clarify-ignore-ppc-module-parameter.patch
 		"${FILESDIR}"/7.3.x/20065-cacheinfo-share-global-firmware-ids-across-levels.patch
 		"${FILESDIR}"/7.3.x/20070-resctrl-mpam-expose-proportional-bandwidth.patch
 		"${FILESDIR}"/7.3.x/30030-scmi-demote-unsupported-fastchannel-fallback.patch
 		"${FILESDIR}"/30090-scmi-hwmon-do-not-use-of-thermal-zones-on-acpi.patch
 		"${FILESDIR}"/30100-acpi-check-orion-native-full-profile-tables.patch
-		"${FILESDIR}"/7.3.x/30105-acpi-table-upgrade-add-disable-and-exclude-options.patch
-		"${FILESDIR}"/7.3.x/30110-acpi-wire-orion-full-upgrade-guard.patch
-		"${FILESDIR}"/7.3.x/30115-acpi-guard-orion-xhci-overlay.patch
+		"${FILESDIR}"/30105-acpi-table-upgrade-add-disable-and-exclude-options.patch
+		"${FILESDIR}"/30110-acpi-wire-orion-full-upgrade-guard.patch
+		"${FILESDIR}"/30115-acpi-guard-orion-xhci-overlay.patch
 		"${FILESDIR}"/7.3.x/30120-acpi-honor-orion-firmware-veto.patch
 		"${FILESDIR}"/30125-acpi-check-orion-supplemental-native-namespace.patch
-		"${FILESDIR}"/7.3.x/30130-acpi-wire-orion-supplemental-admission.patch
+		"${FILESDIR}"/30130-acpi-wire-orion-supplemental-admission.patch
 		"${FILESDIR}"/30135-acpi-validate-orion-native-cpu-topology.patch
-		"${FILESDIR}"/7.3.x/30140-acpi-enforce-orion-topology-selection.patch
-		"${FILESDIR}"/30145-acpi-thermal-filter-orion-o6-ectz-zero-readings.patch
-		"${FILESDIR}"/30150-acpi-thermal-retain-downstream-improvements.patch
+		"${FILESDIR}"/30140-acpi-enforce-orion-topology-selection.patch
+		"${FILESDIR}"/7.3.x/30145-acpi-thermal-filter-orion-o6-ectz-zero-readings.patch
+		"${FILESDIR}"/7.3.x/30150-acpi-thermal-retain-downstream-improvements.patch
 		"${FILESDIR}"/7.3.x/30155-thermal-cix-add-safe-ipa-support.patch
 		"${FILESDIR}"/7.3.x/30160-acpi-thermal-reject-sky1-unavailable-sensors.patch
 		"${FILESDIR}"/30165-acpi-scope-cix-scmi-sta-quirk.patch
 		"${FILESDIR}"/7.3.x/30170-clk-scmi-protect-sky1-critical-roots.patch
 		"${FILESDIR}"/30195-firmware-arm-scmi-use-rational-perf-frequency-conversion.patch
 		"${FILESDIR}"/30196-power-opp-accept-acpi-only-configurations.patch
-		"${FILESDIR}"/30200-pmdomain-read-provider-performance-state.patch
+		"${FILESDIR}"/7.3.x/30200-pmdomain-read-provider-performance-state.patch
 		"${FILESDIR}"/7.3.x/30205-pmdomain-validate-acpi-onecell-references.patch
 		"${FILESDIR}"/7.3.x/30210-firmware-arm-scmi-scope-sky1-mailbox-timeout.patch
 		"${FILESDIR}"/7.3.x/30215-pmdomain-scmi-retain-perf-consumer-lifetime.patch
 		"${FILESDIR}"/30220-clk-cix-restore-audss-cru-context.patch
-		"${FILESDIR}"/7.3.x/30230-dmaengine-arm-dma350-handle-reset-failure-on-suspend.patch
+		"${FILESDIR}"/30230-dmaengine-arm-dma350-handle-reset-failure-on-suspend.patch
 		"${FILESDIR}"/30235-dmaengine-arm-dma350-report-submitted-cookies.patch
 		"${FILESDIR}"/30240-dmaengine-arm-dma350-serialize-stop-and-interrupts.patch
 		"${FILESDIR}"/30245-dmaengine-arm-dma350-preserve-terminal-errors.patch
@@ -465,35 +465,35 @@ src_prepare() {
 		"${FILESDIR}"/40052-pinctrl-sky1-validate-o6-camera-mclk-duplication.patch
 		"${FILESDIR}"/40053-pinctrl-acpi-own-deferred-config-pathnames.patch
 		"${FILESDIR}"/40055-gpio-pinctrl-enforce-sky1-pad-ownership.patch
-		"${FILESDIR}"/7.3.x/40056-soc-cix-add-safe-bus-performance-domain-driver.patch
-		"${FILESDIR}"/7.3.x/40070-soc-cix-arbitrate-acpi-pcie-models.patch
-		"${FILESDIR}"/7.3.x/40093-pci-cix-enable-root-port-io-window-assignment.patch
-		"${FILESDIR}"/7.3.x/40095-pci-sky1-teardown-root-bus-and-link.patch
-		"${FILESDIR}"/50030-net-bridge-warn-for-missing-netfilter-on-first-device.patch
+		"${FILESDIR}"/40056-soc-cix-add-safe-bus-performance-domain-driver.patch
+		"${FILESDIR}"/40070-soc-cix-arbitrate-acpi-pcie-models.patch
+		"${FILESDIR}"/40093-pci-cix-enable-root-port-io-window-assignment.patch
+		"${FILESDIR}"/40095-pci-sky1-teardown-root-bus-and-link.patch
+		"${FILESDIR}"/7.3.x/50030-net-bridge-warn-for-missing-netfilter-on-first-device.patch
 		"${FILESDIR}"/7.3.x/50060-watchdog-sbsa-gwdt-use-cix-sky1-refresh-value.patch
-		"${FILESDIR}"/7.3.x/50130-spi-cadence-add-audited-cix-acpi-support.patch
+		"${FILESDIR}"/50130-spi-cadence-add-audited-cix-acpi-support.patch
 		"${FILESDIR}"/60010-usb-cdns3-sky1-declare-phy-dependency.patch
-		"${FILESDIR}"/60020-usb-cadence-fix-resume-order-and-v2-marker.patch
+		"${FILESDIR}"/7.3.x/60020-usb-cadence-fix-resume-order-and-v2-marker.patch
 		"${FILESDIR}"/60030-usb-cdns3-retain-phy-ownership-on-unwind-failure.patch
-		"${FILESDIR}"/60040-usb-cdns3-propagate-phy-mode-errors.patch
+		"${FILESDIR}"/7.3.x/60040-usb-cdns3-propagate-phy-mode-errors.patch
 		"${FILESDIR}"/60050-usb-xhci-plat-add-acpi-cadence-stream-context-opt-in.patch
 		"${FILESDIR}"/7.3.x/60060-usb-cdns3-publish-role-switch-after-controller-setup.patch
-		"${FILESDIR}"/7.3.x/60062-usb-cdns3-preserve-role-switch-errors.patch
+		"${FILESDIR}"/60062-usb-cdns3-preserve-role-switch-errors.patch
 		"${FILESDIR}"/7.3.x/60063-usb-cdns3-pass-resume-power-loss-snapshot.patch
 		"${FILESDIR}"/7.3.x/60064-usb-cdns3-avoid-recursive-runtime-resume.patch
-		"${FILESDIR}"/7.3.x/60065-usb-cdns3-sky1-keep-wrapper-powered-for-bound-child-at-shutdown.patch
-		"${FILESDIR}"/7.3.x/60066-usb-cdns3-sky1-stub-acpi-child-check-for-dt-only-builds.patch
-		"${FILESDIR}"/7.3.x/60067-usb-cdns3-borrow-sky1-dt-wrapper-data.patch
+		"${FILESDIR}"/60065-usb-cdns3-sky1-keep-wrapper-powered-for-bound-child-at-shutdown.patch
+		"${FILESDIR}"/60066-usb-cdns3-sky1-stub-acpi-child-check-for-dt-only-builds.patch
+		"${FILESDIR}"/60067-usb-cdns3-borrow-sky1-dt-wrapper-data.patch
 		"${FILESDIR}"/70020-drm-cix-gate-virtual-encoder-build.patch
 		# CIX-QUESTIONED-PATCH: optional extra DPTX stream-clock policy.
 		"${FILESDIR}"/70030-drm-cix-dptx-make-extra-stream-clocks-optional.patch
 		"${FILESDIR}"/70080-drm-cix-remove-unused-dptx-cadence-phy-kconfig.patch
 		"${FILESDIR}"/70105-drm-cix-linlon-dp-tighten-private-include-flags.patch
 		"${FILESDIR}"/70120-drm-cix-demote-internal-tbu-noop-logs.patch
-		"${FILESDIR}"/7.3.x/70130-drm-cix-retain-safe-display-improvements.patch
+		"${FILESDIR}"/70130-drm-cix-retain-safe-display-improvements.patch
 		"${FILESDIR}"/70135-drm-cix-remove-unsafe-engineering-interfaces.patch
-		"${FILESDIR}"/7.3.x/70140-drm-cix-fix-gcc15-clang21-w1-findings.patch
-		"${FILESDIR}"/7.3.x/70141-drm-cix-use-current-panel-orientation-helper.patch
+		"${FILESDIR}"/70140-drm-cix-fix-gcc15-clang21-w1-findings.patch
+		"${FILESDIR}"/70141-drm-cix-use-current-panel-orientation-helper.patch
 		"${FILESDIR}"/7.3.x/70150-drm-support-up-to-64-planes.patch
 		"${FILESDIR}"/70160-drm-cix-dptx-fix-audio-eld-and-shutdown.patch
 		"${FILESDIR}"/70170-drm-cix-linlon-propagate-aclk-errors.patch
@@ -501,16 +501,16 @@ src_prepare() {
 		"${FILESDIR}"/70190-drm-cix-dptx-fix-aux-retry-accounting.patch
 		"${FILESDIR}"/70195-drm-cix-dptx-fix-mst-lock-leaks.patch
 		"${FILESDIR}"/70196-drm-cix-wait-for-acpi-dpu-components.patch
-		"${FILESDIR}"/7.3.x/70198-drm-cix-sequence-dpu-clocks-and-recovery.patch
-		"${FILESDIR}"/7.3.x/70199-drm-cix-enforce-trm-display-restrictions.patch
+		"${FILESDIR}"/70198-drm-cix-sequence-dpu-clocks-and-recovery.patch
+		"${FILESDIR}"/70199-drm-cix-enforce-trm-display-restrictions.patch
 		"${FILESDIR}"/7.3.x/70200-drm-panthor-declare-scmi-perf-softdep.patch
-		"${FILESDIR}"/7.3.x/70201-drm-cix-scope-recovery-to-atomic-commit.patch
-		"${FILESDIR}"/7.3.x/70202-drm-cix-check-gop-flush-before-reset.patch
-		"${FILESDIR}"/7.3.x/70203-drm-cix-propagate-dptx-connect-failures.patch
-		"${FILESDIR}"/7.3.x/70204-drm-cix-bound-display-adapter-register-access.patch
-		"${FILESDIR}"/7.3.x/70205-drm-cix-skip-idle-link-maintenance-and-resume-clients.patch
-		"${FILESDIR}"/7.3.x/70206-drm-cix-drain-hpd-and-recover-late-sst-sinks.patch
-		"${FILESDIR}"/7.3.x/70990-media-cix-import-and-integrate-mvx-vpu-driver.patch
+		"${FILESDIR}"/70201-drm-cix-scope-recovery-to-atomic-commit.patch
+		"${FILESDIR}"/70202-drm-cix-check-gop-flush-before-reset.patch
+		"${FILESDIR}"/70203-drm-cix-propagate-dptx-connect-failures.patch
+		"${FILESDIR}"/70204-drm-cix-bound-display-adapter-register-access.patch
+		"${FILESDIR}"/70205-drm-cix-skip-idle-link-maintenance-and-resume-clients.patch
+		"${FILESDIR}"/70206-drm-cix-drain-hpd-and-recover-late-sst-sinks.patch
+		"${FILESDIR}"/70990-media-cix-import-and-integrate-mvx-vpu-driver.patch
 		"${FILESDIR}"/71050-cix-mvx-enable-jpeg-mjpeg-devices.patch
 		"${FILESDIR}"/71060-cix-mvx-port-sky1p-reset-sequencing.patch
 		"${FILESDIR}"/71070-cix-mvx-set-scmi-perf-state-for-devfreq.patch
@@ -522,7 +522,7 @@ src_prepare() {
 		"${FILESDIR}"/71130-cix-mvx-remove-unsafe-kernel-buffer-dump.patch
 		"${FILESDIR}"/71150-cix-mvx-fix-single-planar-dmabuf-capture.patch
 		"${FILESDIR}"/71160-cix-mvx-harden-fault-and-lifecycle-recovery.patch
-		"${FILESDIR}"/7.3.x/71170-cix-mvx-reject-unsafe-suspend-and-pm-faults.patch
+		"${FILESDIR}"/71170-cix-mvx-reject-unsafe-suspend-and-pm-faults.patch
 		"${FILESDIR}"/7.3.x/71500-misc-armchina-npu-import-sky1-driver.patch
 		"${FILESDIR}"/71510-misc-armchina-npu-harden-raw-register-io.patch
 		"${FILESDIR}"/71520-misc-armchina-npu-restrict-to-cix-sky1-v3.patch
@@ -555,9 +555,9 @@ src_prepare() {
 		"${FILESDIR}"/7.3.x/72025-media-cix-coordinate-ddr-low-power-with-isp.patch
 		"${FILESDIR}"/72026-media-cix-reject-unavailable-declared-sensor-supplies.patch
 		"${FILESDIR}"/72030-media-cix-port-isp-to-linux-7.2.patch
-		"${FILESDIR}"/7.3.x/72031-media-cix-use-current-rcu-free-head.patch
+		"${FILESDIR}"/72031-media-cix-use-current-rcu-free-head.patch
 		"${FILESDIR}"/73050-sound-soc-cix-harden-audio-paths.patch
-		"${FILESDIR}"/7.3.x/73060-sound-cix-declare-runtime-provider-dependencies.patch
+		"${FILESDIR}"/73060-sound-cix-declare-runtime-provider-dependencies.patch
 		"${FILESDIR}"/73066-sound-soc-cix-serialize-single-channel-stream-control.patch
 		"${FILESDIR}"/7.3.x/73067-dmaengine-retain-unquiesced-sky1-pcm-payloads.patch
 		"${FILESDIR}"/73068-asoc-cix-check-dma-before-directional-fifo-prepare.patch
@@ -591,13 +591,13 @@ src_prepare() {
 		esac
 	done
 	if use radxa-menu; then
-		eapply "${FILESDIR}"/90050-arm64-cix-add-radxa-orion-board-profiles.patch || die
-		eapply "${FILESDIR}"/90060-arm64-cix-model-orion-acpi-infrastructure.patch || die
+		eapply "${FILESDIR}"/7.3.x/90050-arm64-cix-add-radxa-orion-board-profiles.patch || die
+		eapply "${FILESDIR}"/7.3.x/90060-arm64-cix-model-orion-acpi-infrastructure.patch || die
 	fi
 	eapply \
 		"${FILESDIR}"/7.3.x/90096-soc-cix-add-firmware-scratch-diagnostics.patch \
-		"${FILESDIR}"/7.3.x/90098-pstore-ramoops-parse-firmware-node-properties.patch || die
-	eapply "${FILESDIR}"/7.3.x/90210-drm-panthor-correct-sky1-acpi-dma-coherency.patch || die
+		"${FILESDIR}"/90098-pstore-ramoops-parse-firmware-node-properties.patch || die
+	eapply "${FILESDIR}"/90210-drm-panthor-correct-sky1-acpi-dma-coherency.patch || die
 	eapply "${FILESDIR}"/90219-arm64-add-orion-o6-hifi5-ownership-policy.patch || die
 	eapply "${FILESDIR}"/7.3.x/90220-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch || die
 	eapply "${FILESDIR}"/7.3.x/90221-arm64-preserve-orion-hifi5-aperture-compatibly.patch || die

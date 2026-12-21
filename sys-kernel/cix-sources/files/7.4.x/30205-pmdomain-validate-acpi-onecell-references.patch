@@ -1,0 +1,31 @@
+pmdomain: wait for ACPI power-domain supplier probe completion
+
+The 7.4 port of vendor patch 0008 already validates the argument count,
+index and provider cells. A device link in the consumer probe state
+does not by itself mean the provider is bound. Defer in that interval.
+
+Orion SCMI forward port:
+  651d3c860799a8817ca047245be33bb7e99f6d64
+
+diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
+--- a/drivers/pmdomain/core.c
++++ b/drivers/pmdomain/core.c
+@@ -3896,7 +3896,17 @@ static int __genpd_dev_pm_attach_acpi(struct device *dev, struct device *base_de
+ 		goto unlock;
+ 	}
+ 
+-	/* Unbind the real consumer before its SCMI provider releases the domains. */
++	/* A probing supplier can also produce DL_STATE_CONSUMER_PROBE. */
++	if (READ_ONCE(supplier->links.status) != DL_DEV_DRIVER_BOUND) {
++		ret = -EPROBE_DEFER;
++		goto unlock;
++	}
++
++	/*
++	 * This orders normal unbind. On consumer probe failure the driver
++	 * core drops the link before devres detaches the domain, leaving
++	 * provider storage lifetime across that interval unresolved.
++	 */
+ 	link = device_link_add(base_dev, supplier, DL_FLAG_AUTOREMOVE_CONSUMER);
+ 	if (!link) {
+ 		ret = -EINVAL;

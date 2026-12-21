@@ -61,7 +61,7 @@ BDEPEND="
 PATCHES=(
 	"${FILESDIR}"/6.18.x/30010-clk-composite-export-devm-pdata-helper.patch
 	"${FILESDIR}"/6.18.x/50010-cifs-fix-softdep-declarations.patch
-	"${FILESDIR}"/50020-rtc-efi-restore-verified-wakeup-alarm.patch
+	"${FILESDIR}"/6.18.x/50020-rtc-efi-restore-verified-wakeup-alarm.patch
 )
 
 # Applied explicitly between vendor replacements and the post-vendor series.

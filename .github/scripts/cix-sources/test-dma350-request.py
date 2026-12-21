@@ -158,13 +158,18 @@ struct dma_device {
 struct dma_router { void (*route_free)(void *, void *); void *dev; };
 struct dma_chan {
     struct dma_device *device;
-    struct dma_chan_dev *dev;
+    /* Linux 7.4 names this member chan_dev and keeps dev as an alias. */
+    union { struct dma_chan_dev *dev; struct dma_chan_dev *chan_dev; };
     int client_count;
     struct dma_router *router;
     void *route_data;
     struct device *slave;
     char *name, *dbg_client_name;
 };
+static inline struct device *dmaengine_chan_dev(struct dma_chan *chan)
+{
+    return &chan->chan_dev->device;
+}
 struct provider { struct dma_device dma; struct dma_chan chan; };
 static void get_device(struct device *d) { assert(d->refs++); }
 static void put_device(struct device *d) {

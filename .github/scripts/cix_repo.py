@@ -7,8 +7,8 @@ PACKAGE = Path('sys-kernel/cix-sources')
 REFERENCE = re.compile(r'\$\{FILESDIR\}["\']?/([\w.+/-]+)(?=[\s"\');}]|$)')
 VERSION = r'\d+\.\d+\.\d+(?:-r\d+)?'
 SOURCE_EBUILD = re.compile(r'^cix-sources-(\d+)\.(\d+)\.(\d+)(?:-r(\d+))?\.ebuild$')
-MAINTAINED_LINES = ("6.18", "7.3")
-UBUNTU_CONFIG_SEED_BY_LINE = {"6.18": "6.17", "7.3": "7.0"}
+MAINTAINED_LINES = ("6.18", "7.4")
+UBUNTU_CONFIG_SEED_BY_LINE = {"6.18": "6.17", "7.4": "7.0"}
 
 
 def release_ebuilds(package_dir):
@@ -26,6 +26,9 @@ def release_ebuilds(package_dir):
             continue
 
         line = f"{major}.{minor}"
+        if ebuild.name == "cix-sources-7.3.10.ebuild":
+            # Keep the previous candidate available until 7.4 is accepted.
+            continue
         if line not in MAINTAINED_LINES:
             raise SystemExit(
                 f"Linux {line} has no declared release policy; "
