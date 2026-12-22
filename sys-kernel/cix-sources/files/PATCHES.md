@@ -285,7 +285,7 @@ gates. Other register fields retain their values.
 | 6.18 | `6.18.x/30170-clk-scmi-protect-sky1-critical-roots.patch` | — |
 | 7.3 | `7.3.x/30170-clk-scmi-protect-sky1-critical-roots.patch` | — |
 | 7.4 | `7.4.x/30170-clk-scmi-protect-sky1-critical-roots.patch` | — |
-| 6.18.69, 7.3.10 | `30220-clk-cix-restore-audss-cru-context.patch` | — |
+| 6.18.70, 7.3.10 | `30220-clk-cix-restore-audss-cru-context.patch` | — |
 | 7.4 | `7.4.x/30220-clk-cix-restore-audss-cru-context.patch` | — |
 | 6.18 | `6.18.x/30010-clk-composite-export-devm-pdata-helper.patch` | — |
 
@@ -358,7 +358,7 @@ and clock lifetime.
 | 6.18 | `vendor:00482-pinctrl-cix-sky1-Provide-pin-control-dummy-states.patch` | — |
 | 6.18 | `vendor:00483-pinctrl-cix-Fix-obscure-dependency.patch` | — |
 | 6.18 | `vendor:00484-pinctrl-cix-sky1-Unexport-sky1_pinctrl_pm_ops.patch` | — |
-| 6.18.69, 7.3.10 | `vendor-0067-backlight-pwm-add-safe-firmware-node-support.patch` | — |
+| 6.18.70, 7.3.10 | `vendor-0067-backlight-pwm-add-safe-firmware-node-support.patch` | — |
 | 7.4 | `7.4.x/vendor-0067-backlight-pwm-add-safe-firmware-node-support.patch` | — |
 | All | `40052-pinctrl-sky1-validate-o6-camera-mclk-duplication.patch` | — |
 | All | `40053-pinctrl-acpi-own-deferred-config-pathnames.patch` | — |
@@ -572,7 +572,7 @@ before teardown.
 | All | `vendor:1003-linlondp-add-api-fix-up-to-6.18.patch` | — |
 | All | `vendor:1004-linlondp-disable-enable_render-by-default.patch` | — |
 | All | `vendor:1005-linlondp-set-DRM_FBDEV_DMA_DRIVER_OPS-for-linlondp-kms-driver.patch` | — |
-| 6.18.69, 7.3.10 | `vendor:1006-drm-panel-add-fwnode_drm_find_panel.patch` | — |
+| 6.18.70, 7.3.10 | `vendor:1006-drm-panel-add-fwnode_drm_find_panel.patch` | — |
 | 7.4 | `7.4.x/vendor-1006-drm-panel-add-fwnode-drm-find-panel.patch` | — |
 | 7.4 | `7.4.x/90230-drm-cix-create-plane-and-crtc-state.patch` | — |
 | All | `vendor:1007-fix-26q2-linlondp-for-mainline.patch` | — |
@@ -732,7 +732,7 @@ stays at 4 KiB even on a large-page kernel.
 | 7.4 | `7.4.x/vendor-0021-sound-soc-cix-sky1-add-audited-sof-support.patch` | — |
 | 7.3 | `7.3.x/vendor-0023-sound-sof-clean-up-debugfs-lifetime.patch` | — |
 | 7.4 | `7.4.x/vendor-0023-sound-sof-clean-up-debugfs-lifetime.patch` | — |
-| 6.18.69, 7.3.10 | `90219-arm64-add-orion-o6-hifi5-ownership-policy.patch` | — |
+| 6.18.70, 7.3.10 | `90219-arm64-add-orion-o6-hifi5-ownership-policy.patch` | — |
 | 7.4 | `7.4.x/90219-arm64-add-orion-o6-hifi5-ownership-policy.patch` | — |
 | 6.18 | `6.18.x/90220-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch` | — |
 | 7.3 | `7.3.x/90220-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch` | — |
