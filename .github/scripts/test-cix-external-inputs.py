@@ -527,6 +527,39 @@ class RefreshTests(unittest.TestCase):
 
 
 class VersionCheckTests(unittest.TestCase):
+    def test_act_release_advisory(self):
+        stable = {"tag_name": "v0.2.100", "draft": False, "prerelease": False}
+        for release, newer in (
+            (stable, True),
+            ({**stable, "tag_name": "v0.3.0"}, True),
+            ({**stable, "tag_name": "v0.2.99"}, False),
+            ({**stable, "tag_name": "v0.2.9"}, False),
+            ({**stable, "tag_name": "v0.3.0-rc.1"}, False),
+            ({**stable, "draft": True}, False),
+            ({**stable, "prerelease": True}, False),
+            ({"tag_name": "v0.3.0"}, False),
+            (None, False),
+            (TimeoutError(), False),
+        ):
+            with self.subTest(release=release), tempfile.TemporaryDirectory() as directory:
+                summary = Path(directory) / "summary"
+                output = io.StringIO()
+                with (
+                    patch.object(VERSIONS, "LAST_ASSESSED_ACT", "v0.2.99"),
+                    patch.object(VERSIONS, "fetch_upstream", side_effect=[release]) as fetch,
+                    patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)),
+                    patch.object(sys, "argv", ["check-cix-source-versions.py", "--act-only"]),
+                    contextlib.redirect_stdout(output),
+                ):
+                    VERSIONS.main()
+                fetch.assert_called_once_with("https://api.github.com/repos/nektos/act/releases/latest")
+                self.assertEqual("::warning" in output.getvalue(), newer)
+                self.assertEqual(summary.exists(), newer)
+                if newer:
+                    text = summary.read_text()
+                    for expected in (release["tag_name"], "v0.2.99", "ACT_CURRENT_ARTIFACTS=1", "SHA-256"):
+                        self.assertIn(expected, text)
+
     def test_comparisons_and_retirement(self):
         base = ("6.18.60", "7.4.7")
         maintained = ("6.18.60", "7.4.7")

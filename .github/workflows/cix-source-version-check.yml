@@ -34,6 +34,13 @@ jobs:
       - name: Check out overlay
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Retire with the legacy act artifact actions and their Dependabot exclusions.
+      - name: Check for a new stable act release
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/check-cix-source-versions.py --act-only
+
       - name: Compare maintained versions with live Gentoo sources
         env:
           GITHUB_TOKEN: ${{ github.token }}
