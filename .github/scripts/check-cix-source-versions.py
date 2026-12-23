@@ -6,7 +6,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import urllib.request
+from http.client import HTTPException
 from pathlib import Path
 
 from cix_external_inputs import GENTOO_EBUILD, compact_gentoo_metadata
@@ -17,10 +19,16 @@ UPSTREAM_API = (
     "https://api.github.com/repos/gentoo/gentoo/contents/"
     "sys-kernel/gentoo-sources?ref=master"
 )
+ACT_LATEST = "https://api.github.com/repos/nektos/act/releases/latest"
+LAST_ASSESSED_ACT = "v0.2.99"  # Advance only after testing an official release.
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--act-only", action="store_true",
+        help="advise when an official act release needs artifact compatibility testing",
+    )
     parser.add_argument(
         "--package-dir",
         type=Path,
@@ -52,7 +60,7 @@ def gentoo_versions(entries: object) -> dict[str, dict[str, str]]:
     return selected
 
 
-def fetch_upstream() -> list[dict[str, object]]:
+def fetch_upstream(url: str = UPSTREAM_API) -> object:
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": "cix-sources-version-check",
@@ -60,13 +68,49 @@ def fetch_upstream() -> list[dict[str, object]]:
     }
     if token := os.environ.get("GITHUB_TOKEN"):
         headers["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(UPSTREAM_API, headers=headers)
+    request = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.load(response)
 
 
+def check_act() -> None:
+    try:
+        release = fetch_upstream(ACT_LATEST)
+    except (OSError, HTTPException, ValueError):
+        print("::notice::Could not fetch the latest nektos/act release. Skipping the advisory.")
+        return
+
+    if not isinstance(release, dict) or any(release.get(key) is not False for key in ("draft", "prerelease")):
+        print("::notice::No confirmed stable nektos/act release in the response.")
+        return
+    tag = release.get("tag_name")
+    if not isinstance(tag, str) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+        print("::notice::Unrecognised nektos/act release tag. Skipping the advisory.")
+        return
+
+    def version(value: str) -> tuple[int, ...]:
+        return tuple(map(int, value[1:].split(".")))
+
+    if version(tag) <= version(LAST_ASSESSED_ACT):
+        print(f"nektos/act {tag} is no newer than the last assessed release {LAST_ASSESSED_ACT}.")
+        return
+
+    message = (
+        f"nektos/act {tag} is newer than the last assessed release {LAST_ASSESSED_ACT}. "
+        "Requalify inter-job artifact uploads and downloads with ACT_CURRENT_ARTIFACTS=1 "
+        "on native macOS and Docker. Verify the transferred files and SHA-256 checksums."
+    )
+    print(f"::warning title=act artifact compatibility::{message}")
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as output:
+            print(f"### [act {tag}](https://github.com/nektos/act/releases/tag/{tag})\n\n{message}", file=output)
+
+
 def main() -> None:
     args = parse_args()
+    if args.act_only:
+        check_act()
+        return
     local = local_versions(args.package_dir)
     if args.upstream_json:
         upstream_data = json.loads(args.upstream_json.read_text(encoding="utf-8"))
