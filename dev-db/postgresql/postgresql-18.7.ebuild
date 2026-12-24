@@ -1,17 +1,17 @@
-# Copyright 1999-2024 Gentoo Authors
+# Copyright 1999-2026 Gentoo Authors
 # Distributed under the terms of the GNU General Public License v2
 
 EAPI=8
 
-PYTHON_COMPAT=( python3_{10..13} )
-LLVM_COMPAT=( {15..19} )
+PYTHON_COMPAT=( python3_{12..14} )
+LLVM_COMPAT=( {16..23} )
 LLVM_OPTIONAL=1
 
-inherit flag-o-matic linux-info llvm-r1 pam python-single-r1 systemd tmpfiles
+inherit dot-a flag-o-matic linux-info llvm-r2 pam python-single-r1 systemd tmpfiles
 
 nest_usedep() {
 	local front back
-	while [ $(( ${#} )) -gt 1 ]; do
+	while (( ${#} > 1 )); do
 		front+="${1}? ( "
 		back+=" )"
 		shift
@@ -19,20 +19,18 @@ nest_usedep() {
 	echo "${front}${1}${back}"
 }  # nest_usedep
 
-KEYWORDS="~alpha amd64 arm arm64 ~hppa ~loong ~mips ppc ppc64 ~riscv ~s390 sparc x86 ~amd64-linux ~x86-linux ~ppc-macos ~x64-macos ~x64-solaris"
-
-SLOT=$(ver_cut 1)
-
-MY_PV=${PV/_/}
-S="${WORKDIR}/${PN}-${MY_PV}"
-
-SRC_URI="https://ftp.postgresql.org/pub/source/v${MY_PV}/postgresql-${MY_PV}.tar.bz2"
-
-LICENSE="POSTGRESQL GPL-2"
 DESCRIPTION="PostgreSQL RDBMS"
 HOMEPAGE="https://www.postgresql.org/"
 
-IUSE="debug doc +icu kerberos ldap llvm +lz4 nls pam perl python +readline selinux +server ssl static-libs systemd tcl uuid xml zlib +zstd"
+MY_PV=${PV/_/}
+SRC_URI="https://ftp.postgresql.org/pub/source/v${MY_PV}/postgresql-${MY_PV}.tar.bz2"
+S="${WORKDIR}/${PN}-${MY_PV}"
+LICENSE="POSTGRESQL GPL-2"
+SLOT=$(ver_cut 1)
+
+KEYWORDS="~alpha amd64 arm arm64 ~hppa ~loong ~mips ppc ppc64 ~riscv ~s390 ~sparc x86 ~x64-macos ~x64-solaris"
+
+IUSE="debug doc +icu kerberos ldap llvm +lz4 nls +numa oauth pam perl python +readline selinux +server ssl static-libs systemd tcl +uring uuid xml zlib +zstd"
 
 REQUIRED_USE="python? ( ${PYTHON_REQUIRED_USE} )"
 
@@ -55,6 +53,8 @@ CDEPEND="
 		llvm-core/llvm:${LLVM_SLOT}
 		') )
 	lz4? ( app-arch/lz4 )
+	numa? ( sys-process/numactl )
+	oauth? ( net-misc/curl[adns] )
 	pam? ( sys-libs/pam )
 	perl? ( >=dev-lang/perl-5.8:= )
 	python? ( ${PYTHON_DEPS} )
@@ -62,12 +62,13 @@ CDEPEND="
 	server? ( systemd? ( sys-apps/systemd ) )
 	ssl? ( >=dev-libs/openssl-0.9.6-r1:0= )
 	tcl? ( >=dev-lang/tcl-8:0= )
+	uring? ( sys-libs/liburing )
 	uuid? (
 		${UTIL_LINUX_LIBC[@]/%/? ( sys-apps/util-linux )}
 		$(nest_usedep ${UTIL_LINUX_LIBC[@]/#/!} dev-libs/ossp-uuid)
 	)
-	xml? ( dev-libs/libxml2 dev-libs/libxslt )
-	zlib? ( sys-libs/zlib )
+	xml? ( dev-libs/libxml2:= dev-libs/libxslt )
+	zlib? ( virtual/zlib:= )
 	zstd? ( app-arch/zstd )
 "
 
@@ -82,10 +83,9 @@ RDEPEND="${CDEPEND}
 	selinux? ( sec-policy/selinux-postgresql )
 "
 
-# Openjade, docbook, XML, and XSLT are needed to generate manpages and
+# Docbook, XML, and XSLT are needed to generate manpages and
 # any documentation that may be elected.
 BDEPEND="
-	app-text/openjade
 	app-text/docbook-dsssl-stylesheets
 	app-text/docbook-sgml-dtd:4.5
 	app-text/docbook-xml-dtd:4.5
@@ -95,7 +95,7 @@ BDEPEND="
 "
 
 pkg_setup() {
-	use llvm && llvm-r1_pkg_setup
+	use llvm && llvm-r2_pkg_setup
 
 	use server && CONFIG_CHECK="~SYSVIPC" linux-info_pkg_setup
 
@@ -112,18 +112,22 @@ src_prepare() {
 	# hardened and non-hardened environments. (Bug #528786)
 	sed 's/@install_bin@/install -c/' -i src/Makefile.global.in || die
 
-	use server || eapply "${FILESDIR}/${PN}-17.0-no-server.patch"
+	use server || eapply "${FILESDIR}/${PN}-18.0-no-server.patch"
 
 	if use pam ; then
-		sed -e "s/\(#define PGSQL_PAM_SERVICE \"postgresql\)/\1-${SLOT}/" \
-				-i src/backend/libpq/auth.c ||
+		sed \
+				-e "s/\(#define PGSQL_PAM_SERVICE \"postgresql\)/\1-${SLOT}/" \
+				-i src/backend/libpq/auth.c || \
 			die 'PGSQL_PAM_SERVICE rename failed.'
 	fi
 
+	default
 	eapply_user
 }
 
 src_configure() {
+	lto-guarantee-fat
+
 	# Fails to build with C23, fallback to the old default in < GCC 15
 	# for now: https://marc.info/?l=pgsql-bugs&m=173185132906874&w=2
 	append-cflags -std=gnu17
@@ -164,6 +168,8 @@ src_configure() {
 		$(use_with ldap) \
 		$(use_with llvm) \
 		$(use_with lz4) \
+		$(use_with numa libnuma) \
+		$(use_with oauth libcurl) \
 		$(use_with pam) \
 		$(use_with perl) \
 		$(use_with python) \
@@ -171,18 +177,14 @@ src_configure() {
 		$(use_with ssl openssl) \
 		$(usex server "$(use_with systemd)" '--without-systemd') \
 		$(use_with tcl) \
+		$(use_with uring liburing) \
 		${uuid_config} \
 		$(use_with xml libxml) \
 		$(use_with xml libxslt) \
 		$(use_with zlib) \
 		$(use_with zstd) \
 		$(use_enable nls)"
-	if use alpha; then
-		myconf+=" --disable-spinlocks"
-	else
-		# Should be the default but just in case
-		myconf+=" --enable-spinlocks"
-	fi
+
 	econf ${myconf}
 }
 
@@ -251,15 +253,16 @@ src_install() {
 		find "${ED}" -name '*.a' \
 			! -name libpgport.a \
 			! -name libpgcommon.a \
-			 -delete
+			  -delete
+	strip-lto-bytecode "${ED}"
 
 	# Make slot specific links to programs
 	local f bn
 	for f in $(
-		find "${ED}/usr/$(get_libdir)/postgresql-${SLOT}/bin" \
-			-mindepth 1 \
-			-maxdepth 1
-	)
+			find "${ED}/usr/$(get_libdir)/postgresql-${SLOT}/bin" \
+				-mindepth 1 \
+				-maxdepth 1
+		)
 	do
 		bn=$(basename "${f}")
 		dosym "../$(get_libdir)/postgresql-${SLOT}/bin/${bn}" \

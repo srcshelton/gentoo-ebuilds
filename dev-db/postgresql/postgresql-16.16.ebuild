@@ -1,13 +1,13 @@
-# Copyright 1999-2024 Gentoo Authors
+# Copyright 1999-2026 Gentoo Authors
 # Distributed under the terms of the GNU General Public License v2
 
 EAPI=8
 
-PYTHON_COMPAT=( python3_{10..13} )
-LLVM_COMPAT=( {15..18} )
+PYTHON_COMPAT=( python3_{12..14} )
+LLVM_COMPAT=( {16..23} )
 LLVM_OPTIONAL=1
 
-inherit flag-o-matic linux-info llvm-r1 pam python-single-r1 systemd tmpfiles
+inherit dot-a flag-o-matic linux-info llvm-r2 pam python-single-r1 systemd tmpfiles
 
 nest_usedep() {
 	local front back
@@ -19,18 +19,16 @@ nest_usedep() {
 	echo "${front}${1}${back}"
 }  # nest_usedep
 
-KEYWORDS="~alpha amd64 arm arm64 ~hppa ~loong ~mips ppc ppc64 ~riscv ~s390 sparc x86 ~amd64-linux ~x86-linux ~ppc-macos ~x64-macos ~x64-solaris"
-
-SLOT=$(ver_cut 1)
-
-MY_PV=${PV/_/}
-S="${WORKDIR}/${PN}-${MY_PV}"
-
-SRC_URI="https://ftp.postgresql.org/pub/source/v${MY_PV}/postgresql-${MY_PV}.tar.bz2"
-
-LICENSE="POSTGRESQL GPL-2"
 DESCRIPTION="PostgreSQL RDBMS"
 HOMEPAGE="https://www.postgresql.org/"
+
+MY_PV=${PV/_/}
+SRC_URI="https://ftp.postgresql.org/pub/source/v${MY_PV}/postgresql-${MY_PV}.tar.bz2"
+S="${WORKDIR}/${PN}-${MY_PV}"
+LICENSE="POSTGRESQL GPL-2"
+SLOT=$(ver_cut 1)
+
+KEYWORDS="~alpha amd64 arm arm64 ~hppa ~loong ~mips ppc ppc64 ~riscv ~s390 ~sparc x86 ~x64-macos ~x64-solaris"
 
 IUSE="debug doc +icu kerberos ldap llvm +lz4 nls pam perl python +readline selinux +server ssl static-libs systemd tcl uuid xml zlib +zstd"
 
@@ -66,8 +64,8 @@ CDEPEND="
 		${UTIL_LINUX_LIBC[@]/%/? ( sys-apps/util-linux )}
 		$(nest_usedep ${UTIL_LINUX_LIBC[@]/#/!} dev-libs/ossp-uuid)
 	)
-	xml? ( dev-libs/libxml2 dev-libs/libxslt )
-	zlib? ( sys-libs/zlib )
+	xml? ( dev-libs/libxml2:= dev-libs/libxslt )
+	zlib? ( virtual/zlib:= )
 	zstd? ( app-arch/zstd )
 "
 
@@ -83,7 +81,7 @@ selinux? ( sec-policy/selinux-postgresql )
 "
 
 pkg_setup() {
-	use llvm && llvm-r1_pkg_setup
+	use llvm && llvm-r2_pkg_setup
 
 	use server && CONFIG_CHECK="~SYSVIPC" linux-info_pkg_setup
 
@@ -112,6 +110,8 @@ src_prepare() {
 }
 
 src_configure() {
+	lto-guarantee-fat
+
 	case ${CHOST} in
 		*-darwin*|*-solaris*)
 			use nls && append-libs intl
@@ -230,7 +230,8 @@ src_install() {
 		find "${ED}" -name '*.a' \
 			! -name libpgport.a \
 			! -name libpgcommon.a \
-			 -delete
+			-delete
+	strip-lto-bytecode "${ED}"
 
 	# Make slot specific links to programs
 	local f bn
