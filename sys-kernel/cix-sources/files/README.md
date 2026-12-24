@@ -28,7 +28,7 @@ whether a specific sensor, panel or audio route works on your board.
 | Kernel | Gentoo package | Gentoo patch set | CIX source |
 | --- | --- | --- | --- |
 | [Linux 7.4.0](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v7.4) | `cix-sources-7.4.0` | `7.4-1` base, extras, and experimental | [`cix-linux-main` at `99c1300`](https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780) |
-| [Linux 6.18.70](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v6.18.70) | `cix-sources-6.18.70` | `6.18-80` base and extras | [`cix-linux-main` at `99c1300`](https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780) |
+| [Linux 6.18.71](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v6.18.71) | `cix-sources-6.18.71` | `6.18-81` base and extras | [`cix-linux-main` at `99c1300`](https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780) |
 
 For the changes to upstream Linux, individual drivers and kernel versions,
 see the [patch guide](PATCHES.md).
@@ -45,7 +45,7 @@ firmware family and page size.
 | Board | `o6`, `o6n` | Match the physical board. |
 | Firmware | `fw1.2`, `fw1.3` | Match your firmware family. See the [ACPI guide](ACPI_TABLE_UPGRADE.md#available-profiles) for compatible stock releases and custom firmware. |
 | Page size | `arm64`, `arm64-64k` | The default `arm64` uses 4 KiB pages. Choose 64 KiB only if your userspace and drivers support it. |
-| Kernel | `7.4.0`, `6.18.70` | Choose the primary or LTS kernel. |
+| Kernel | `7.4.0`, `6.18.71` | Choose the primary or LTS kernel. |
 
 O6 images and O6N firmware 1.2 images include full ACPI corrections.
 O6N firmware 1.3 images use supplemental corrections. All images use
