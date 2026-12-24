@@ -80,6 +80,7 @@ if [[ ${PV} != 9999* ]]; then
 	# Gentoo patches to fix runtime issues, cross-compile errors, etc
 	PATCHES=(
 		"${WORKDIR}/vim-patches-vim-${VIM_PATCHES_VERSION}-patches"
+		"${FILESDIR}/vim-9.1.1652-background-resume.patch"
 	)
 fi
 

@@ -1,0 +1,206 @@
+Unix: let a background Vim preserve files before restoring the tty
+
+After Ctrl-Z or :suspend a pending TERM or HUP can be deferred until
+the next input wait.  In the background tcsetattr() stops Vim first,
+and another CONT can re-enter terminal setup inside the signal handler.
+
+Defer external resume work to the input loop.  Wait for foreground
+ownership with termination enabled before restoring raw mode.  Keep
+preservation off the background tty even with stty tostop.
+
+Local fix for Vim 9.1.1652 and 9.2.1275.  Regression test in the overlay at
+.github/scripts/test-vim-job-control.py.
+
+diff --git a/src/os_unix.c b/src/os_unix.c
+index cc1db3d..e5da1a1 100644
+--- a/src/os_unix.c
++++ b/src/os_unix.c
+@@ -301,8 +301,7 @@ static void sig_winch SIGPROTOARG;
+ #endif
+ #if defined(SIGTSTP)
+ static void sig_tstp SIGPROTOARG;
+-// volatile because it is used in signal handler sig_tstp() and
+-// sigcont_handler().
++// volatile because it is used in signal handler sig_tstp().
+ static volatile sig_atomic_t in_mch_suspend = FALSE;
+ #endif
+ #if defined(SIGINT)
+@@ -1199,6 +1198,19 @@ mch_didjmp(void)
+ }
+ #endif
+ 
++// A non-terminal or a lost controlling terminal is not a background job.
++    static int
++in_background(void)
++{
++#if defined(SIGTTOU) && defined(_POSIX_JOB_CONTROL)
++    pid_t	fg = tcgetpgrp(read_cmd_fd);
++
++    return fg >= 0 && fg != getpgrp();
++#else
++    return FALSE;
++#endif
++}
++
+ /*
+  * This function handles deadly signals.
+  * It tries to preserve any swap files and exit properly.
+@@ -1320,6 +1332,16 @@ deathtrap SIGDEFARG(sigarg)
+     deadly_signal = sigarg;
+ #endif
+ 
++    // In the background even printing the preservation message can stop
++    // us ("stty tostop").  Don't flush the foreground job's input or
++    // poll it for CTRL-C in mch_breakcheck() while syncing swap files.
++    if (full_screen && in_background())
++    {
++	termcap_active = FALSE;
++	mch_cur_tmode = TMODE_UNKNOWN;
++	silent_mode = TRUE;
++	p_verbose = 0;
++    }
+     full_screen = FALSE;	// don't write message to the GUI, it might be
+ 				// part of the problem...
+     /*
+@@ -1368,25 +1390,10 @@ deathtrap SIGDEFARG(sigarg)
+ #endif
+ }
+ 
+-/*
+- * Invoked after receiving SIGCONT.  We don't know what happened while
+- * sleeping, deal with part of that.
+- */
+-    static void
+-after_sigcont(void)
+-{
+-    // Don't change "oldtitle" in a signal handler, set a flag to obtain it
+-    // again later.
+-    oldtitle_outdated = TRUE;
+-
+-    settmode(TMODE_RAW);
+-    need_check_timestamps = TRUE;
+-    did_check_timestamps = FALSE;
+-}
++// Whether vim_handle_signal() should postpone termination.
++static volatile sig_atomic_t signals_blocked = TRUE;
+ 
+ #if defined(SIGCONT)
+-static void sigcont_handler SIGPROTOARG;
+-
+ /*
+  * With multi-threading, suspending might not work immediately.  Catch the
+  * SIGCONT signal, which will be used as an indication whether the suspending
+@@ -1407,16 +1414,56 @@ static void sigcont_handler SIGPROTOARG;
+     static void
+ sigcont_handler SIGDEFARG(sigarg)
+ {
+-    if (in_mch_suspend)
++    // Terminal I/O and redrawing must wait for normal execution.
++    sigcont_received = TRUE;
++}
++#endif
++
++/*
++ * "bg" continues us without giving us the terminal.  Stop as tcsetattr()
++ * would, but first allow a postponed TERM or HUP to preserve the buffers.
++ * Otherwise we can keep stopping before we get back to ui_inchar().
++ */
++    static void
++after_sigcont(void)
++{
++#if defined(SIGTTOU) && defined(SIGCONT)
++    if (full_screen && in_background())
+     {
+-	sigcont_received = TRUE;
++	int	was_blocked = signals_blocked;
++
++	(void)vim_handle_signal(SIGNAL_UNBLOCK);
++	do
++	{
++	    sigcont_received = FALSE;
++	    raise(SIGTTOU);
++	    // Avoid spinning if SIGTTOU is ignored or blocked.
++	    while (!sigcont_received && in_background())
++		mch_delay(100L, MCH_DELAY_IGNOREINPUT);
++	} while (in_background());
++	if (was_blocked)
++	    (void)vim_handle_signal(SIGNAL_BLOCK);
+     }
+-    else
++#endif
++#ifdef SIGCONT
++    sigcont_received = FALSE;
++#endif
++    oldtitle_outdated = TRUE;
++    settmode(TMODE_RAW);
++    need_check_timestamps = TRUE;
++    did_check_timestamps = FALSE;
++}
++
++#ifdef SIGCONT
++// A SIGSTOP cannot be caught.  The shell may have restored cooked mode
++// even though we still think the terminal is in raw mode.
++    static void
++check_sigcont(void)
++{
++    if (sigcont_received && !in_mch_suspend && !signals_blocked
++				&& full_screen && cur_tmode == TMODE_RAW)
+     {
+-	// We didn't suspend ourselves, assume we were stopped by a SIGSTOP
+-	// signal (which can't be intercepted) and get a SIGCONT.  Need to get
+-	// back to a sane mode. We should redraw, but we can't really do that
+-	// in a signal handler, do a redraw later.
++	cur_tmode = TMODE_UNKNOWN;
+ 	after_sigcont();
+ 	redraw_later(UPD_CLEAR);
+ 	cursor_on_force();
+@@ -1764,15 +1811,14 @@ unblock_signals(sigset_t *set)
+     int
+ vim_handle_signal(int sig)
+ {
+-    static int got_signal = 0;
+-    static int blocked = TRUE;
++    static volatile sig_atomic_t got_signal = 0;
+ 
+     switch (sig)
+     {
+-	case SIGNAL_BLOCK:   blocked = TRUE;
++	case SIGNAL_BLOCK:   signals_blocked = TRUE;
+ 			     break;
+ 
+-	case SIGNAL_UNBLOCK: blocked = FALSE;
++	case SIGNAL_UNBLOCK: signals_blocked = FALSE;
+ 			     if (got_signal != 0)
+ 			     {
+ 				 kill(getpid(), got_signal);
+@@ -1780,7 +1826,7 @@ vim_handle_signal(int sig)
+ 			     }
+ 			     break;
+ 
+-	default:	     if (!blocked)
++	default:	     if (!signals_blocked)
+ 				 return TRUE;	// exit!
+ 			     got_signal = sig;
+ #ifdef SIGPWR
+@@ -6743,6 +6789,10 @@ RealWaitForChar(int fd, long msec, int *check_for_gpm UNUSED, int *interrupted)
+ 	if (interrupted != NULL)
+ 	    *interrupted = FALSE;
+ 
++# ifdef SIGCONT
++	if (fd == read_cmd_fd)
++	    check_sigcont();
++# endif
+ 	ret = poll(fds, nfd, towait);
+ 
+ 	result = ret > 0 && (fds[0].revents & POLLIN);
+@@ -6845,6 +6895,10 @@ RealWaitForChar(int fd, long msec, int *check_for_gpm UNUSED, int *interrupted)
+ 	 * Select on ready for reading and exceptional condition (end of file).
+ 	 */
+ select_eintr:
++# ifdef SIGCONT
++	if (fd == read_cmd_fd)
++	    check_sigcont();
++# endif
+ 	FD_ZERO(&rfds);
+ 	FD_ZERO(&wfds);
+ 	FD_ZERO(&efds);

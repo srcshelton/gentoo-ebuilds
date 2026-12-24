@@ -499,7 +499,7 @@ used to build perl)
 * app-editors/vim-core
     * Correctly symlink 'docs' files
 * app-editors/vim
-    * Correctly symlink 'docs' files
+    * Correctly symlink 'docs' files, allow suspended vim to preserve modified buffers and exit on SIGTERM or SIGHUP when resumed in the background
 * app-misc/ca-certificates
     * Don't install files for creating .deb archives to `/usr/share/doc/${PF}/examples/`
 * app-misc/colordiff
