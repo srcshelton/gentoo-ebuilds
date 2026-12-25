@@ -237,6 +237,19 @@ class FreshnessTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "Linux 7.5.*onboarding"):
                 self.run_check()
 
+    def test_new_series_without_consumed_tree_change(self):
+        self.ebuild("6.18.62", ACTIVE, self.head)
+        self.ebuild("7.4.7", "patches-7.3", self.head)
+        self.write("patches-7.4/01.patch", "new")
+        self.write("tools/README", "unrelated")
+        self.commit()
+        real_clone = freshness.clone
+        with patch.object(freshness, "clone", side_effect=lambda _, scratch: real_clone(str(self.vendor), scratch)):
+            result, output = self.run_check()
+        self.assertEqual(result, 0)
+        self.assertEqual(output.count("::warning::Review new CIX series patches-7.4"), 1)
+        self.assertNotIn("tools", output)
+
     def test_live_retry_and_exhaustion(self):
         self.ebuild("6.18.62", ACTIVE, self.head)
         self.ebuild("7.4.7", "patches-7.3", self.head)
