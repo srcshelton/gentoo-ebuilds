@@ -21,11 +21,20 @@ UPSTREAM_API = (
 )
 ACT_LATEST = "https://api.github.com/repos/nektos/act/releases/latest"
 LAST_ASSESSED_ACT = "v0.2.99"  # Advance only after testing an official release.
+ARMBIAN = "https://api.github.com/repos/armbian/build"
+ARCHIVE = "patch/kernel/archive"
+# Advance only after reviewing the CIX patch changes on both lines.
+ARMBIAN_REVIEW = "6234e78761798bea81bd8613ecba9b2decd522d3"
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    advisory = parser.add_mutually_exclusive_group()
+    advisory.add_argument(
+        "--armbian-only", action="store_true",
+        help="advise on changes to the Armbian CIX patch trees",
+    )
+    advisory.add_argument(
         "--act-only", action="store_true",
         help="advise when an official act release needs artifact compatibility testing",
     )
@@ -73,6 +82,81 @@ def fetch_upstream(url: str = UPSTREAM_API) -> object:
         return json.load(response)
 
 
+def armbian_series(ref):
+    entries = fetch_upstream(f"{ARMBIAN}/contents/{ARCHIVE}?ref={ref}")
+    if not isinstance(entries, list) or not entries or len(entries) >= 1000:
+        raise ValueError("missing or potentially truncated archive listing")
+    series = {}
+    for entry in entries:
+        name = entry["name"]
+        if name.startswith("cix-") and entry["type"] == "dir":
+            if not re.fullmatch(r"[a-zA-Z0-9_.-]+", name) or not re.fullmatch(r"[a-f0-9]{40}", entry["sha"]):
+                raise ValueError("invalid CIX directory entry")
+            series[name] = entry["sha"]
+    return series
+
+
+def armbian_changes(old, new):
+    # Only expand changed Git trees. Match moves by identical blob, including
+    # between kernel series. A rewrite plus rename appears as removal/addition.
+    def paths(before, after):
+        result = {}
+        for name, sha in sorted(before.items()):
+            if after.get(name) == sha:
+                continue
+            data = fetch_upstream(f"{ARMBIAN}/git/trees/{sha}?recursive=1")
+            if data["truncated"] is not False or data["sha"] != sha:
+                raise ValueError("incomplete CIX tree")
+            for entry in data["tree"]:
+                if entry["type"] == "blob":
+                    result[f"{name}/{entry['path']}"] = entry["sha"]
+        return result
+
+    before, after = paths(old, new), paths(new, old)
+    changes = [f"new series {name}" for name in sorted(new.keys() - old.keys())]
+    changes.extend(f"removed series {name}" for name in sorted(old.keys() - new.keys()))
+    added = sorted(after.keys() - before.keys())
+    for path, blob in sorted(before.items()):
+        if path in after:
+            if blob != after[path]:
+                changes.append(f"modified {path}")
+        else:
+            moved = next((p for p in added if after[p] == blob), None)
+            if moved:
+                changes.append(f"renamed {path} -> {moved}")
+                added.remove(moved)
+            else:
+                changes.append(f"removed {path}")
+    return changes + [f"added {path}" for path in added]
+
+
+def check_armbian():
+    try:
+        head = fetch_upstream(f"{ARMBIAN}/commits/main")["sha"]
+        if not re.fullmatch(r"[a-f0-9]{40}", head):
+            raise ValueError("invalid Armbian revision")
+        reviewed = armbian_series(ARMBIAN_REVIEW)
+        if not reviewed:
+            raise ValueError("missing reviewed CIX series")
+        changes = armbian_changes(reviewed, armbian_series(head)) if head != ARMBIAN_REVIEW else []
+    except (OSError, HTTPException, KeyError, ValueError, TypeError, AttributeError) as exc:
+        message = f"Armbian CIX comparison unavailable ({type(exc).__name__}). Retry the maintenance check."
+        details = ""
+    else:
+        if not changes:
+            print(f"Armbian CIX trees unchanged since {ARMBIAN_REVIEW} at {head}.")
+            return
+        message = f"Review Armbian CIX changes since {ARMBIAN_REVIEW} at {head}."
+        # Quote upstream filenames in both logs and the Markdown summary.
+        details = f"\nhttps://github.com/armbian/build/tree/{head}/{ARCHIVE}\n\n"
+        details += "\n".join("    " + ascii(change) for change in changes)
+    print(f"::warning title=Armbian CIX maintenance::{message}")
+    print(details)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as output:
+            print(f"### Armbian CIX\n\n{message}\n{details}", file=output)
+
+
 def check_act() -> None:
     try:
         release = fetch_upstream(ACT_LATEST)
@@ -108,6 +192,9 @@ def check_act() -> None:
 
 def main() -> None:
     args = parse_args()
+    if args.armbian_only:
+        check_armbian()
+        return
     if args.act_only:
         check_act()
         return

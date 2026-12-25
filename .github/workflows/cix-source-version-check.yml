@@ -41,6 +41,12 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/check-cix-source-versions.py --act-only
 
+      - name: Check for Armbian CIX patch changes
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/check-cix-source-versions.py --armbian-only
+
       - name: Compare maintained versions with live Gentoo sources
         env:
           GITHUB_TOKEN: ${{ github.token }}

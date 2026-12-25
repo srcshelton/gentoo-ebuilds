@@ -527,6 +527,46 @@ class RefreshTests(unittest.TestCase):
 
 
 class VersionCheckTests(unittest.TestCase):
+    def test_armbian_patch_trees(self):
+        old = {"cix-6.18": "a" * 40, "cix-7.3": "b" * 40}
+        new = {"cix-7.4": "c" * 40, "cix-7.3": "b" * 40}
+
+        def tree(sha, files):
+            return {"sha": sha, "truncated": False, "tree": [
+                {"type": "blob", "path": k, "sha": v} for k, v in files.items()]}
+
+        trees = [tree(old["cix-6.18"], {"one.patch": "x", "two.patch": "y"}),
+                 tree(new["cix-7.4"], {"three.patch": "x", "four.patch": "z"})]
+        with patch.object(VERSIONS, "fetch_upstream", side_effect=trees) as fetch:
+            self.assertEqual(VERSIONS.armbian_changes(old, old), [])
+            self.assertEqual(VERSIONS.armbian_changes(old, new), [
+                "new series cix-7.4", "removed series cix-6.18",
+                "renamed cix-6.18/one.patch -> cix-7.4/three.patch",
+                "removed cix-6.18/two.patch", "added cix-7.4/four.patch"])
+            self.assertEqual(fetch.call_count, 2)
+        trees[1]["tree"][0]["path"] = "two.patch"
+        with patch.object(VERSIONS, "fetch_upstream", side_effect=trees):
+            self.assertIn("modified cix-6.18/two.patch", VERSIONS.armbian_changes(
+                old, {**old, "cix-6.18": new["cix-7.4"]}))
+
+    def test_armbian_advisory(self):
+        head = {"sha": "c" * 40}
+        entry = {"name": "cix-6.18", "type": "dir", "sha": "a" * 40}
+        for replies, expected in [
+            ([head, [entry], [entry, dict(entry, name="other")]], "unchanged"),
+            ([head, [entry], [{"name": "other"}], {"truncated": True}], "unavailable"),
+            ([TimeoutError()], "unavailable"),
+            ([head, [entry], [{"name": "other"}],
+              {"truncated": False, "tree": [], "sha": entry["sha"]}], "removed series"),
+        ]:
+            with tempfile.TemporaryDirectory() as tmp, patch.object(
+                VERSIONS, "fetch_upstream", side_effect=replies
+            ), patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(Path(tmp) / "summary")), \
+                 contextlib.redirect_stdout(io.StringIO()) as output:
+                VERSIONS.check_armbian()
+                self.assertIn(expected, output.getvalue())
+                self.assertEqual("::warning" in output.getvalue(), expected != "unchanged")
+
     def test_act_release_advisory(self):
         stable = {"tag_name": "v0.2.100", "draft": False, "prerelease": False}
         for release, newer in (
