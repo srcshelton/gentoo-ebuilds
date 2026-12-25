@@ -467,6 +467,7 @@ src_prepare() {
 		"${FILESDIR}"/40095-pci-sky1-teardown-root-bus-and-link.patch
 		"${FILESDIR}"/7.4.x/50030-net-bridge-warn-for-missing-netfilter-on-first-device.patch
 		"${FILESDIR}"/7.4.x/50060-watchdog-sbsa-gwdt-use-cix-sky1-refresh-value.patch
+		"${FILESDIR}"/7.4.x/50065-watchdog-sbsa-stop-unexpectedly-enabled-watchdog-on-resume.patch
 		"${FILESDIR}"/50130-spi-cadence-add-audited-cix-acpi-support.patch
 		"${FILESDIR}"/60010-usb-cdns3-sky1-declare-phy-dependency.patch
 		"${FILESDIR}"/7.4.x/60020-usb-cadence-fix-resume-order-and-v2-marker.patch
