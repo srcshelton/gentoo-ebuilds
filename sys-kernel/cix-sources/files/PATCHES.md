@@ -78,6 +78,11 @@ Orion. Other changes correct the watchdog period and let ramoops read
 firmware properties. Firmware scratch values can be stale, so the optional
 reset diagnostic marks uncertain reasons with `assumed-`.
 
+When Linux resumes, it restores the SBSA watchdog timeout. If firmware
+has started the watchdog during sleep, Linux first stops it so an
+otherwise inactive timer cannot run unattended. It restarts a watchdog
+that Linux was already running before suspend.
+
 <details>
 <summary>Patch files and applicability</summary>
 
@@ -102,6 +107,8 @@ reset diagnostic marks uncertain reasons with `assumed-`.
 | 6.18 | `6.18.x/50060-watchdog-sbsa-gwdt-use-cix-sky1-refresh-value.patch` | — |
 | 7.3 | `7.3.x/50060-watchdog-sbsa-gwdt-use-cix-sky1-refresh-value.patch` | — |
 | 7.4 | `7.4.x/50060-watchdog-sbsa-gwdt-use-cix-sky1-refresh-value.patch` | — |
+| 6.18 | `6.18.x/50065-watchdog-sbsa-stop-unexpectedly-enabled-watchdog-on-resume.patch` | — |
+| 7.4 | `7.4.x/50065-watchdog-sbsa-stop-unexpectedly-enabled-watchdog-on-resume.patch` | — |
 | 6.18 | `6.18.x/90096-soc-cix-add-firmware-scratch-diagnostics.patch` | — |
 | 7.3 | `7.3.x/90096-soc-cix-add-firmware-scratch-diagnostics.patch` | — |
 | 7.4 | `7.4.x/90096-soc-cix-add-firmware-scratch-diagnostics.patch` | — |
