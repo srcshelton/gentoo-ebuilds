@@ -183,6 +183,10 @@ class Snapshot:
             return entry.split(maxsplit=3)[2], "present"
         return None, "contains no regular .patch files"
 
+    def series(self, revision):
+        names = self.git("ls-tree", "-d", "--name-only", revision).splitlines()
+        return {name for name in names if re.fullmatch(r"patches-[0-9]+[.][0-9]+", name)}
+
     def latest_change(self, directory):
         # Compare branch trees along the first-parent chain. A merge can
         # introduce a change even when its tree matches the topic parent.
@@ -241,6 +245,7 @@ def check(package_dir):
     failed = False
     with tempfile.TemporaryDirectory(prefix="cix-vendor-freshness-") as scratch:
         snapshots = {}
+        checked = {}
         for line in MAINTAINED_LINES:
             if line not in entries:
                 continue
@@ -260,6 +265,7 @@ def check(package_dir):
                     raise snapshot
 
                 snapshot.check(kernel)
+                checked.setdefault(snapshot, set()).add(kernel.pin)
                 status, detail = "CURRENT", "pin incorporates the required vendor changes"
             except Finding as error:
                 failed = True
@@ -276,6 +282,18 @@ def check(package_dir):
                 f"directory={kernel.directory} pin={kernel.pin} target={kernel.target}: {status} — {detail}",
                 flush=True,
             )
+
+        # A new series can appear without touching any consumed directory.
+        # Reuse the full history above and keep discovery advisory.
+        for snapshot, pins in checked.items():
+            try:
+                new = snapshot.series(snapshot.head)
+                for pin in pins:
+                    new -= snapshot.series(pin)
+                for name in sorted(new):
+                    print(f"::warning::Review new CIX series {name} at {snapshot.head}")
+            except GitError:
+                print("::warning::Could not compare CIX series directories")
     return int(failed)
 
 
