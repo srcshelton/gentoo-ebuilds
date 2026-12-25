@@ -302,6 +302,16 @@ using different argument layouts.
 
 ## Recovering and reporting a problem
 
+On the O6, COM2 is the UART at `0x040d0000` (115200 8N1). Keep the working
+`ttyAMA0` recovery entry. If additional UARTs change probe order, check the
+device path with `readlink -f /sys/class/tty/ttyAMA0/device` and confirm the
+address in the boot log. Linux can select a console by the serial port device
+name, for example `console=ARMH0011:02:0.0,115200n8` **only** if that name
+belongs to COM2 on the running firmware. Try this on a separate boot entry.
+The ACPI instance and firmware UID do not specify a Linux line number.
+If the clock provider is missing, changing the console name cannot bring
+the UART up. Check the firmware's ACPI SCMI setting on versions that expose it.
+
 For a suspected ACPI problem, try [one boot with native firmware
 tables](ACPI_TABLE_UPGRADE.md#boot-time-controls) using
 `acpi_table_upgrade=off`. If you still cannot boot, select the previous
