@@ -66,7 +66,7 @@ def validate_ubuntu_seed(root: Path, seed: str) -> None:
             raise ValueError(f"{path}: line count does not match metadata")
 
 
-def compact_gentoo_metadata(entries: object) -> list[dict[str, str]]:
+def compact_gentoo_metadata(entries: object, *, lines=RELEVANT_GENTOO_LINES) -> list[dict[str, str]]:
     """Keep one ebuild per relevant Linux base, with a witness if all are absent."""
     if not isinstance(entries, list):
         raise ValueError("Gentoo source metadata: expected a list")
@@ -93,7 +93,7 @@ def compact_gentoo_metadata(entries: object) -> list[dict[str, str]]:
             latest[base] = candidate
     if not latest:
         raise ValueError("Gentoo source metadata: no versioned source ebuilds")
-    relevant = [base for base in sorted(latest) if f"{base[0]}.{base[1]}" in RELEVANT_GENTOO_LINES]
+    relevant = [base for base in sorted(latest) if f"{base[0]}.{base[1]}" in lines]
     # A nonempty witness distinguishes genuine retirement from a broken response
     # and remains valid when a retained compact snapshot is validated again.
     return [{"name": latest[base][1]} for base in relevant or [max(latest)]]

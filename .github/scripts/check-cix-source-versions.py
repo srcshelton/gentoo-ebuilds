@@ -59,9 +59,9 @@ def local_versions(package_dir: Path) -> dict[str, str]:
     }
 
 
-def gentoo_versions(entries: object) -> dict[str, dict[str, str]]:
+def gentoo_versions(entries: object, *, lines=MAINTAINED_LINES) -> dict[str, dict[str, str]]:
     selected = {}
-    for entry in compact_gentoo_metadata(entries):
+    for entry in compact_gentoo_metadata(entries, lines=lines):
         name = entry["name"]
         major, minor, _, _ = GENTOO_EBUILD.fullmatch(name).groups()
         version = name.removeprefix("gentoo-sources-").removesuffix(".ebuild")
@@ -203,7 +203,11 @@ def main() -> None:
         upstream_data = json.loads(args.upstream_json.read_text(encoding="utf-8"))
     else:
         upstream_data = fetch_upstream()
-    upstream = gentoo_versions(upstream_data)
+    # Compare retained packages for presence as well, without making them
+    # active build lines or requiring their series to track its newest release.
+    packages = sorted(args.package_dir.glob("cix-sources-*.ebuild"))
+    lines = {f"{m[1]}.{m[2]}" for p in packages if (m := SOURCE_EBUILD.fullmatch(p.name))}
+    upstream = gentoo_versions(upstream_data, lines=lines)
 
     mismatches = []
     for line in MAINTAINED_LINES:
@@ -225,7 +229,7 @@ def main() -> None:
                 upstream_key = tuple(map(int, upstream_base.split(".")))
                 summary = "out of date" if local_key < upstream_key else "ahead of Gentoo metadata"
                 mismatches.append(f"{summary}: {status}")
-    for path in sorted(args.package_dir.glob("cix-sources-*.ebuild")):
+    for path in packages:
         match = SOURCE_EBUILD.fullmatch(path.name)
         if not match:
             continue

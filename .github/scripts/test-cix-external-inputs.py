@@ -604,6 +604,8 @@ class VersionCheckTests(unittest.TestCase):
         base = ("6.18.60", "7.4.7")
         maintained = ("6.18.60", "7.4.7")
         cases = (
+            ((*base, "7.3.10"), (*maintained, "7.3.10", "7.3.11"), 0, "Linux 7.4:"),
+            ((*base, "7.3.10"), (*maintained, "7.3.11"), 1, "absent from Gentoo metadata: cix-sources-7.3.10.ebuild"),
             (base, ("6.18.61", "7.4.7"), 1, "out of date: Linux 6.18"),
             (base, ("7.2.15",), 1, "missing Gentoo series: Linux 7.4: cix-sources 7.4.7, upstream absent"),
             (base[:1], maintained, 1, "Missing required maintained cix-sources line(s): 7.4"),
