@@ -1,0 +1,44 @@
+fftools: wait for hevc_v4l2m2m global headers before opening the output
+
+Stage the stream through the normal scheduler once the first encoded
+packet has populated the encoder context. Leave stream copy, software
+encoders and libavformat unchanged. No reserved space or seek required.
+
+Based on Robert Gonciarz’s Orion work (under the FFmpeg source licence):
+https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb293e839ca621c967/patches/media-video/ffmpeg
+
+diff --git a/fftools/ffmpeg_enc.c b/fftools/ffmpeg_enc.c
+index 37e67b7..16977c1 100644
+--- a/fftools/ffmpeg_enc.c
++++ b/fftools/ffmpeg_enc.c
+@@ -56,2 +56,3 @@ typedef struct EncoderPriv {
+     int attach_par;
++    int defer_stream_init;
+ 
+@@ -432,2 +433,12 @@ int enc_open(void *opaque, const AVFrame *frame)
+ 
++    // The stateful HEVC encoder only produces its global parameter sets
++    // with the first picture. Pass them to the muxer before writing the
++    // header, including on non-seekable outputs.
++    if (enc_ctx->codec_id == AV_CODEC_ID_HEVC &&
++        (enc_ctx->flags & AV_CODEC_FLAG_GLOBAL_HEADER) && !enc_ctx->extradata_size &&
++        !strcmp(enc_ctx->codec->name, "hevc_v4l2m2m")) {
++        ep->defer_stream_init = 1;
++        return frame_samples;
++    }
++
+     ret = of_stream_init(of, ost, enc_ctx);
+@@ -752,2 +763,13 @@ static int encode_frame(OutputFile *of, OutputStream *ost, AVFrame *frame,
+ 
++        if (ep->defer_stream_init) {
++            if (!enc->extradata_size) {
++                av_log(e, AV_LOG_ERROR, "Missing HEVC global headers on first packet\n");
++                return AVERROR_INVALIDDATA;
++            }
++            ret = of_stream_init(of, ost, enc);
++            if (ret < 0)
++                return ret;
++            ep->defer_stream_init = 0;
++        }
++
+         fd = packet_data(pkt);
