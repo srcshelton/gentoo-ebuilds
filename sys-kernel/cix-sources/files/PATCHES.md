@@ -806,6 +806,14 @@ when the driver owns the device address mapping. Peer-to-peer exporters
 are unsupported. The changes also protect live jobs and buffers during
 errors, close and power transitions.
 
+On 6.18 and 7.4, R2P1 publishes the edited descriptor chain before
+dispatch. Prepare shared inputs before submitting overlapping jobs on
+one file and wait for the batch before writing, reading or freeing its
+buffers. P1 has no per-job payload list. Use DMA-BUF CPU access brackets
+and coordinate other devices explicitly. A failed dispatch can leave a
+live chain. Stop submitting on errors. Failed pool shutdown retains the
+buffers and can delay close or device removal indefinitely.
+
 <details>
 <summary>Patch files and applicability</summary>
 
@@ -846,6 +854,8 @@ errors, close and power transitions.
 | All | `71700-misc-armchina-npu-keep-v3-tcbs-in-asid0.patch` | — |
 | 6.18 | `6.18.x/71710-misc-armchina-npu-recover-closing-command-pools.patch` | — |
 | 7.3.10, 7.4.0 | `71710-misc-armchina-npu-recover-closing-command-pools.patch` | — |
+| 6.18 | `6.18.x/71720-misc-armchina-npu-fence-r2p1-dma-and-command-pools.patch` | — |
+| 7.4 | `7.4.x/71720-misc-armchina-npu-fence-r2p1-dma-and-command-pools.patch` | — |
 
 </details>
 

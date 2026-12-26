@@ -1,0 +1,2362 @@
+Publish private data and the final edited TCB through the allocation's DMA
+API. Keep live hold links in consistent storage. A P1 job has no payload
+list, so keep private payloads device-owned across overlapping jobs on a
+file. Bracket shared exports separately and preserve attachment lifetimes.
+
+Pair publication with pool retirement in the same change. Wait for all
+tags on normal completion, check the stop command, idle and IRQ drain,
+then return CPU ownership and report status. Retain the entire chain on
+uncertain dispatch or failed stop, including across close. Never turn a
+failed submission into a later userspace completion or reset a foreign
+client's engine on close.
+
+diff --git a/drivers/misc/armchina-npu/aipu.c b/drivers/misc/armchina-npu/aipu.c
+index 00c78008ed765c781ec146ee523985a9a6dd92f6..42edb0041de9a4eeb55915e124bd8282ff4ef6f1 100644
+--- a/drivers/misc/armchina-npu/aipu.c
++++ b/drivers/misc/armchina-npu/aipu.c
+@@ -77,23 +77,9 @@ static int aipu_soc_pm_put(struct aipu_priv *priv)
+ static int aipu_cancel_file_jobs(struct aipu_file_ctx *ctx, struct file *filp)
+ {
+ 	struct aipu_priv *aipu = ctx->priv;
+-	struct aipu_job_manager *manager = &aipu->job_manager;
+-	struct aipu_partition *part;
+-	int ret;
+-
+-	ret = aipu_job_manager_cancel_jobs(manager, filp);
+-	if (!ret || !manager->partitions || manager->partition_cnt < 1)
+-		return ret;
+-	if (ret == -EBUSY)
+-		return ret;
+-
+-	/* A failed pool abort leaves the shared engine faulted; reset it globally. */
+-	part = &manager->partitions[0];
+-	ret = aipu_job_manager_reset(manager, part, false);
+-	if (ret)
+-		dev_warn(aipu->dev, "release recovery reset failed: %d\n", ret);
+ 
+-	return aipu_job_manager_cancel_jobs(manager, filp);
++	/* A global reset here could invalidate another client's work. */
++	return aipu_job_manager_cancel_jobs(&aipu->job_manager, filp);
+ }
+ 
+ static void aipu_release_file(struct aipu_file_ctx *ctx, struct file *filp)
+diff --git a/drivers/misc/armchina-npu/aipu_abi_p1.c b/drivers/misc/armchina-npu/aipu_abi_p1.c
+index efb65e160978fd3bc21e7bc25bd3150ee0c43398..2c80069c2a12163273dec514998d031c78519ae6 100644
+--- a/drivers/misc/armchina-npu/aipu_abi_p1.c
++++ b/drivers/misc/armchina-npu/aipu_abi_p1.c
+@@ -97,13 +97,18 @@ static long aipu_p1_cache_op(struct aipu_priv *aipu, struct file *filp,
+ {
+ 	struct aipu_p1_buf_desc user;
+ 	struct aipu_buf_desc internal;
++	int ret;
+ 
+ 	if (copy_from_user(&user, (void __user *)arg, sizeof(user)))
+ 		return -EFAULT;
+ 
+ 	aipu_p1_desc_to_internal(&user, &internal);
+-	return invalidate ? aipu_mm_cache_invalid(&aipu->mm, &internal, filp) :
+-			    aipu_mm_cache_flush(&aipu->mm, &internal, filp);
++	ret = aipu_job_manager_owner_guard_begin(&aipu->job_manager, aipu_file_ctx(filp));
++	if (ret)
++		return ret;
++	ret = aipu_mm_cache_op(&aipu->mm, &internal, filp, invalidate);
++	aipu_job_manager_owner_guard_end(&aipu->job_manager);
++	return ret;
+ }
+ 
+ long aipu_p1_ioctl(struct aipu_priv *aipu, struct file *filp,
+diff --git a/drivers/misc/armchina-npu/aipu_dma_buf.c b/drivers/misc/armchina-npu/aipu_dma_buf.c
+index 8a2916aecaa1bf19a9f878aebc60a66b8e5936b6..02c2f1bec140de75851cb988a05fb876368c63b1 100644
+--- a/drivers/misc/armchina-npu/aipu_dma_buf.c
++++ b/drivers/misc/armchina-npu/aipu_dma_buf.c
+@@ -4,6 +4,7 @@
+ #include <linux/version.h>
+ #include <linux/module.h>
+ #include <linux/err.h>
++#include <linux/dma-resv.h>
+ #include <linux/fdtable.h>
+ #include <linux/mm.h>
+ #include <linux/scatterlist.h>
+@@ -31,64 +32,139 @@ static void aipu_dma_buf_detach(struct dma_buf *dmabuf, struct dma_buf_attachmen
+ {
+ }
+ 
++struct aipu_export_map {
++	struct sg_table table;
++	struct device *dev;
++	enum dma_data_direction dir;
++	struct list_head node;
++};
++
+ static struct sg_table *aipu_map_dma_buf(struct dma_buf_attachment *attach,
+ 					 enum dma_data_direction dir)
+ {
+-	int ret = 0;
+-	struct sg_table *sgt = NULL;
+-	struct aipu_dma_buf_priv *priv = (struct aipu_dma_buf_priv *)attach->dmabuf->priv;
+-	struct device *npu = priv->mm->dev;
++	struct aipu_dma_buf_priv *priv = attach->dmabuf->priv;
++	struct aipu_export_map *map;
++	int ret;
+ 
+ 	if (aipu_priv_is_removing(priv->aipu))
+ 		return ERR_PTR(-ENODEV);
+-
+-	sgt = kzalloc(sizeof(*sgt), GFP_KERNEL);
+-	if (!sgt)
++	map = kzalloc(sizeof(*map), GFP_KERNEL);
++	if (!map)
+ 		return ERR_PTR(-ENOMEM);
+ 
+-	ret = aipu_mm_get_export_sgtable(priv->mm, priv->dev_pa,
+-					 priv->bytes, sgt);
+-	if (ret == -EOPNOTSUPP)
+-		ret = dma_get_sgtable_attrs(npu, sgt, priv->va, priv->dma_pa,
+-					    priv->bytes, 0);
+-	if (ret < 0) {
+-		dev_err(npu, "failed to get scatterlist from DMA API\n");
++	mutex_lock(&priv->lock);
++	if (priv->cpu_users) {
++		ret = -EBUSY;
+ 		goto fail;
+ 	}
+-
+-#if KERNEL_VERSION(5, 8, 0) > LINUX_VERSION_CODE
+-	ret = dma_map_sg(attach->dev, sgt->sgl, sgt->nents, dir);
+-	if (!ret) {
+-#else
+-	ret = dma_map_sgtable(attach->dev, sgt, dir, 0);
++	ret = aipu_mm_get_export_sgtable(priv->mm, priv->dev_pa, priv->bytes, &map->table);
++	if (ret == -EOPNOTSUPP)
++		ret = dma_get_sgtable(priv->mm->dev, &map->table, priv->va,
++				      priv->dma_pa, priv->bytes);
++	if (ret)
++		goto fail;
++	map->dev = attach->dev;
++	map->dir = dir;
++	/* A second mapping on our own device shares the exporter's DMA domain. */
++	ret = dma_map_sgtable(map->dev, &map->table, dir,
++			      map->dev == priv->mm->dev ? DMA_ATTR_SKIP_CPU_SYNC : 0);
+ 	if (ret) {
+-#endif
+-		dev_err(npu, "failed to map sgtable for the attached dev\n");
+-		goto free_table;
++		sg_free_table(&map->table);
++		goto fail;
+ 	}
+-
+-	return sgt;
+-
+-free_table:
+-	sg_free_table(sgt);
++	list_add_tail(&map->node, &priv->maps);
++	mutex_unlock(&priv->lock);
++	return &map->table;
+ fail:
+-	kfree(sgt);
++	mutex_unlock(&priv->lock);
++	kfree(map);
+ 	return ERR_PTR(ret);
+ }
+ 
+ static void aipu_unmap_dma_buf(struct dma_buf_attachment *attach, struct sg_table *st,
+ 			       enum dma_data_direction dir)
+ {
+-	if (!st)
+-		return;
+-
+-#if KERNEL_VERSION(5, 8, 0) > LINUX_VERSION_CODE
+-	dma_unmap_sg(attach->dev, st->sgl, st->nents, dir);
+-#else
+-	dma_unmap_sgtable(attach->dev, st, dir, 0);
+-#endif
++	struct aipu_dma_buf_priv *priv = attach->dmabuf->priv;
++	struct aipu_export_map *map = container_of(st, struct aipu_export_map, table);
++
++	mutex_lock(&priv->lock);
++	list_del(&map->node);
++	dma_unmap_sgtable(map->dev, st, map->dir,
++			 priv->cpu_users || map->dev == priv->mm->dev ?
++			 DMA_ATTR_SKIP_CPU_SYNC : 0);
++	mutex_unlock(&priv->lock);
+ 	sg_free_table(st);
+-	kfree(st);
++	kfree(map);
++}
++
++/*
++ * GET_DMA_BUF_INFO exposes a raw PA without registering a job dependency.
++ * Exclude NPU dispatch across CPU brackets on our own exports. External
++ * producers/consumers still require explicit synchronization by the caller.
++ */
++static int aipu_begin_cpu_access(struct dma_buf *buf, enum dma_data_direction dir)
++{
++	struct aipu_dma_buf_priv *priv = buf->priv;
++	struct aipu_job_manager *manager = &priv->aipu->job_manager;
++	struct aipu_export_map *map;
++	bool write = dir != DMA_FROM_DEVICE;
++	long waited;
++	int ret;
++
++	/* The core waits *after* this callback. Wait before changing ownership. */
++	waited = dma_resv_wait_timeout(buf->resv, dma_resv_usage_rw(write),
++				       true, MAX_SCHEDULE_TIMEOUT);
++	if (waited < 0)
++		return waited;
++	ret = aipu_job_manager_idle_guard_begin(manager);
++	if (ret)
++		return ret;
++	mutex_lock(&priv->lock);
++	if (priv->cpu_users == UINT_MAX || manager->cpu_exports == UINT_MAX) {
++		ret = -EOVERFLOW;
++		goto out;
++	}
++	if (!priv->cpu_users) {
++		ret = aipu_mm_sync_export(priv->mm, priv->dev_pa, priv->bytes, true);
++		if (ret)
++			goto out;
++		list_for_each_entry(map, &priv->maps, node)
++			dma_sync_sgtable_for_cpu(map->dev, &map->table, map->dir);
++		manager->cpu_exports++;
++	}
++	priv->cpu_users++;
++out:
++	mutex_unlock(&priv->lock);
++	aipu_job_manager_owner_guard_end(manager);
++	return ret;
++}
++
++static int aipu_end_cpu_access(struct dma_buf *buf, enum dma_data_direction dir)
++{
++	struct aipu_dma_buf_priv *priv = buf->priv;
++	struct aipu_job_manager *manager = &priv->aipu->job_manager;
++	struct aipu_export_map *map;
++	int ret = 0;
++
++	mutex_lock(&manager->op_lock);
++	mutex_lock(&priv->lock);
++	if (!priv->cpu_users) {
++		ret = -EINVAL;
++		goto out;
++	}
++	if (priv->cpu_users == 1) {
++		ret = aipu_mm_sync_export(priv->mm, priv->dev_pa, priv->bytes, false);
++		if (ret)
++			goto out;
++		list_for_each_entry(map, &priv->maps, node)
++			dma_sync_sgtable_for_device(map->dev, &map->table, map->dir);
++		manager->cpu_exports--;
++	}
++	priv->cpu_users--;
++out:
++	mutex_unlock(&priv->lock);
++	mutex_unlock(&manager->op_lock);
++	return ret;
+ }
+ 
+ static int aipu_dma_buf_mmap(struct dma_buf *dmabuf, struct vm_area_struct *vma)
+@@ -167,6 +243,9 @@ static void aipu_dma_finish_release(struct aipu_dma_buf_priv *priv)
+ 		goto put_priv;
+ 	}
+ 
++	/* Last reference may disappear with an unmatched SYNC_START. */
++	if (priv->cpu_users)
++		priv->aipu->job_manager.cpu_exports--;
+ 	buf.pa = priv->dev_pa;
+ 	buf.dev_offset = priv->dev_pa;
+ 	buf.bytes = priv->bytes;
+@@ -227,6 +306,8 @@ void *aipu_dma_map_atomic(struct dma_buf *dmabuf, unsigned long page_num)
+ static struct dma_buf_ops aipu_dma_buf_ops = {
+ 	.attach = aipu_dma_buf_attach,
+ 	.detach = aipu_dma_buf_detach,
++	.begin_cpu_access = aipu_begin_cpu_access,
++	.end_cpu_access = aipu_end_cpu_access,
+ 	.map_dma_buf = aipu_map_dma_buf,
+ 	.unmap_dma_buf = aipu_unmap_dma_buf,
+ 	.mmap   = aipu_dma_buf_mmap,
+@@ -266,7 +347,7 @@ static void aipu_dma_buf_binding_release_work(struct work_struct *work)
+ 		struct aipu_dma_buf_binding, release_work);
+ 
+ 	if (binding->table)
+-		dma_buf_unmap_attachment(binding->attach, binding->table,
++		dma_buf_unmap_attachment_unlocked(binding->attach, binding->table,
+ 					 DMA_BIDIRECTIONAL);
+ 	if (binding->attach)
+ 		dma_buf_detach(binding->dmabuf, binding->attach);
+@@ -369,6 +450,11 @@ int aipu_alloc_dma_buf(struct aipu_priv *aipu, struct aipu_dma_buf_request *requ
+ 		goto fail;
+ 	}
+ 
++	ret = aipu_mm_sync_export(mm, inter_req.desc.pa, inter_req.desc.bytes, false);
++	if (ret)
++		goto fail;
++	mutex_init(&priv->lock);
++	INIT_LIST_HEAD(&priv->maps);
+ 	priv->mm = mm;
+ 	priv->aipu = aipu;
+ 	priv->dev_pa = inter_req.desc.pa;
+@@ -473,7 +559,7 @@ int aipu_attach_dma_buf(struct aipu_memory_manager *mm, struct aipu_dma_buf *dma
+ 		goto put_dmabuf;
+ 	}
+ 
+-	table = dma_buf_map_attachment(attach, DMA_BIDIRECTIONAL);
++	table = dma_buf_map_attachment_unlocked(attach, DMA_BIDIRECTIONAL);
+ 	if (IS_ERR_OR_NULL(table)) {
+ 		ret = table ? PTR_ERR(table) : -ENOMEM;
+ 		goto detach_dmabuf;
+@@ -542,7 +628,7 @@ free_importer:
+ 	kvfree(im_buf->pages);
+ 	kfree(im_buf);
+ undo_attach:
+-	dma_buf_unmap_attachment(attach, table, DMA_BIDIRECTIONAL);
++	dma_buf_unmap_attachment_unlocked(attach, table, DMA_BIDIRECTIONAL);
+ detach_dmabuf:
+ 	dma_buf_detach(dmabuf, attach);
+ put_dmabuf:
+@@ -593,7 +679,7 @@ int aipu_bind_dma_buf(struct aipu_memory_manager *mm,
+ 			binding->attach = NULL;
+ 			goto free_binding;
+ 		}
+-		binding->table = dma_buf_map_attachment(binding->attach,
++		binding->table = dma_buf_map_attachment_unlocked(binding->attach,
+ 							DMA_BIDIRECTIONAL);
+ 		if (IS_ERR(binding->table)) {
+ 			ret = PTR_ERR(binding->table);
+@@ -617,7 +703,7 @@ int aipu_bind_dma_buf(struct aipu_memory_manager *mm,
+ 
+ free_binding:
+ 	if (binding->table)
+-		dma_buf_unmap_attachment(binding->attach, binding->table,
++		dma_buf_unmap_attachment_unlocked(binding->attach, binding->table,
+ 					 DMA_BIDIRECTIONAL);
+ 	if (binding->attach)
+ 		dma_buf_detach(dmabuf, binding->attach);
+@@ -638,7 +724,7 @@ static void aipu_detach_imported_dma_buf(struct aipu_memory_manager *mm,
+ 				DMA_BIDIRECTIONAL, DMA_ATTR_SKIP_CPU_SYNC);
+ 	if (im_buf->has_iova)
+ 		dma_iova_free(mm->dev, &im_buf->iova);
+-	dma_buf_unmap_attachment(im_buf->attach, im_buf->table, DMA_BIDIRECTIONAL);
++	dma_buf_unmap_attachment_unlocked(im_buf->attach, im_buf->table, DMA_BIDIRECTIONAL);
+ 	dma_buf_detach(im_buf->dmabuf, im_buf->attach);
+ 
+ 	kvfree(im_buf->pages);
+diff --git a/drivers/misc/armchina-npu/aipu_dma_buf.h b/drivers/misc/armchina-npu/aipu_dma_buf.h
+index 0a8b764a867d15ade42aca082a19374b9b391312..6dda01ab8b48d4d0f1b7f6303903661490103c3f 100644
+--- a/drivers/misc/armchina-npu/aipu_dma_buf.h
++++ b/drivers/misc/armchina-npu/aipu_dma_buf.h
+@@ -33,6 +33,9 @@ struct aipu_dma_buf_priv {
+ 	void *va;
+ 	struct delayed_work release_work;
+ 	bool release_deferred;
++	struct mutex lock;
++	struct list_head maps;
++	unsigned int cpu_users;
+ };
+ 
+ struct aipu_dma_buf_importer {
+diff --git a/drivers/misc/armchina-npu/aipu_job_manager.c b/drivers/misc/armchina-npu/aipu_job_manager.c
+index 2b85523706ae155ea2c06ee15810df555516e372..913951a6759dc9167b020eed746d6089fac720ea 100644
+--- a/drivers/misc/armchina-npu/aipu_job_manager.c
++++ b/drivers/misc/armchina-npu/aipu_job_manager.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0
+ /* Copyright (c) 2023-2025 Arm Technology (China) Co. Ltd. */
+ 
++#include <linux/interrupt.h>
+ #include <linux/string.h>
+ #include <linux/time.h>
+ #include <linux/uaccess.h>
+@@ -18,9 +19,9 @@
+ 
+ #define AIPU_COREDUMP_TIMEOUT_MS 5000
+ 
+-static void aipu_job_manager_finish_irq_bottom_half(struct aipu_partition *core,
+-						     bool process_event,
+-						     bool keep_quiesced);
++static int aipu_abort_cmd_pool(struct aipu_job_manager *manager, u32 pool_id);
++static bool aipu_pool_has_foreign_job(struct aipu_job_manager *manager,
++				      struct aipu_file_ctx *owner, u32 id);
+ 
+ enum aipu_id_type {
+ 	AIPU_ID_GRID,
+@@ -43,9 +44,8 @@ static bool aipu_job_is_hw_active(const struct aipu_job *job)
+ 
+ static bool aipu_job_is_reapable(const struct aipu_job *job)
+ {
+-	return job->state == AIPU_JOB_STATE_EXCEP ||
+-		job->state == AIPU_JOB_STATE_CORED ||
+-		job->state == AIPU_JOB_STATE_SUCCESS;
++	/* Hardware retirement alone does not give userspace CPU ownership. */
++	return job->wake_up;
+ }
+ 
+ /*
+@@ -172,11 +172,9 @@ static void aipu_coredump_timeout_work(struct work_struct *work)
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&manager->lock, flags);
+-	if (job->state == AIPU_JOB_STATE_CORED_WAIT && !job->canceling &&
+-	    job->desc.partition_id < (u32)manager->partition_cnt) {
++	if (job->state == AIPU_JOB_STATE_CORED_WAIT &&
++	    !aipu_partition_is_faulted_no_lock(manager, job->desc.partition_id)) {
+ 		partition = &manager->partitions[job->desc.partition_id];
+-		aipu_set_terminal_state_no_lock(manager, job,
+-						AIPU_JOB_STATE_EXCEP);
+ 		aipu_mark_fault_event_no_lock(manager, partition,
+ 					      AIPU_IRQ_EVENT_ABORT);
+ 	}
+@@ -318,6 +316,9 @@ static int init_aipu_job(struct aipu_job_manager *manager, struct aipu_job *job,
+ 	job->sched_time = ns_to_ktime(0);
+ 	job->done_time = ns_to_ktime(0);
+ 	job->wake_up = 0;
++	job->done = false;
++	memset(&job->print_signal, 0, sizeof(job->print_signal));
++	job->rejected = false;
+ 	job->canceling = false;
+ 	job->manager = manager;
+ 	INIT_DELAYED_WORK(&job->coredump_timeout_work,
+@@ -553,6 +554,8 @@ static int pin_job_tcb_allocation(struct aipu_job_manager *manager,
+ 	if (ret)
+ 		return ret;
+ 
++	/* Userspace may have issued FLUSH before the kernel reads the TCB. */
++	aipu_mm_acquire_tcb(manager->mm, &job->tcb_mapping);
+ 	/* Validate the documented V3 envelope after pinning its owner's allocation. */
+ 	offset = desc->head_tcb_pa - job->tcb_mapping.dev_pa;
+ 	head = (struct aipu_tcb *)((u8 *)job->tcb_mapping.va + offset);
+@@ -567,14 +570,12 @@ static int pin_job_tcb_allocation(struct aipu_job_manager *manager,
+ 		return -EINVAL;
+ 	}
+ 
++	job->needs_tec = !!READ_ONCE(last->task.pprint);
+ 	return 0;
+ }
+ 
+ static void check_enable_tec_interrupts(struct aipu_job_manager *manager, struct aipu_job *job)
+ {
+-	struct aipu_tcb *tcb = NULL;
+-	struct aipu_hold_tcb_buf *htbuf = NULL;
+-
+ 	if (!manager || !job || manager->tec_intr_en)
+ 		return;
+ 
+@@ -583,14 +584,7 @@ static void check_enable_tec_interrupts(struct aipu_job_manager *manager, struct
+ 		goto enable_tec_intr;
+ #endif
+ 
+-	htbuf = aipu_mm_get_hold_htbuf(manager->mm, job->curr_hold_tcb);
+-	if (!htbuf) {
+-		dev_err(manager->dev, "get hold tbuf failed: 0x%llx\n", job->curr_hold_tcb);
+-		return;
+-	}
+-
+-	tcb = htbuf->prev_tbuf->tail_tcb;
+-	if (!tcb->task.pprint)
++	if (!job->needs_tec)
+ 		return;
+ 
+ #if AIPU_CONFIG_ENABLE_INTR_PROFILING
+@@ -608,14 +602,7 @@ static int schedule_v3_job_no_lock(struct aipu_job_manager *manager, struct aipu
+ 	struct aipu_partition *partition;
+ 	struct command_pool *pool;
+ 	struct qos *qlist = NULL;
+-	struct qos old_qlist;
+-	struct aipu_hold_tcb_buf *htbuf = NULL;
+-	u32 old_last_exec_flag;
+-	u64 old_head_tcb_pa;
+-	bool old_created;
+-	bool old_aborted;
+-	bool old_bind;
+-	bool old_tec_intr_en;
++	struct aipu_hold_tcb_buf *htbuf;
+ 
+ 	if (!manager->partitions || !manager->pools ||
+ 	    partition_id >= (u32)manager->partition_cnt)
+@@ -635,17 +622,10 @@ static int schedule_v3_job_no_lock(struct aipu_job_manager *manager, struct aipu
+ 		qlist = &pool->qlist[AIPU_JOB_QOS_SLOW];
+ 	else
+ 		qlist = &pool->qlist[AIPU_JOB_QOS_FAST];
+-	old_qlist = *qlist;
+-	old_created = pool->created;
+-	old_aborted = pool->aborted;
+-	old_bind = pool->bind;
+-	old_last_exec_flag = pool->last_exec_flag;
+-	old_head_tcb_pa = job->desc.head_tcb_pa;
+-	old_tec_intr_en = manager->tec_intr_en;
+ 
+ 	if (!pool->created)
+ 		trigger_type = ZHOUYI_TRIGGER_TYPE_CREATE;
+-	else if (pool->aborted || !qlist->pool_head)
++	else if (!qlist->pool_head)
+ 		trigger_type = ZHOUYI_TRIGGER_TYPE_UPDATE_DISPATCH;
+ 	else
+ 		trigger_type = ZHOUYI_TRIGGER_TYPE_DISPATCH;
+@@ -655,7 +635,8 @@ static int schedule_v3_job_no_lock(struct aipu_job_manager *manager, struct aipu
+ 	 * 2. command pool containing bind-dispatch tasks cannot be linked by any task TCB;
+ 	 * 3. we must create a new command pool to enable bind-dispatch.
+ 	 */
+-	if (pool->bind) {
++	if (pool->bind || (pool->created &&
++			   (job->desc.exec_flag & AIPU_JOB_EXEC_FLAG_BIND_DISPATCH))) {
+ 		dev_err(partition->dev, "bind-dispatch command pool cannot be linked");
+ 		return -EINVAL;
+ 	}
+@@ -678,7 +659,8 @@ static int schedule_v3_job_no_lock(struct aipu_job_manager *manager, struct aipu
+ 		htbuf->prev_hold_tcb = 0;
+ 	} else {
+ 		ret = aipu_mm_link_tcb(manager->mm, qlist->curr_tail,
+-				       job->desc.head_tcb_pa, job->desc.job_id);
++				       lower_32_bits(job->desc.head_tcb_pa - manager->asid0_base),
++				       job->desc.job_id);
+ 		if (ret) {
+ 			dev_err(partition->dev, "link TCB 0x%llx to 0x%llx failed (step 2)",
+ 				job->desc.head_tcb_pa, qlist->curr_tail);
+@@ -694,31 +676,21 @@ static int schedule_v3_job_no_lock(struct aipu_job_manager *manager, struct aipu
+ 	dev_dbg(partition->dev, "final htcb index %d status %d.\n", htbuf->index, htbuf->status);
+ 
+ 	check_enable_tec_interrupts(manager, job);
++	/*
++	 * A failed command is ambiguous even on the first dispatch. An older
++	 * pool may already have fetched the link. Never undo it in place.
++	 */
++	pool->created = true;
++	job->state = AIPU_JOB_STATE_RUNNING;
++	/* Order the live link and descriptors before the MMIO doorbell. */
++	dma_wmb();
+ 	ret = partition->ops->reserve(partition, &job->desc, trigger_type, 0);
+-	if (!ret) {
+-		aipu_mm_set_final_htbuf_index(manager->mm, htbuf->index);
+-		if (trigger_type == ZHOUYI_TRIGGER_TYPE_CREATE ||
+-		    trigger_type == ZHOUYI_TRIGGER_TYPE_BIND_DISPATCH)
+-			pool->created = true;
+-
+-		if (trigger_type == ZHOUYI_TRIGGER_TYPE_BIND_DISPATCH)
+-			pool->bind = true;
+-
+-		if (pool->aborted)
+-			pool->aborted = false;
++	if (ret) {
++		manager->faulted_bmap[partition_id] = true;
++		job->rejected = true;
+ 	} else {
+-		aipu_mm_unlink_tcb(manager->mm, job->curr_hold_tcb, false);
+-		job->curr_hold_tcb = 0;
+-		*qlist = old_qlist;
+-		pool->created = old_created;
+-		pool->aborted = old_aborted;
+-		pool->bind = old_bind;
+-		pool->last_exec_flag = old_last_exec_flag;
+-		job->desc.head_tcb_pa = old_head_tcb_pa;
+-		if (!old_tec_intr_en && manager->tec_intr_en) {
+-			partition->ops->enable_interrupt(partition, false);
+-			manager->tec_intr_en = false;
+-		}
++		aipu_mm_set_final_htbuf_index(manager->mm, htbuf->index);
++		pool->bind = trigger_type == ZHOUYI_TRIGGER_TYPE_BIND_DISPATCH;
+ 	}
+ 
+ 	return ret;
+@@ -765,6 +737,11 @@ static int schedule_new_job(struct aipu_job_manager *manager, struct aipu_job_de
+ 		goto fail_job;
+ 	}
+ 
++	ret = aipu_mm_publish_job(manager->mm, kern_job);
++	if (ret) {
++		aipu_mm_finish_publish(manager->mm, kern_job, false);
++		goto fail_job;
++	}
+ 	spin_lock_irqsave(&manager->lock, flags);
+ 	if (atomic_read(&manager->is_suspend) || manager->quiescing) {
+ 		ret = atomic_read(&manager->is_suspend) ? -ENODEV : -EBUSY;
+@@ -776,20 +753,25 @@ static int schedule_new_job(struct aipu_job_manager *manager, struct aipu_job_de
+ 		list_add_tail(&kern_job->node, &manager->scheduled_head->node);
+ 		listed = true;
+ 		ret = schedule_v3_job_no_lock(manager, kern_job);
+-		if (!ret)
+-			kern_job->state = AIPU_JOB_STATE_RUNNING;
+ 	} else {
+ 		ret = -EOPNOTSUPP;
+ 	}
+ unlock:
+-	if (ret && listed) {
++	if (ret && listed && !kern_job->rejected)
+ 		list_del_init(&kern_job->node);
+-		listed = false;
+-	}
+ 	spin_unlock_irqrestore(&manager->lock, flags);
+-	if (ret)
++	aipu_mm_finish_publish(manager->mm, kern_job, !ret || kern_job->rejected);
++	if (ret && !kern_job->rejected)
+ 		goto fail_job;
+-	return ret;
++	if (ret && kern_job->rejected) {
++		u32 id = user_job->partition_id;
++
++		/* Keep the original error. Deferred close owns a failed stop. */
++		if (!aipu_pool_has_foreign_job(manager, owner, id))
++			aipu_abort_cmd_pool(manager, id);
++		return ret;
++	}
++	return 0;
+ 
+ fail_job:
+ 	destroy_aipu_job_with_wait(manager, kern_job);
+@@ -869,6 +851,7 @@ int init_aipu_job_manager(struct aipu_job_manager *manager, struct aipu_memory_m
+ 	atomic_set(&manager->is_suspend, 0);
+ 	manager->quiescing = false;
+ 	manager->external_quiesce = false;
++	manager->cpu_exports = 0;
+ 	memset(&manager->suspend_config, 0, sizeof(manager->suspend_config));
+ 	manager->suspend_config_valid = false;
+ 
+@@ -1037,6 +1020,10 @@ int aipu_job_manager_scheduler(struct aipu_job_manager *manager, struct aipu_job
+ 		goto unlock;
+ 	}
+ 
++	if (manager->cpu_exports) {
++		ret = -EBUSY;
++		goto unlock;
++	}
+ 	ret = schedule_new_job(manager, user_job, filp, 1);
+ 
+ 	if (ret)
+@@ -1225,37 +1212,26 @@ static bool is_curr_irq_job(struct aipu_job *job, struct job_irq_info *info, u64
+ 	       (u64)info->tail_tcbp <= job->desc.last_task_tcb_pa - asid_base;
+ }
+ 
+-static bool is_v3_job_done_or_excep(struct aipu_job *job, struct job_irq_info *info,
++static bool is_v3_job_done(struct aipu_job *job, struct job_irq_info *info,
+ 				    int flag)
+ {
+ 	if (!job || !info || job->desc.last_task_tcb_pa < job->desc.asid0_base)
+ 		return false;
+ 	return info->tail_tcbp == (u32)(job->desc.last_task_tcb_pa - job->desc.asid0_base) &&
+-		   (IS_DONE_IRQ(flag) || IS_EXCEPTION_IRQ(flag));
++		   IS_DONE_IRQ(flag);
+ }
+ 
+ static bool do_abortion(int flag, struct job_irq_info *info)
+ {
+-	if (!info)
+-		return false;
+-
+-	return IS_SERIOUS_ERR(flag) || IS_EXCEPTION_SIGNAL(info->sig_flag);
++	return IS_ABNORMAL(flag) || (info && IS_EXCEPTION_SIGNAL(info->sig_flag));
+ }
+ 
+ static bool is_job_end(struct aipu_job *job, struct job_irq_info *info, int flag)
+ {
+-	if (job->state != AIPU_JOB_STATE_RUNNING)
++	if (job->state != AIPU_JOB_STATE_RUNNING || job->done)
+ 		return false;
+ 
+-	return is_v3_job_done_or_excep(job, info, flag) ||
+-		do_abortion(flag, info);
+-}
+-
+-static bool is_job_abnormal(struct aipu_job *job, int flag,
+-			    struct job_irq_info *info)
+-{
+-	return IS_ABNORMAL(flag) ||
+-		(info && IS_EXCEPTION_SIGNAL(info->sig_flag));
++	return is_v3_job_done(job, info, flag);
+ }
+ 
+ static struct aipu_job *
+@@ -1278,29 +1254,22 @@ aipu_find_coredump_job_no_lock(struct aipu_job_manager *manager,
+ 	return NULL;
+ }
+ 
++/* Never dereference a streaming TCB from a live IRQ. */
+ static void aipu_job_manager_print_signal(struct aipu_job_manager *manager,
+-					  struct job_irq_info *info)
++					  u32 id, struct job_irq_info *info)
+ {
+-	struct aipu_tcb_mapping mapping = { 0 };
+-	struct aipu_job *curr;
+-	u64 asid0_base = 0;
++	struct aipu_job *job;
+ 
+ 	spin_lock(&manager->lock);
+-	list_for_each_entry(curr, &manager->scheduled_head->node, node) {
+-		if (curr->state == AIPU_JOB_STATE_RUNNING &&
+-		    is_curr_irq_job(curr, info, curr->desc.asid0_base) &&
+-		    !aipu_mm_clone_tcb_mapping(manager->mm, &curr->tcb_mapping,
+-					       &mapping)) {
+-			asid0_base = curr->desc.asid0_base;
++	list_for_each_entry(job, &manager->scheduled_head->node, node) {
++		if (job->desc.partition_id == id && job->state == AIPU_JOB_STATE_RUNNING &&
++		    !aipu_partition_is_faulted_no_lock(manager, id) &&
++		    is_curr_irq_job(job, info, job->desc.asid0_base)) {
++			job->print_signal = *info;
+ 			break;
+ 		}
+ 	}
+ 	spin_unlock(&manager->lock);
+-
+-	if (!mapping.tbuf)
+-		return;
+-	aipu_real_time_printk(manager, &mapping, asid0_base, info);
+-	aipu_mm_unpin_job_tcb(manager->mm, &mapping);
+ }
+ 
+ /**
+@@ -1321,12 +1290,13 @@ void aipu_job_manager_irq_upper_half(struct aipu_partition *partition, int flag,
+ 		return;
+ 
+ 	manager = get_job_manager(partition);
+-	if (!manager || !manager->scheduled_head)
++	if (!manager || !manager->scheduled_head || !manager->pools ||
++	    partition->id >= (u32)manager->partition_cnt)
+ 		return;
+ 	h = &manager->scheduled_head->node;
+-	if (info && IS_SIGNAL_IRQ(flag) && !IS_EXCEPTION_SIGNAL(info->sig_flag)) {
++	if (info && IS_SIGNAL_IRQ(flag) && !do_abortion(flag, info)) {
+ 		if (IS_PRINTF_SIGNAL(info->sig_flag))
+-			aipu_job_manager_print_signal(manager, info);
++			aipu_job_manager_print_signal(manager, partition->id, info);
+ 
+ #if AIPU_CONFIG_ENABLE_INTR_PROFILING
+ 		if (IS_PROFILER_SIGNAL(info->sig_flag)) {
+@@ -1354,6 +1324,12 @@ void aipu_job_manager_irq_upper_half(struct aipu_partition *partition, int flag,
+ 	}
+ 
+ 	spin_lock(&manager->lock);
++	if (aipu_partition_is_faulted_no_lock(manager, partition->id)) {
++		if (do_abortion(flag, info) && manager->pools[partition->id].created)
++			aipu_mark_fault_event_no_lock(manager, partition, AIPU_IRQ_EVENT_ABORT);
++		spin_unlock(&manager->lock);
++		return;
++	}
+ 	if (partition->event_type == AIPU_IRQ_EVENT_RESET) {
+ 		aipu_mark_fault_event_no_lock(manager, partition, AIPU_IRQ_EVENT_RESET);
+ 		spin_unlock(&manager->lock);
+@@ -1364,10 +1340,9 @@ void aipu_job_manager_irq_upper_half(struct aipu_partition *partition, int flag,
+ 		curr = aipu_find_coredump_job_no_lock(manager, partition, info,
+ 						      AIPU_JOB_STATE_RUNNING);
+ 		if (curr) {
++			curr->done = false;
+ 			curr->state = AIPU_JOB_STATE_CORED_WAIT;
+ 			if (!aipu_start_coredump_timeout(curr)) {
+-				aipu_set_terminal_state_no_lock(manager, curr,
+-								AIPU_JOB_STATE_EXCEP);
+ 				aipu_mark_fault_event_no_lock(manager, partition,
+ 							      AIPU_IRQ_EVENT_ABORT);
+ 			}
+@@ -1380,11 +1355,9 @@ void aipu_job_manager_irq_upper_half(struct aipu_partition *partition, int flag,
+ 	}
+ 
+ 	list_for_each_entry(curr, h, node) {
+-		if (is_job_end(curr, info, flag)) {
+-			if (unlikely(is_job_abnormal(curr, flag, info)))
+-				curr->state = AIPU_JOB_STATE_EXCEP;
+-			else
+-				curr->state = AIPU_JOB_STATE_SUCCESS;
++		if (curr->desc.partition_id == partition->id &&
++		    is_job_end(curr, info, flag)) {
++			curr->done = true;
+ 
+ 			if (curr->desc.enable_prof) {
+ 				curr->done_time = ktime_get();
+@@ -1400,9 +1373,6 @@ void aipu_job_manager_irq_upper_half(struct aipu_partition *partition, int flag,
+ 			else
+ 				curr->pdata.tick_counter = 0;
+ 
+-			if (curr->desc.exec_flag & AIPU_JOB_EXEC_FLAG_SRAM_MUTEX)
+-				manager->exec_flag &= ~AIPU_JOB_EXEC_FLAG_SRAM_MUTEX;
+-
+ 			break;
+ 		}
+ 	}
+@@ -1438,6 +1408,11 @@ static int aipu_job_manager_destroy_command_pool(struct aipu_job_manager *manage
+ 	spin_unlock_irqrestore(&manager->lock, flags);
+ 
+ 	ret = partition->ops->destroy_command_pool(partition, 0);
++	if (!ret && partition->irq_obj && partition->irq_obj->irqnum)
++		synchronize_irq(partition->irq_obj->irqnum);
++	if (!ret && IS_IRQ_TO_HANDLE(aipu_read32(partition->reg,
++						    CMD_POOL_INTR_STATUS_REG(partition->id))))
++		ret = -EBUSY;
+ 
+ 	spin_lock_irqsave(&manager->lock, flags);
+ 	if (!ret) {
+@@ -1459,343 +1434,175 @@ static int aipu_job_manager_destroy_command_pool(struct aipu_job_manager *manage
+ 	return ret;
+ }
+ 
+-static void aipu_finish_recovered_jobs_no_lock(struct aipu_job_manager *manager,
+-					       struct aipu_partition *partition,
+-					       enum irq_event_type event,
+-					       bool coredump_event)
++/*
++ * op_lock serializes list membership, submission, IRQ work and close. A DONE
++ * tag is only a hint to stop the pool. The chain (including every hold)
++ * remains pinned until the stop and idle readback have both succeeded.
++ */
++static bool aipu_pool_done(struct aipu_job_manager *manager, u32 id)
+ {
+ 	struct aipu_job *job;
++	bool found = false;
+ 
+ 	list_for_each_entry(job, &manager->scheduled_head->node, node) {
+-		if (event != AIPU_IRQ_EVENT_RESET &&
+-		    job->desc.partition_id != partition->id)
++		if (job->desc.partition_id != id || !aipu_job_is_hw_active(job))
+ 			continue;
+-		if (coredump_event && job->state == AIPU_JOB_STATE_CORED_SIGNAL) {
+-			aipu_set_terminal_state_no_lock(manager, job,
+-							AIPU_JOB_STATE_CORED);
+-			continue;
+-		}
+-		if (!aipu_job_is_reapable(job))
+-			aipu_set_terminal_state_no_lock(manager, job,
+-							AIPU_JOB_STATE_EXCEP);
++		if (!job->done || job->rejected)
++			return false;
++		found = true;
+ 	}
++	return found;
+ }
+ 
+-static void aipu_job_manager_finish_irq_bottom_half(struct aipu_partition *core,
+-						     bool process_event,
+-						     bool keep_quiesced)
++/* The same owner can have opaque payload references on more than one pool. */
++static void aipu_complete_owner(struct aipu_job_manager *manager, struct aipu_file_ctx *owner)
+ {
+-	struct aipu_job *curr = NULL;
+-	struct aipu_job *next = NULL;
+-	struct aipu_job_manager *manager = NULL;
++	struct aipu_job *job;
+ 	unsigned long flags;
+-	bool do_destroy = false;
+-	int destroy_ret = 0;
+-	int ret = 0;
+-	struct list_head *h = NULL;
+-	struct command_pool *pool = NULL;
+-	enum irq_event_type event = AIPU_IRQ_EVENT_NONE;
+-	bool coredump_event = false;
+-	bool event_success = false;
+-	bool reschedule_event = false;
+-
+-	if (unlikely(!core))
+-		return;
+-
+-	manager = get_job_manager(core);
+-	if (!manager || !manager->scheduled_head)
+-		return;
+-	h = &manager->scheduled_head->node;
+-	if (manager->pools && core->id < (u32)manager->partition_cnt)
+-		pool = &manager->pools[core->id];
+-
+-	do_destroy = true;
+ 
+ 	spin_lock_irqsave(&manager->lock, flags);
+-	if (process_event && pool) {
+-		event = core->event_type;
+-		core->event_type = AIPU_IRQ_EVENT_NONE;
+-		if (event == AIPU_IRQ_EVENT_COREDUMP) {
+-			coredump_event = true;
+-			event = AIPU_IRQ_EVENT_ABORT;
+-		}
+-	}
+-	spin_unlock_irqrestore(&manager->lock, flags);
+-
+-	/* Reset/abort may poll hardware, so serialize them outside spinlocks. */
+-	if (event == AIPU_IRQ_EVENT_RESET || event == AIPU_IRQ_EVENT_ABORT) {
+-		mutex_lock(&manager->hw_lock);
+-		if (event == AIPU_IRQ_EVENT_ABORT) {
+-			spin_lock_irqsave(&manager->lock, flags);
+-			ret = pool->created ? 1 : 0;
++	list_for_each_entry(job, &manager->scheduled_head->node, node) {
++		if (job->owner == owner && aipu_job_is_hw_active(job)) {
+ 			spin_unlock_irqrestore(&manager->lock, flags);
+-			if (ret)
+-				ret = core->ops && core->ops->abort_command_pool ?
+-					core->ops->abort_command_pool(core, 0) :
+-					-EOPNOTSUPP;
+-		}
+-
+-		spin_lock_irqsave(&manager->lock, flags);
+-		if (ret) {
+-			dev_err(core->dev, "%s failed: %d\n",
+-				event == AIPU_IRQ_EVENT_RESET ? "global reset" :
+-				"abort command pool", ret);
+-			do_destroy = false;
+-			if (manager->faulted_bmap)
+-				manager->faulted_bmap[core->id] = true;
+-		} else {
+-			event_success = true;
+-			if (event == AIPU_IRQ_EVENT_RESET) {
+-				memset(pool, 0, sizeof(*pool));
+-				manager->tec_intr_en = false;
+-			}
+-			if (event == AIPU_IRQ_EVENT_ABORT)
+-				pool->aborted = true;
+-			aipu_finish_recovered_jobs_no_lock(manager, core, event,
+-							   coredump_event);
+-		}
+-		/* Keep the successful target closed until cleanup below completes. */
+-		manager->quiescing = event_success ||
+-			aipu_has_pending_event_no_lock(manager);
+-		spin_unlock_irqrestore(&manager->lock, flags);
+-		mutex_unlock(&manager->hw_lock);
+-	}
+-
+-	spin_lock_irqsave(&manager->lock, flags);
+-
+-	list_for_each_entry_safe(curr, next, h, node) {
+-		if (aipu_job_is_reapable(curr) && !curr->wake_up) {
+-			if (curr->desc.enable_prof)
+-				curr->pdata.execution_time_ns =
+-				(long)ktime_to_ns(ktime_sub(curr->done_time, curr->sched_time));
+-
+-			if (curr->curr_hold_tcb &&
+-			    !aipu_mm_unlink_tcb(manager->mm, curr->curr_hold_tcb, false))
+-				curr->curr_hold_tcb = 0;
+-			aipu_mm_unpin_job_tcb(manager->mm, &curr->tcb_mapping);
++			return;
+ 		}
+-
+-		/* destroy the v3 command pool if all jobs are done */
+-		if (curr->desc.partition_id == core->id &&
+-		    !aipu_job_is_reapable(curr))
+-			do_destroy = false;
+ 	}
+-
+-	if (pool && !pool->aborted &&
+-	    (!is_grid_end(pool->qlist[AIPU_JOB_QOS_SLOW].tail_tcb) ||
+-	     !is_grid_end(pool->qlist[AIPU_JOB_QOS_FAST].tail_tcb)))
+-		do_destroy = false;
+-	if (do_destroy)
+-		manager->quiescing = true;
+-
+ 	spin_unlock_irqrestore(&manager->lock, flags);
+ 
+-	if (do_destroy) {
+-		destroy_ret = aipu_job_manager_destroy_command_pool(manager, core,
+-							 keep_quiesced);
+-		if (destroy_ret)
+-			dev_err(core->dev, "destroy command pool failed: %d\n",
+-				destroy_ret);
+-	}
+-
++	aipu_mm_acquire_payloads(manager->mm, owner);
+ 	spin_lock_irqsave(&manager->lock, flags);
+-	if (pool && manager->faulted_bmap &&
+-	    core->id < (u32)manager->partition_cnt) {
+-		if (destroy_ret)
+-			manager->faulted_bmap[core->id] = true;
+-		else if (event_success &&
+-			 core->event_type == AIPU_IRQ_EVENT_NONE)
+-			manager->faulted_bmap[core->id] = false;
+-	}
+-	manager->quiescing = manager->external_quiesce || keep_quiesced ||
+-		aipu_has_pending_event_no_lock(manager);
+-
+-	list_for_each_entry_safe(curr, next, h, node) {
+-		if (aipu_job_is_reapable(curr) && !curr->wake_up) {
+-			wake_up_interruptible(curr->thread_queue);
+-			curr->wake_up = 1;
+-#ifdef DEBUG
+-			/* debug */
+-			print_core_id(manager->mm, curr->desc.head_tcb_pa, curr->desc.tail_tcb_pa);
+-#endif
++	list_for_each_entry(job, &manager->scheduled_head->node, node) {
++		if (job->owner == owner && !job->wake_up) {
++			job->wake_up = 1;
++			wake_up_interruptible(job->thread_queue);
+ 		}
+ 	}
+-	reschedule_event = process_event &&
+-		core->event_type != AIPU_IRQ_EVENT_NONE;
+ 	spin_unlock_irqrestore(&manager->lock, flags);
+-	if (reschedule_event)
+-		aipu_irq_schedulework(core->irq_obj);
+ }
+ 
+-int aipu_job_manager_reset(struct aipu_job_manager *manager,
+-			   struct aipu_partition *part, bool hardware)
++static void aipu_retire_pool(struct aipu_job_manager *manager, u32 id,
++			     enum irq_event_type event)
+ {
+-	struct aipu_config_clusters saved_cfg = { 0 };
+-	struct aipu_priv *aipu;
+-	struct aipu_job *job;
+-	struct aipu_partition *restore_part;
++	struct aipu_job *job, *next;
+ 	unsigned long flags;
+-	bool restore_v3;
+-	bool restore_tick;
+-	bool faulted = false;
+-	u32 hw_id;
+-	u32 id;
+-	int cluster_idx;
+-	int ret;
+ 
+-	if (!manager || !part || !manager->partitions ||
+-	    manager->partition_cnt <= 0 || !manager->faulted_bmap)
+-		return -EINVAL;
+-	aipu = part->priv;
+-	if (!aipu || !part->ops)
+-		return -ENODEV;
+-	if (hardware) {
+-		if (!part->ops->hw_reset || !aipu->reset_gpio)
+-			return -EOPNOTSUPP;
+-	} else if (!part->ops->soft_reset) {
+-		return -EOPNOTSUPP;
+-	}
++	list_for_each_entry_safe(job, next, &manager->scheduled_head->node, node) {
++		if (job->desc.partition_id != id || !aipu_job_is_hw_active(job))
++			continue;
+ 
+-	mutex_lock(&manager->op_lock);
+-	restore_v3 = manager->version >= AIPU_ISA_VERSION_ZHOUYI_V3;
+-	restore_tick = restore_v3 && atomic_read(&manager->tick_counter) > 0;
+-	if (restore_v3) {
+-		for (id = 0; id < (u32)manager->partition_cnt; id++) {
+-			restore_part = &manager->partitions[id];
+-			if (!restore_part->ops || !restore_part->ops->initialize ||
+-			    !restore_part->ops->enable_core_cnt) {
+-				ret = -EOPNOTSUPP;
+-				goto unlock_op;
+-			}
+-			for (cluster_idx = 0;
+-			     cluster_idx < restore_part->cluster_cnt;
+-			     cluster_idx++) {
+-				hw_id = restore_part->clusters[cluster_idx].id;
+-				if (hw_id >= ARRAY_SIZE(saved_cfg.clusters)) {
+-					ret = -EINVAL;
+-					goto unlock_op;
+-				}
+-				saved_cfg.clusters[hw_id].en_core_cnt = atomic_read(
+-					&restore_part->clusters[cluster_idx].en_core_cnt);
+-			}
+-		}
+-		if (restore_tick && (!manager->partitions[0].ops ||
+-				     !manager->partitions[0].ops->enable_tick_counter)) {
+-			ret = -EOPNOTSUPP;
+-			goto unlock_op;
++		cancel_delayed_work_sync(&job->coredump_timeout_work);
++		aipu_mm_acquire_tcb(manager->mm, &job->tcb_mapping);
++		if (job->print_signal.sig_flag)
++			aipu_real_time_printk(manager, &job->tcb_mapping, job->desc.asid0_base,
++					      &job->print_signal);
++		if (job->desc.enable_prof)
++			job->pdata.execution_time_ns =
++				ktime_to_ns(ktime_sub(job->done_time, job->sched_time));
++		if (job->curr_hold_tcb) {
++			if (WARN_ON(aipu_mm_unlink_tcb(manager->mm, job->curr_hold_tcb,
++						     false)))
++				continue;
++			job->curr_hold_tcb = 0;
+ 		}
+-	}
+-
+-	mutex_lock(&manager->hw_lock);
+-	spin_lock_irqsave(&manager->lock, flags);
+-	manager->external_quiesce = true;
+-	manager->quiescing = true;
+-	for (id = 0; id < (u32)manager->partition_cnt; id++)
+-		manager->faulted_bmap[id] = true;
+-	spin_unlock_irqrestore(&manager->lock, flags);
++		aipu_mm_unpin_job_tcb(manager->mm, &job->tcb_mapping);
+ 
+-	if (hardware) {
+-		part->ops->hw_reset(part);
+-		ret = 0;
+-	} else {
+-		ret = part->ops->soft_reset(part, false);
++		spin_lock_irqsave(&manager->lock, flags);
++		if (event == AIPU_IRQ_EVENT_NONE)
++			aipu_set_terminal_state_no_lock(manager, job, AIPU_JOB_STATE_SUCCESS);
++		else if (event == AIPU_IRQ_EVENT_COREDUMP &&
++			 job->state == AIPU_JOB_STATE_CORED_SIGNAL)
++			aipu_set_terminal_state_no_lock(manager, job, AIPU_JOB_STATE_CORED);
++		else
++			aipu_set_terminal_state_no_lock(manager, job, AIPU_JOB_STATE_EXCEP);
++		if (job->rejected)
++			list_del_init(&job->node);
++		spin_unlock_irqrestore(&manager->lock, flags);
++		aipu_complete_owner(manager, job->owner);
++		if (job->rejected)
++			destroy_aipu_job_with_wait(manager, job);
+ 	}
++}
+ 
+-	if (!ret && restore_v3) {
+-		/* A V3 reset is global; rebuild every partition before reopening it. */
+-		for (id = 0; id < (u32)manager->partition_cnt; id++) {
+-			restore_part = &manager->partitions[id];
+-			restore_part->ops->initialize(restore_part);
+-			for (cluster_idx = 0;
+-			     cluster_idx < restore_part->cluster_cnt;
+-			     cluster_idx++) {
+-				hw_id = restore_part->clusters[cluster_idx].id;
+-				restore_part->ops->enable_core_cnt(
+-					restore_part, cluster_idx,
+-					saved_cfg.clusters[hw_id].en_core_cnt);
+-			}
+-		}
+-		for (id = 0; id < (u32)manager->partition_cnt; id++) {
+-			restore_part = &manager->partitions[id];
+-			if (restore_part->irq_obj &&
+-			    READ_ONCE(restore_part->irq_obj->published))
+-				restore_part->ops->enable_interrupt(restore_part,
+-							    false);
+-		}
+-		if (restore_tick)
+-			manager->partitions[0].ops->enable_tick_counter(
+-				&manager->partitions[0]);
+-	}
++static int aipu_stop_pool(struct aipu_job_manager *manager, u32 id,
++			  enum irq_event_type event)
++{
++	struct aipu_partition *part = &manager->partitions[id];
++	unsigned long flags;
++	int ret;
+ 
+-	if (!ret) {
+-		spin_lock_irqsave(&manager->lock, flags);
+-		for (id = 0; id < (u32)manager->partition_cnt; id++) {
+-			if (manager->pools)
+-				memset(&manager->pools[id], 0,
+-				       sizeof(manager->pools[id]));
+-			if (manager->idle_bmap)
+-				manager->idle_bmap[id] = true;
+-			if (manager->partitions[id].event_type == AIPU_IRQ_EVENT_NONE)
+-				manager->faulted_bmap[id] = false;
+-		}
+-		manager->tec_intr_en = false;
+-		list_for_each_entry(job, &manager->scheduled_head->node, node) {
+-			if (aipu_job_is_reapable(job))
+-				continue;
+-			job->state = AIPU_JOB_STATE_EXCEP;
+-			if (job->desc.exec_flag & AIPU_JOB_EXEC_FLAG_SRAM_MUTEX)
+-				manager->exec_flag &= ~AIPU_JOB_EXEC_FLAG_SRAM_MUTEX;
+-		}
++	lockdep_assert_held(&manager->op_lock);
++	spin_lock_irqsave(&manager->lock, flags);
++	if (!manager->pools[id].created) {
+ 		spin_unlock_irqrestore(&manager->lock, flags);
++		return -ENODEV;
+ 	}
+-	mutex_unlock(&manager->hw_lock);
+-
+-	if (ret) {
+-		spin_lock_irqsave(&manager->lock, flags);
+-		manager->external_quiesce = false;
+-		manager->quiescing = aipu_has_pending_event_no_lock(manager);
++	if (event == AIPU_IRQ_EVENT_NONE &&
++	    (manager->faulted_bmap[id] || !aipu_pool_done(manager, id))) {
+ 		spin_unlock_irqrestore(&manager->lock, flags);
+-		goto unlock_op;
++		return -EBUSY;
+ 	}
++	manager->faulted_bmap[id] = true;
++	spin_unlock_irqrestore(&manager->lock, flags);
+ 
+-	/* Drain any fault event that raced with the synchronous reset. */
+-	aipu_irq_flush_workqueue(part->irq_obj);
+-	for (id = 0; id < (u32)manager->partition_cnt; id++)
+-		aipu_job_manager_finish_irq_bottom_half(&manager->partitions[id],
+-							   false, true);
++	if (event != AIPU_IRQ_EVENT_NONE) {
++		/* A software RESET event is not evidence of a hardware reset. */
++		if (!part->ops || !part->ops->abort_command_pool)
++			return -EOPNOTSUPP;
++		mutex_lock(&manager->hw_lock);
++		ret = part->ops->abort_command_pool(part, 0);
++		mutex_unlock(&manager->hw_lock);
++		if (ret)
++			return ret;
++	}
++	ret = aipu_job_manager_destroy_command_pool(manager, part, false);
++	if (ret)
++		return ret;
+ 
++	/* Command completion, idle and IRQ drain precede CPU access. */
++	dma_rmb();
+ 	spin_lock_irqsave(&manager->lock, flags);
+-	manager->external_quiesce = false;
+-	for (id = 0; id < (u32)manager->partition_cnt; id++)
+-		faulted |= manager->faulted_bmap[id];
++	if (part->event_type != AIPU_IRQ_EVENT_NONE)
++		event = AIPU_IRQ_EVENT_ABORT;
++	part->event_type = AIPU_IRQ_EVENT_NONE;
+ 	manager->quiescing = aipu_has_pending_event_no_lock(manager);
+ 	spin_unlock_irqrestore(&manager->lock, flags);
+-	ret = faulted ? -EIO : 0;
+-
+-unlock_op:
+-	mutex_unlock(&manager->op_lock);
+-	return ret;
++	aipu_retire_pool(manager, id, event);
++	spin_lock_irqsave(&manager->lock, flags);
++	manager->faulted_bmap[id] = part->event_type != AIPU_IRQ_EVENT_NONE;
++	spin_unlock_irqrestore(&manager->lock, flags);
++	return 0;
+ }
+ 
+-/**
+- * aipu_job_manager_irq_bottom_half - aipu interrupt bottom half handler
+- * @core: pointer to the AIPU partition
+- */
+ void aipu_job_manager_irq_bottom_half(struct aipu_partition *core)
+ {
+ 	struct aipu_job_manager *manager;
++	struct aipu_partition *part;
++	enum irq_event_type event;
++	unsigned long flags;
+ 	u32 id;
++	int ret;
+ 
+ 	if (!core)
+ 		return;
+ 	manager = get_job_manager(core);
+-	if (!manager)
++	if (!manager || !manager->scheduled_head || !manager->pools ||
++	    !manager->partitions || !manager->faulted_bmap)
+ 		return;
+ 
+-	/* Sky1 V3 has one shared IRQ worker whose payload is partition zero. */
+-	for (id = 0; id < (u32)manager->partition_cnt; id++)
+-		aipu_job_manager_finish_irq_bottom_half(&manager->partitions[id],
+-							true, false);
++	mutex_lock(&manager->op_lock);
++	for (id = 0; id < (u32)manager->partition_cnt; id++) {
++		part = &manager->partitions[id];
++		spin_lock_irqsave(&manager->lock, flags);
++		event = part->event_type;
++		part->event_type = AIPU_IRQ_EVENT_NONE;
++		manager->quiescing = aipu_has_pending_event_no_lock(manager);
++		spin_unlock_irqrestore(&manager->lock, flags);
++		ret = aipu_stop_pool(manager, id, event);
++		if (ret && ret != -EBUSY && ret != -ENODEV)
++			dev_err_ratelimited(part->dev, "pool %u retained after stop error %d\n",
++					    id, ret);
++	}
++	mutex_unlock(&manager->op_lock);
+ }
+ 
+ static bool aipu_owner_has_active_job(struct aipu_job_manager *manager,
+@@ -1830,7 +1637,7 @@ static bool aipu_pool_has_foreign_job(struct aipu_job_manager *manager,
+ 	/* A V3 pool abort invalidates every non-reapable job in the pool. */
+ 	spin_lock_irqsave(&manager->lock, flags);
+ 	list_for_each_entry(job, &manager->scheduled_head->node, node) {
+-		if (job->owner == owner || aipu_job_is_reapable(job) ||
++		if (job->owner == owner || !aipu_job_is_hw_active(job) ||
+ 		    aipu_file_ctx_is_closing(job->owner) ||
+ 		    job->desc.partition_id != id)
+ 			continue;
+@@ -1844,84 +1651,13 @@ static bool aipu_pool_has_foreign_job(struct aipu_job_manager *manager,
+ /* The caller serializes this operation with manager->op_lock. */
+ static int aipu_abort_cmd_pool(struct aipu_job_manager *manager, u32 pool_id)
+ {
+-	struct aipu_partition *partition;
+-	struct aipu_job *job;
+-	unsigned long flags;
+-	int ret;
+-
+ 	if (!manager->partitions || !manager->pools || !manager->faulted_bmap ||
+-	    manager->partition_cnt <= 0 ||
+-	    pool_id >= (u32)manager->partition_cnt)
+-		return -ENODEV;
+-	partition = &manager->partitions[pool_id];
+-	if (!partition->ops || !partition->ops->abort_command_pool)
+-		return -EOPNOTSUPP;
+-
+-	/* Let an already queued IRQ recovery complete before starting another. */
+-	spin_lock_irqsave(&manager->lock, flags);
+-	ret = manager->quiescing ? 1 : 0;
+-	spin_unlock_irqrestore(&manager->lock, flags);
+-	if (ret)
+-		aipu_irq_flush_workqueue(partition->irq_obj);
+-
+-	mutex_lock(&manager->hw_lock);
+-	spin_lock_irqsave(&manager->lock, flags);
+-	if (!manager->pools[pool_id].created) {
+-		spin_unlock_irqrestore(&manager->lock, flags);
+-		mutex_unlock(&manager->hw_lock);
++	    manager->partition_cnt <= 0 || pool_id >= (u32)manager->partition_cnt)
+ 		return -ENODEV;
+-	}
+-	if (manager->quiescing) {
+-		spin_unlock_irqrestore(&manager->lock, flags);
+-		mutex_unlock(&manager->hw_lock);
+-		return -EBUSY;
+-	}
+-	manager->quiescing = true;
+-	manager->external_quiesce = true;
+-	manager->faulted_bmap[pool_id] = true;
+-	spin_unlock_irqrestore(&manager->lock, flags);
+ 
+-	ret = partition->ops->abort_command_pool(partition, 0);
+-	if (ret) {
+-		spin_lock_irqsave(&manager->lock, flags);
+-		manager->external_quiesce = false;
+-		manager->quiescing = aipu_has_pending_event_no_lock(manager);
+-		spin_unlock_irqrestore(&manager->lock, flags);
+-		mutex_unlock(&manager->hw_lock);
+-		return ret;
+-	}
+-
+-	/* An abort invalidates every job sharing this hardware command pool. */
+-	spin_lock_irqsave(&manager->lock, flags);
+-	manager->pools[pool_id].aborted = true;
+-	list_for_each_entry(job, &manager->scheduled_head->node, node) {
+-		if (job->desc.partition_id != pool_id ||
+-		    aipu_job_is_reapable(job))
+-			continue;
+-		job->state = AIPU_JOB_STATE_EXCEP;
+-		if (job->desc.exec_flag & AIPU_JOB_EXEC_FLAG_SRAM_MUTEX)
+-			manager->exec_flag &= ~AIPU_JOB_EXEC_FLAG_SRAM_MUTEX;
+-	}
+-	spin_unlock_irqrestore(&manager->lock, flags);
+-	mutex_unlock(&manager->hw_lock);
+-
+-	aipu_job_manager_finish_irq_bottom_half(partition, false, true);
+-	spin_lock_irqsave(&manager->lock, flags);
+-	if (manager->pools[pool_id].created) {
+-		ret = -EIO;
+-	} else if (partition->event_type == AIPU_IRQ_EVENT_NONE) {
+-		manager->faulted_bmap[pool_id] = false;
+-		ret = 0;
+-	} else {
+-		ret = -EIO;
+-	}
+-	manager->external_quiesce = false;
+-	manager->quiescing = aipu_has_pending_event_no_lock(manager);
+-	spin_unlock_irqrestore(&manager->lock, flags);
+-	return ret;
++	return aipu_stop_pool(manager, pool_id, AIPU_IRQ_EVENT_ABORT);
+ }
+ 
+-/* The caller serializes this operation with manager->op_lock. */
+ int aipu_job_manager_abort_cmd_pool(struct aipu_job_manager *manager)
+ {
+ 	u32 pool_id;
+@@ -1989,14 +1725,16 @@ int aipu_job_manager_cancel_jobs(struct aipu_job_manager *manager, struct file *
+ 			goto clear_canceling;
+ 		}
+ 		ret = aipu_abort_cmd_pool(manager, id);
+-		/* A completion interrupt can win the race with the reset/abort. */
+-		if (ret && !aipu_owner_has_active_job(manager, owner, false, 0, id))
+-			ret = 0;
+ 		if (ret)
+ 			goto clear_canceling;
+ 	}
+ 
+ 	spin_lock_irqsave(&manager->lock, flags);
++	if (aipu_owner_has_unreaped_job_no_lock(manager, owner)) {
++		spin_unlock_irqrestore(&manager->lock, flags);
++		ret = -EBUSY;
++		goto clear_canceling;
++	}
+ 	list_for_each_entry_safe(curr, next, &manager->scheduled_head->node, node) {
+ 		if (curr->owner != owner)
+ 			continue;
+@@ -2220,7 +1958,7 @@ int aipu_job_manager_get_hw_status(struct aipu_job_manager *manager, struct aipu
+ 	hw->status = AIPU_STATUS_IDLE;
+ 	spin_lock_irqsave(&manager->lock, flags);
+ 	list_for_each_entry(curr, &manager->scheduled_head->node, node) {
+-		/* exception jobs should be cleared and hw is reset */
++		/* Keep fault and coredump waits busy until the pool stops. */
+ 		if (curr->state == AIPU_JOB_STATE_PENDING ||
+ 		    curr->state == AIPU_JOB_STATE_DEFERRED ||
+ 		    aipu_job_is_hw_active(curr)) {
+diff --git a/drivers/misc/armchina-npu/aipu_job_manager.h b/drivers/misc/armchina-npu/aipu_job_manager.h
+index 2f999c4afbe1b57dc7f69f017c8501663dcc0d03..86a8dfb1d9f11ee509eb19d7ddbdabd12275469e 100644
+--- a/drivers/misc/armchina-npu/aipu_job_manager.h
++++ b/drivers/misc/armchina-npu/aipu_job_manager.h
+@@ -93,6 +93,10 @@ struct profiler {
+  * @done_time: job termination time (enabled by profiling flag in desc)
+  * @pdata: profiling data (enabled by profiling flag in desc)
+  * @wake_up: wake up flag
++ * @needs_tec: sampled before handing off the TCB
++ * @print_signal: last print request, serviced after the pool stops
++ * @done: matching DONE observed, pool can still fetch descriptors
++ * @rejected: reserve failed after publication, never report a user status
+  * @canceling: owner operation is quiescing this job; IRQ scheduling must skip it
+  * @manager: manager used by the bounded coredump timeout
+  * @coredump_timeout_work: recovers a fault if no matching dump signal arrives
+@@ -113,6 +117,10 @@ struct aipu_job {
+ 	ktime_t done_time;
+ 	struct aipu_ext_profiling_data pdata;
+ 	int wake_up;
++	bool done;
++	bool needs_tec;
++	struct job_irq_info print_signal;
++	bool rejected;
+ 	bool canceling;
+ 	struct aipu_job_manager *manager;
+ 	struct delayed_work coredump_timeout_work;
+@@ -161,7 +169,6 @@ struct qos {
+  * @id: command pool ID
+  * @qlist: TCB queue in different QoS lists
+  * @created: is this command pool created
+- * @aborted: is this command pool aborted
+  * @bind:   is this command pool for bind dispatch
+  * @last_exec_flag: execution flag of the last job in this command pool
+  */
+@@ -169,7 +176,6 @@ struct command_pool {
+ 	u32 id;
+ 	struct qos qlist[AIPU_JOB_QOS_MAX];
+ 	bool created;
+-	bool aborted;
+ 	bool bind;
+ 	u32  last_exec_flag;
+ };
+@@ -238,6 +244,7 @@ struct aipu_job_manager {
+ 	atomic_t is_suspend;
+ 	bool quiescing;
+ 	bool external_quiesce;
++	unsigned int cpu_exports; /* op_lock, P1 exposes raw exported addresses */
+ 	bool *faulted_bmap;
+ 	struct aipu_config_clusters suspend_config;
+ 	bool suspend_config_valid;
+@@ -290,8 +297,6 @@ int aipu_job_manager_free_grid_id(struct aipu_job_manager *manager, u16 id,
+ 				  struct aipu_file_ctx *owner);
+ void aipu_job_manager_free_file_ids(struct aipu_job_manager *manager,
+ 				    struct aipu_file_ctx *owner);
+-int aipu_job_manager_reset(struct aipu_job_manager *manager,
+-			   struct aipu_partition *part, bool hardware);
+ int aipu_job_manager_owner_guard_begin(struct aipu_job_manager *manager,
+ 				       struct aipu_file_ctx *owner)
+ 	__cond_acquires(0, &manager->op_lock);
+diff --git a/drivers/misc/armchina-npu/aipu_mm.c b/drivers/misc/armchina-npu/aipu_mm.c
+index f39c2c2abf7ed415fa976a901f1f69a352bf5628..59e0e468783367864ac92f9058da726083c180f5 100644
+--- a/drivers/misc/armchina-npu/aipu_mm.c
++++ b/drivers/misc/armchina-npu/aipu_mm.c
+@@ -244,7 +244,9 @@ int aipu_mm_hold_tcb_buf_alloc(struct aipu_memory_manager *mm, struct aipu_job *
+ 	curr_tbuf->dep_job_id = 0;
+ 	prev_tbuf->tail = desc->last_task_tcb_pa;
+ 	prev_tbuf->tail_tcb = prev;
+-	prev->next = htbuf->head;
++	htbuf->saved_next = prev->next;
++	WRITE_ONCE(prev->next, lower_32_bits(htbuf->head -
++					     aipu_mm_get_asid_base(mm, AIPU_BUF_ASID_0)));
+ 	htbuf->status = AIPU_MEM_HOLD_TYPE_LINK_PREV;
+ 	htbuf->hold_tcb = tcb;
+ 	htbuf->prev_tail = desc->last_task_tcb_pa;
+@@ -618,27 +620,34 @@ out:
+ 	return vaddr;
+ }
+ 
++static void aipu_mm_unlink_pages(struct aipu_memory_manager *mm, struct aipu_mem_region *reg)
++{
++	struct aipu_iova_pool *pool = &mm->iova_pools[reg->arena->asid];
++
++	if (!reg->linked_page_count)
++		return;
++	dma_iova_unlink(mm->dev, &pool->state, reg->arena_offset,
++			reg->linked_page_count << PAGE_SHIFT, DMA_BIDIRECTIONAL, reg->attrs);
++	reg->linked_page_count = 0;
++}
++
+ static void aipu_mm_destroy_arena_mapping(struct aipu_memory_manager *mm,
+ 					  struct aipu_mem_region *reg)
+ {
+-	struct aipu_iova_pool *pool;
+ 	unsigned long i;
+ 
+ 	if (reg->mapping_kind != AIPU_MAPPING_IOVA_ARENA)
+ 		return;
+ 
+-	if (reg->base_va && !reg->borrowed_backing) {
++	if (reg->base_va && !reg->borrowed_backing && !reg->coherent_hold) {
+ 		vunmap(reg->base_va);
+ 		reg->base_va = NULL;
+ 	}
+-	if (reg->arena && reg->linked_page_count) {
+-		pool = &mm->iova_pools[reg->arena->asid];
+-		dma_iova_unlink(mm->dev, &pool->state, reg->arena_offset,
+-				reg->linked_page_count << PAGE_SHIFT,
+-				DMA_BIDIRECTIONAL, reg->attrs);
+-		reg->linked_page_count = 0;
+-	}
+-	if (!reg->borrowed_backing) {
++	aipu_mm_unlink_pages(mm, reg);
++	if (reg->coherent_hold) {
++		if (reg->base_va)
++			dma_free_coherent(mm->dev, reg->bytes, reg->base_va, reg->hold_dma);
++	} else if (!reg->borrowed_backing) {
+ 		for (i = 0; i < reg->phys_page_count; i++)
+ 			__free_page(reg->phys_pages[i]);
+ 		kvfree(reg->phys_pages);
+@@ -678,8 +687,8 @@ static void aipu_mm_destroy_region(struct aipu_memory_manager *mm, struct aipu_m
+ 	} else if (reg->dma_sgt) {
+ 		if (reg->base_va)
+ 			vunmap(reg->base_va);
+-		dma_sync_sgtable_for_device(reg->dev, reg->dma_sgt,
+-					    DMA_BIDIRECTIONAL);
++		if (reg->device_owned)
++			dma_sync_sgtable_for_cpu(reg->dev, reg->dma_sgt, DMA_BIDIRECTIONAL);
+ 		dma_free_noncontiguous(reg->dev, reg->bytes, reg->dma_sgt,
+ 				       DMA_BIDIRECTIONAL);
+ 		reg->dma_sgt = NULL;
+@@ -723,7 +732,7 @@ static struct aipu_mem_region *aipu_mm_create_region(struct aipu_memory_manager
+ 						     struct aipu_mem_region_obj *obj,
+ 						     enum aipu_mem_region_type type,
+ 						     u64 size, u64 offset, u32 idx,
+-						     bool reserved)
++						     bool reserved, bool private)
+ {
+ 	int ret = 0;
+ 	void *va = NULL;
+@@ -786,8 +795,7 @@ static struct aipu_mem_region *aipu_mm_create_region(struct aipu_memory_manager
+ 		}
+ 	}
+ 
+-	if (!reserved && mm->has_iommu && has_acpi_companion(mm->dev) &&
+-	    !v3_asid_arenas) {
++	if (private && !reserved && mm->page_backed) {
+ 		reg->dma_sgt = dma_alloc_noncontiguous(reg->dev, reg->bytes,
+ 						   DMA_BIDIRECTIONAL,
+ 						   GFP_KERNEL | __GFP_ZERO,
+@@ -874,7 +882,7 @@ static struct aipu_mem_region_obj *aipu_mm_create_region_object(struct aipu_memo
+ 	if (!obj)
+ 		return NULL;
+ 
+-	obj->reg = aipu_mm_create_region(mm, obj, type, size, offset, idx, reserved);
++	obj->reg = aipu_mm_create_region(mm, obj, type, size, offset, idx, reserved, !!owner);
+ 	if (!obj->reg) {
+ 		kmem_cache_free(mm->obj_cache, obj);
+ 		return NULL;
+@@ -1188,12 +1196,22 @@ static void add_region_list(struct aipu_memory_manager *mm, int asid,
+ static void aipu_mm_set_safe_dma_api_limit(struct aipu_memory_manager *mm)
+ {
+ #if (KERNEL_VERSION(5, 5, 0) <= LINUX_VERSION_CODE)
+-	mm->dev->bus_dma_limit = 0xc0000000;
++	/* bus_dma_limit is inclusive. The first byte at 3 GiB is reserved. */
++	mm->dev->bus_dma_limit = AIPU_V3_ASID_BYTES - 1;
+ #elif (KERNEL_VERSION(4, 19, 0) <= LINUX_VERSION_CODE)
+-	mm->dev->bus_dma_mask = 0xc0000000;
++	mm->dev->bus_dma_mask = AIPU_V3_ASID_BYTES - 1;
+ #endif
+ }
+ 
++static void aipu_mm_configure_iommu(struct aipu_memory_manager *mm)
++{
++	/* V3 addresses a single contiguous DMA segment within its ASID. */
++	dma_set_max_seg_size(mm->dev, AIPU_V3_ASID_BYTES);
++	mm->valid_asid_cnt = 1;
++	mm->has_iommu = true;
++	mm->page_backed = has_acpi_companion(mm->dev) && !v3_asid_arenas;
++}
++
+ static void aipu_mm_set_safe_dma_api_range(struct aipu_memory_manager *mm)
+ {
+ 	mm->dma_mask = 32;
+@@ -1358,6 +1376,15 @@ static int aipu_mm_create_iova_arena_no_lock(struct aipu_memory_manager *mm,
+ 		return -ENOMEM;
+ 	start = gen_pool_alloc_algo(mm->iova_pools[asid].allocator, bytes,
+ 				    gen_pool_first_fit_align, &data);
++	/* A kernel hold must never be encoded as the zero end-of-chain link. */
++	if (start && !owner && !asid && bytes == PAGE_SIZE &&
++	    start == mm->iova_pools[asid].state.addr) {
++		unsigned long first = start;
++
++		start = gen_pool_alloc_algo(mm->iova_pools[asid].allocator, bytes,
++					    gen_pool_first_fit_align, &data);
++		gen_pool_free(mm->iova_pools[asid].allocator, first, bytes);
++	}
+ 	if (!start) {
+ 		kfree(arena);
+ 		return -ENOSPC;
+@@ -1396,8 +1423,10 @@ static int aipu_mm_alloc_arena_pages(struct aipu_memory_manager *mm,
+ 		return -E2BIG;
+ 	reg->phys_pages = kvmalloc_array(reg->phys_page_count,
+ 					 sizeof(*reg->phys_pages), GFP_KERNEL);
+-	if (!reg->phys_pages)
++	if (!reg->phys_pages) {
++		reg->phys_page_count = 0;
+ 		return -ENOMEM;
++	}
+ 
+ 	for (i = 0; i < reg->phys_page_count; i++) {
+ 		reg->phys_pages[i] = alloc_page(GFP_KERNEL | __GFP_ZERO |
+@@ -1421,26 +1450,73 @@ static int aipu_mm_link_arena_region(struct aipu_memory_manager *mm,
+ 		ret = dma_iova_link(mm->dev, &pool->state,
+ 				    page_to_phys(reg->phys_pages[i]),
+ 				    reg->arena_offset + (i << PAGE_SHIFT),
+-				    PAGE_SIZE, DMA_BIDIRECTIONAL, 0);
++				    PAGE_SIZE, DMA_BIDIRECTIONAL, reg->attrs);
+ 		if (ret)
+-			return ret;
++			goto rollback;
+ 		reg->linked_page_count++;
+ 	}
+-	ret = dma_iova_sync(mm->dev, &pool->state, reg->arena_offset,
+-			    reg->bytes);
++	/* Link transfers each segment. Sync commits the IOMMU translations. */
++	ret = dma_iova_sync(mm->dev, &pool->state, reg->arena_offset, reg->bytes);
++	if (!ret)
++		return 0;
++rollback:
++	aipu_mm_unlink_pages(mm, reg);
++	return ret;
++}
++
++static int aipu_mm_init_arena_pages(struct aipu_memory_manager *mm,
++				    struct aipu_mem_region *reg)
++{
++	int ret;
++
++	ret = aipu_mm_alloc_arena_pages(mm, reg);
+ 	if (ret)
+ 		return ret;
+-
+-	for (i = 0; i < reg->phys_page_count; i++)
+-		dma_sync_single_for_cpu(mm->dev,
+-					reg->base_iova + (i << PAGE_SHIFT),
+-					PAGE_SIZE, DMA_BIDIRECTIONAL);
++	/* Drain the cacheable zeroing alias before exposing the CPU vmap. */
++	ret = aipu_mm_link_arena_region(mm, reg);
++	if (ret)
++		return ret;
++	aipu_mm_unlink_pages(mm, reg);
+ 	reg->base_va = vmap(reg->phys_pages, reg->phys_page_count,
+ 			    VM_MAP | VM_USERMAP,
+ 			    pgprot_dmacoherent(PAGE_KERNEL));
+ 	return reg->base_va ? 0 : -ENOMEM;
+ }
+ 
++/*
++ * Only the kernel hold has a link that can change while the NPU is reading
++ * the chain. Use consistent storage for that page, even on non-snooping
++ * Sky1. Add a translated ASID0 alias of the same page for 32-bit links.
++ * The original DMA handle owns the storage until after the alias is gone.
++ */
++static int aipu_mm_map_hold(struct aipu_memory_manager *mm, struct aipu_mem_region *reg)
++{
++	struct aipu_iova_pool *pool = &mm->iova_pools[AIPU_BUF_ASID_0];
++	struct sg_table table;
++	int ret;
++
++	if (reg->bytes != PAGE_SIZE || reg->arena->asid || !reg->arena_offset)
++		return -EINVAL;
++	reg->coherent_hold = true;
++	reg->attrs = DMA_ATTR_SKIP_CPU_SYNC;
++	reg->base_va = dma_alloc_coherent(mm->dev, PAGE_SIZE, &reg->hold_dma, GFP_KERNEL);
++	if (!reg->base_va)
++		return -ENOMEM;
++	ret = dma_get_sgtable(mm->dev, &table, reg->base_va, reg->hold_dma, PAGE_SIZE);
++	if (ret)
++		return ret;
++	if (table.orig_nents != 1 || table.sgl->offset || table.sgl->length != PAGE_SIZE)
++		ret = -EINVAL;
++	else
++		ret = dma_iova_link(mm->dev, &pool->state, sg_phys(table.sgl),
++				    reg->arena_offset, PAGE_SIZE, DMA_BIDIRECTIONAL, reg->attrs);
++	sg_free_table(&table);
++	if (ret)
++		return ret;
++	reg->linked_page_count = 1;
++	return dma_iova_sync(mm->dev, &pool->state, reg->arena_offset, PAGE_SIZE);
++}
++
+ static int aipu_mm_map_iova_arena_no_lock(struct aipu_memory_manager *mm,
+ 					  struct aipu_iova_arena *arena,
+ 					  struct aipu_buf_request *buf_req,
+@@ -1479,11 +1555,13 @@ static int aipu_mm_map_iova_arena_no_lock(struct aipu_memory_manager *mm,
+ 				    mm->iova_pools[arena->asid].state.addr;
+ 	reg->locked = true;
+ 	arena->mapping_count++;
++	arena->mapped_bytes += rounded_bytes;
++	reg->is_tcb = buf_req->data_type == AIPU_MM_DATA_TYPE_TCB;
+ 
+-	ret = aipu_mm_alloc_arena_pages(mm, reg);
+-	if (ret)
+-		goto err;
+-	ret = aipu_mm_link_arena_region(mm, reg);
++	if (!owner && reg->is_tcb)
++		ret = aipu_mm_map_hold(mm, reg);
++	else
++		ret = aipu_mm_init_arena_pages(mm, reg);
+ 	if (ret)
+ 		goto err;
+ 	ret = aipu_mm_alloc_in_region_no_lock(mm, buf_req, reg, owner, &tbuf);
+@@ -1500,7 +1578,6 @@ static int aipu_mm_map_iova_arena_no_lock(struct aipu_memory_manager *mm,
+ 		list_add_tail(&tbuf->node, &reg->tcb_buf_head->node);
+ 		spin_unlock_irqrestore(&mm->slock, flags);
+ 	}
+-	arena->mapped_bytes += rounded_bytes;
+ 	return 0;
+ 
+ err:
+@@ -1880,8 +1957,7 @@ int aipu_init_mm(struct aipu_memory_manager *mm, struct platform_device *p_dev,
+ 			ret = -ENODEV;
+ 			goto put_iommu_group;
+ 		}
+-		mm->valid_asid_cnt = 1;
+-		mm->has_iommu = true;
++		aipu_mm_configure_iommu(mm);
+ 	}
+ put_iommu_group:
+ 	iommu_group_put(group);
+@@ -2035,6 +2111,7 @@ static int aipu_mm_direct_alloc(struct aipu_memory_manager *mm, struct aipu_buf_
+ 	if (!obj || !obj->reg)
+ 		return -ENOMEM;
+ 
++	obj->reg->is_tcb = buf_req->data_type == AIPU_MM_DATA_TYPE_TCB;
+ 	ret = aipu_mm_alloc_in_region_no_lock(mm, buf_req, obj->reg, owner, &tcb);
+ 	if (ret)
+ 		goto err;
+@@ -2353,166 +2430,146 @@ int aipu_mm_free(struct aipu_memory_manager *mm, struct aipu_buf_desc *buf,
+ 	return aipu_mm_free_owner(mm, buf, aipu_file_ctx(filp), unlock);
+ }
+ 
+-static void tensor_dcache_inval_poc(void *start, void *end)
++/*
++ * One private region is one page-rounded allocation, never an entire IOVA
++ * reservation. DMA aliases of dma-bufs follow the exporter's CPU brackets.
++ * Consistent allocations (including hold links) need ordering, not sync.
++ */
++static int aipu_mm_sync_region(struct aipu_memory_manager *mm,
++			       struct aipu_mem_region *reg, bool for_cpu)
+ {
+-	uintptr_t line_size, addr_start, addr_end, tmp;
+-
+-	line_size = cache_line_size();
+-	tmp = line_size - 1;
+-
+-	addr_start = (uintptr_t)start;
+-	addr_end = (uintptr_t)end;
+-
+-	if (addr_end & tmp) {
+-		addr_end &= ~tmp;
+-		__asm__ __volatile__("dc civac, %0" : : "r" (addr_end) : "memory");
+-	}
+-
+-	if (addr_start & tmp) {
+-		addr_start &= ~tmp;
+-		__asm__ __volatile__("dc civac, %0" : : "r" (addr_start) : "memory");
+-		addr_start += line_size;
+-	}
++	int ret;
+ 
+-	while (addr_start < addr_end) {
+-		__asm__ __volatile__("dc ivac, %0" : : "r" (addr_start) : "memory");
+-		addr_start += line_size;
++	if (reg->borrowed_backing || reg->coherent_hold || reg->device_owned == !for_cpu)
++		return 0;
++	if (reg->mapping_kind == AIPU_MAPPING_IOVA_ARENA) {
++		/*
++		 * Use the DMA IOVA API for both transitions. A range linked
++		 * from individual pages is not a dma_map_single() handle.
++		 * Keep the IOVA reserved while the CPU owns the pages.
++		 */
++		if (for_cpu) {
++			aipu_mm_unlink_pages(mm, reg);
++		} else {
++			ret = aipu_mm_link_arena_region(mm, reg);
++			if (ret)
++				return ret;
++		}
++	} else if (reg->dma_sgt) {
++		if (for_cpu)
++			dma_sync_sgtable_for_cpu(reg->dev, reg->dma_sgt, DMA_BIDIRECTIONAL);
++		else
++			dma_sync_sgtable_for_device(reg->dev, reg->dma_sgt, DMA_BIDIRECTIONAL);
++	} else {
++		return 0;
+ 	}
+-
+-	__asm__ __volatile__("dsb sy" : : : "memory");
++	reg->device_owned = !for_cpu;
++	return 0;
+ }
+ 
+-static void tensor_flush_dcache_range(void *start, void *end)
++void aipu_mm_acquire_tcb(struct aipu_memory_manager *mm, struct aipu_tcb_mapping *mapping)
+ {
+-	uintptr_t addr_start, addr_end;
+-	const uint64_t line_size = cache_line_size();
++	mutex_lock(&mm->lock);
++	aipu_mm_sync_region(mm, mapping->tbuf->reg, true);
++	mutex_unlock(&mm->lock);
++}
+ 
+-	addr_start = (uintptr_t)start;
+-	addr_end = (uintptr_t)end;
++/*
++ * P1 does not enumerate payload pointers. Publish each private allocation
++ * once per outstanding batch. Already active data remains device-owned
++ * across linked submits. Publish the edited TCB last. op_lock excludes
++ * cache ioctls, close, free and rebind throughout the transaction.
++ */
++int aipu_mm_publish_job(struct aipu_memory_manager *mm, struct aipu_job *job)
++{
++	struct aipu_mem_region_obj *obj;
++	int ret = 0;
+ 
+-	/* Make sure addr_start and addr_end are cache line aligned. */
+-	addr_start = addr_start & ~(line_size - 1);
+-	addr_end = (addr_end + line_size - 1) & ~(line_size - 1);
++	mutex_lock(&mm->lock);
++	list_for_each_entry(obj, &mm->mem.head->list, list) {
++		struct aipu_mem_region *reg = obj->reg;
+ 
+-	while (addr_start < addr_end) {
+-		__asm__ volatile("dc cvac, %0" : : "r" (addr_start) : "memory");
+-		addr_start += line_size;
++		if (reg->owner != job->owner || reg->is_tcb || reg->reserved ||
++		    reg->borrowed_backing || reg->device_owned)
++			continue;
++		ret = aipu_mm_sync_region(mm, reg, false);
++		if (ret)
++			break;
++		reg->staged = true;
+ 	}
+-
+-	/* Ensure all cache operations complete. */
+-	__asm__ volatile("dsb sy" : : : "memory");
++	if (!ret)
++		ret = aipu_mm_sync_region(mm, job->tcb_mapping.tbuf->reg, false);
++	mutex_unlock(&mm->lock);
++	return ret;
+ }
+ 
+-static void aipu_mm_sync_arena_region(struct aipu_mem_region *reg,
+-				      u64 offset, u64 bytes, bool for_cpu)
++void aipu_mm_finish_publish(struct aipu_memory_manager *mm, struct aipu_job *job,
++			    bool published)
+ {
+-	u64 end = offset + bytes;
+-	unsigned long first = offset >> PAGE_SHIFT;
+-	unsigned long last = (end - 1) >> PAGE_SHIFT;
+-	unsigned long page;
++	struct aipu_mem_region_obj *obj;
+ 
+-	for (page = first; page <= last; page++) {
+-		u64 page_start = (u64)page << PAGE_SHIFT;
+-		u64 start = max(offset, page_start);
+-		u64 limit = min(end, page_start + PAGE_SIZE);
+-		dma_addr_t iova = reg->base_iova + start;
++	mutex_lock(&mm->lock);
++	if (!published)
++		aipu_mm_sync_region(mm, job->tcb_mapping.tbuf->reg, true);
++	list_for_each_entry(obj, &mm->mem.head->list, list) {
++		struct aipu_mem_region *reg = obj->reg;
+ 
+-		if (for_cpu)
+-			dma_sync_single_for_cpu(reg->dev, iova, limit - start,
+-						DMA_BIDIRECTIONAL);
+-		else
+-			dma_sync_single_for_device(reg->dev, iova,
+-						   limit - start,
+-						   DMA_BIDIRECTIONAL);
++		if (!reg->staged)
++			continue;
++		if (!published)
++			aipu_mm_sync_region(mm, reg, true);
++		reg->staged = false;
+ 	}
++	mutex_unlock(&mm->lock);
+ }
+ 
+-/**
+- * aipu_mm_cache_flush - flush a buffer allocated by aipu_mm_alloc()
+- * @mm:   pointer to memory manager struct initialized in aipu_init_mm()
+- * @buf:  pointer to the buffer descriptor to be invalid
+- * @filp: owner of a userspace allocation, or NULL for an internal caller
+- *
+- * Return: 0 on success and error code otherwise.
+- */
+-int aipu_mm_cache_flush(struct aipu_memory_manager *mm, struct aipu_buf_desc *buf,
+-			struct file *filp)
++void aipu_mm_acquire_payloads(struct aipu_memory_manager *mm, struct aipu_file_ctx *owner)
+ {
+-	struct aipu_file_ctx *owner = aipu_file_ctx(filp);
+-	int ret = 0;
+-	struct aipu_mem_region *reg = NULL;
+-	u64 offset;
+-
+-	if (!mm || !buf || !buf->bytes)
+-		return -EINVAL;
++	struct aipu_mem_region_obj *obj;
+ 
+ 	mutex_lock(&mm->lock);
+-	reg = aipu_mm_find_region_no_lock(mm, buf->pa, "flush");
+-	if (!reg) {
+-		ret = -EINVAL;
+-		goto unlock;
+-	}
++	list_for_each_entry(obj, &mm->mem.head->list, list) {
++		struct aipu_mem_region *reg = obj->reg;
+ 
+-	ret = aipu_mm_validate_allocation(reg, buf->pa, buf->bytes, owner);
+-	if (ret)
+-		goto unlock;
++		if (reg->owner == owner && !reg->is_tcb && !reg->reserved)
++			aipu_mm_sync_region(mm, reg, true);
++	}
++	mutex_unlock(&mm->lock);
++}
+ 
+-	offset = buf->pa - reg->base_iova;
+-	if (reg->mapping_kind == AIPU_MAPPING_IOVA_ARENA)
+-		aipu_mm_sync_arena_region(reg, offset, buf->bytes, false);
+-	else if (reg->dma_sgt)
+-		dma_sync_sgtable_for_device(reg->dev, reg->dma_sgt,
+-					    DMA_BIDIRECTIONAL);
+-	else if (mm->has_iommu)
+-		tensor_flush_dcache_range((char *)reg->base_va + offset,
+-					  (char *)reg->base_va + offset + buf->bytes);
++int aipu_mm_sync_export(struct aipu_memory_manager *mm, u64 pa, u64 bytes, bool for_cpu)
++{
++	struct aipu_mem_region *reg;
++	int ret;
+ 
+-unlock:
++	mutex_lock(&mm->lock);
++	reg = aipu_mm_find_region_no_lock(mm, pa, "export ownership");
++	ret = aipu_mm_validate_export_allocation(reg, pa, bytes);
++	if (!ret)
++		ret = aipu_mm_sync_region(mm, reg, for_cpu);
+ 	mutex_unlock(&mm->lock);
+ 	return ret;
+ }
+ 
+-/**
+- * aipu_mm_cache_invalid - invalidate a buffer allocated by aipu_mm_alloc()
+- * @mm:   pointer to memory manager struct initialized in aipu_init_mm()
+- * @buf:  pointer to the buffer descriptor to be invalid
+- * @filp: owner of a userspace allocation, or NULL for an internal caller
+- *
+- * Return: 0 on success and error code otherwise.
+- */
+-int aipu_mm_cache_invalid(struct aipu_memory_manager *mm, struct aipu_buf_desc *buf,
+-			  struct file *filp)
++int aipu_mm_cache_op(struct aipu_memory_manager *mm, struct aipu_buf_desc *buf,
++		     struct file *filp, bool for_cpu)
+ {
+ 	struct aipu_file_ctx *owner = aipu_file_ctx(filp);
+-	int ret = 0;
+-	struct aipu_mem_region *reg = NULL;
+-	u64 offset;
++	struct aipu_mem_region *reg;
++	int ret;
+ 
+-	if (!mm || !buf || !buf->bytes)
++	if (!mm || !owner || !buf || !buf->bytes)
+ 		return -EINVAL;
+ 
+ 	mutex_lock(&mm->lock);
+-	reg = aipu_mm_find_region_no_lock(mm, buf->pa, "invalidate");
+-	if (!reg) {
+-		ret = -EINVAL;
+-		goto unlock;
+-	}
+-
++	reg = aipu_mm_find_region_no_lock(mm, buf->pa, "cache operation");
+ 	ret = aipu_mm_validate_allocation(reg, buf->pa, buf->bytes, owner);
+-	if (ret)
+-		goto unlock;
+-
+-	offset = buf->pa - reg->base_iova;
+-	if (reg->mapping_kind == AIPU_MAPPING_IOVA_ARENA)
+-		aipu_mm_sync_arena_region(reg, offset, buf->bytes, true);
+-	else if (reg->dma_sgt)
+-		dma_sync_sgtable_for_cpu(reg->dev, reg->dma_sgt,
+-					 DMA_BIDIRECTIONAL);
+-	else if (mm->has_iommu)
+-		tensor_dcache_inval_poc((char *)reg->base_va + offset,
+-					(char *)reg->base_va + offset + buf->bytes);
+-
+-unlock:
++	if (!ret) {
++		if (reg->borrowed_backing)
++			ret = -EOPNOTSUPP;
++		else
++			ret = aipu_mm_sync_region(mm, reg, for_cpu);
++	}
+ 	mutex_unlock(&mm->lock);
+ 	return ret;
+ }
+@@ -2628,6 +2685,10 @@ int aipu_mm_mmap_buf(struct aipu_memory_manager *mm, struct vm_area_struct *vma,
+ 		goto unlock;
+ 	}
+ 
++	if (reg->rebinding || reg->device_owned) {
++		ret = -EBUSY;
++		goto unlock;
++	}
+ 	ret = aipu_mm_validate_allocation(reg, iova, map_size, owner);
+ 	if (ret)
+ 		goto unlock;
+@@ -2932,8 +2993,9 @@ int aipu_mm_pin_job_tcb(struct aipu_memory_manager *mm, struct file *filp,
+ 		ret = tbuf && tbuf->owner != owner ? -EPERM : -EINVAL;
+ 		goto unlock_tbuf;
+ 	}
+-	if (tbuf->active_jobs == UINT_MAX) {
+-		ret = -EOVERFLOW;
++	/* One allocation has one mutable tail and one completion identity. */
++	if (tbuf->active_jobs) {
++		ret = -EBUSY;
+ 		goto unlock_tbuf;
+ 	}
+ 
+@@ -2977,30 +3039,6 @@ void aipu_mm_unpin_job_tcb(struct aipu_memory_manager *mm,
+ 	aipu_file_ctx_put(owner);
+ }
+ 
+-int aipu_mm_clone_tcb_mapping(struct aipu_memory_manager *mm,
+-			      const struct aipu_tcb_mapping *source,
+-			      struct aipu_tcb_mapping *clone)
+-{
+-	unsigned long flags;
+-	int ret = 0;
+-
+-	if (!mm || !source || !source->tbuf || !clone)
+-		return -EINVAL;
+-
+-	spin_lock_irqsave(&mm->slock, flags);
+-	if (!source->tbuf->active_jobs) {
+-		ret = -ENOENT;
+-	} else if (source->tbuf->active_jobs == UINT_MAX) {
+-		ret = -EOVERFLOW;
+-	} else {
+-		source->tbuf->active_jobs++;
+-		*clone = *source;
+-		aipu_file_ctx_get(clone->owner);
+-	}
+-	spin_unlock_irqrestore(&mm->slock, flags);
+-	return ret;
+-}
+-
+ /**
+  * aipu_mm_get_tcb - get the pointer to the TCB of a TCB list.
+  * @mm: pointer to memory manager struct initialized in aipu_init_mm()
+@@ -3083,16 +3121,16 @@ int aipu_mm_link_tcb(struct aipu_memory_manager *mm, u64 prev_tail, u32 next_hea
+ 		return -EFAULT;
+ 
+ 	spin_lock_irqsave(&mm->shlock, flags);
+-	htbuf->hold_tcb->next = next_head_32;
++	if (!htbuf->hold_tcb || htbuf->status != AIPU_MEM_HOLD_TYPE_LINK_PREV ||
++	    !next_head_32) {
++		spin_unlock_irqrestore(&mm->shlock, flags);
++		return -EINVAL;
++	}
++	/* Publish the new chain before making it reachable by a live pool. */
++	dma_wmb();
++	WRITE_ONCE(htbuf->hold_tcb->next, next_head_32);
+ 	htbuf->next_head = next_head_32;
+-	if (htbuf->status == AIPU_MEM_HOLD_TYPE_LINK_PREV)
+-		htbuf->status = AIPU_MEM_HOLD_TYPE_LINKED;
+-	else if (htbuf->status == AIPU_MEM_HOLD_TYPE_IDLE)
+-		htbuf->status = AIPU_MEM_HOLD_TYPE_LINK_NEXT;
+-	else
+-		dev_warn_ratelimited(mm->dev,
+-				     "unexpected link state for hold TCB %d: %d\n",
+-				     htbuf->index, htbuf->status);
++	htbuf->status = AIPU_MEM_HOLD_TYPE_LINKED;
+ 
+ 	dev_dbg(mm->dev, "new tcb task link prev htcb index %d status %d\n",
+ 		htbuf->index, htbuf->status);
+@@ -3137,7 +3175,7 @@ int aipu_mm_unlink_tcb(struct aipu_memory_manager *mm, u64 curr_hold, bool free_
+ 		goto unlock;
+ 	}
+ 	if (prev_htbuf) {
+-		prev_htbuf->hold_tcb->next = 0;
++		WRITE_ONCE(prev_htbuf->hold_tcb->next, 0);
+ 		if (prev_htbuf->status == AIPU_MEM_HOLD_TYPE_LINK_NEXT) {
+ 			prev_htbuf->status = AIPU_MEM_HOLD_TYPE_IDLE;
+ 		} else if (prev_htbuf->status == AIPU_MEM_HOLD_TYPE_LINKED) {
+@@ -3153,7 +3191,7 @@ int aipu_mm_unlink_tcb(struct aipu_memory_manager *mm, u64 curr_hold, bool free_
+ 	}
+ 
+ 	tbuf = htbuf->prev_tbuf;
+-	tbuf->tail_tcb->next = 0;
++	WRITE_ONCE(tbuf->tail_tcb->next, htbuf->saved_next);
+ 	tbuf->dep_job_id = 0;
+ 	htbuf->prev_head = 0;
+ 	htbuf->prev_tail = 0;
+@@ -3425,11 +3463,14 @@ int aipu_prepare_rebind_dma_iova_phy(struct aipu_memory_manager *mm,
+ 	txn->new_iova = iova;
+ 	pool = &mm->iova_pools[txn->destination->asid];
+ 	txn->new_offset = iova - pool->state.addr;
++	/* CPU-owned pages have no device mapping to move yet. */
++	if (!reg->linked_page_count)
++		goto prepared;
+ 	for (page = 0; page < reg->phys_page_count; page++) {
+ 		ret = dma_iova_link(mm->dev, &pool->state,
+ 				    page_to_phys(reg->phys_pages[page]),
+ 				    txn->new_offset + (page << PAGE_SHIFT),
+-				    PAGE_SIZE, DMA_BIDIRECTIONAL, reg->attrs);
++				    PAGE_SIZE, DMA_BIDIRECTIONAL, DMA_ATTR_SKIP_CPU_SYNC);
+ 		if (ret)
+ 			goto unmap;
+ 		txn->linked_pages++;
+@@ -3439,6 +3480,8 @@ int aipu_prepare_rebind_dma_iova_phy(struct aipu_memory_manager *mm,
+ 	if (ret)
+ 		goto unmap;
+ 
++prepared:
++	reg->rebinding = true;
+ 	desc->pa = txn->new_iova;
+ 	*result = txn;
+ 	mutex_unlock(&mm->lock);
+@@ -3448,7 +3491,7 @@ unmap:
+ 	if (txn->linked_pages)
+ 		dma_iova_unlink(mm->dev, &pool->state, txn->new_offset,
+ 				txn->linked_pages << PAGE_SHIFT,
+-				DMA_BIDIRECTIONAL, reg->attrs);
++				DMA_BIDIRECTIONAL, DMA_ATTR_SKIP_CPU_SYNC);
+ 	gen_pool_free(txn->destination->allocator, txn->new_iova,
+ 		      reg->bytes);
+ unlock:
+@@ -3468,20 +3511,24 @@ void aipu_finish_rebind_dma_iova_phy(struct aipu_memory_manager *mm,
+ 		return;
+ 	mutex_lock(&mm->lock);
+ 	reg = txn->reg;
+-	if (!commit) {
++	reg->rebinding = false;
++	if (!commit && txn->linked_pages) {
+ 		pool = &mm->iova_pools[txn->destination->asid];
+ 		dma_iova_unlink(mm->dev, &pool->state, txn->new_offset,
+ 				txn->linked_pages << PAGE_SHIFT,
+-				DMA_BIDIRECTIONAL, reg->attrs);
++				DMA_BIDIRECTIONAL, DMA_ATTR_SKIP_CPU_SYNC);
++	}
++	if (!commit) {
+ 		gen_pool_free(txn->destination->allocator, txn->new_iova,
+ 			      reg->bytes);
+ 		goto unlock;
+ 	}
+ 
+ 	pool = &mm->iova_pools[txn->source->asid];
+-	dma_iova_unlink(mm->dev, &pool->state, reg->arena_offset,
+-			reg->linked_page_count << PAGE_SHIFT,
+-			DMA_BIDIRECTIONAL, reg->attrs);
++	if (reg->linked_page_count)
++		dma_iova_unlink(mm->dev, &pool->state, reg->arena_offset,
++				reg->linked_page_count << PAGE_SHIFT,
++				DMA_BIDIRECTIONAL, DMA_ATTR_SKIP_CPU_SYNC);
+ 	gen_pool_free(txn->source->allocator, reg->base_iova, reg->bytes);
+ 	WARN_ON(txn->source->mapped_bytes < reg->bytes);
+ 	if (txn->source->mapped_bytes >= reg->bytes)
+@@ -3589,7 +3636,6 @@ int aipu_mm_bind_exported_dma_buf(struct aipu_memory_manager *mm,
+ 				  struct aipu_dma_buf_binding *binding)
+ {
+ 	struct aipu_file_ctx *owner = aipu_file_ctx(filp);
+-	struct aipu_mem_region *bound = NULL;
+ 	struct aipu_iova_arena *arena;
+ 	struct aipu_mem_region *source;
+ 	int ret;
+@@ -3613,15 +3659,15 @@ int aipu_mm_bind_exported_dma_buf(struct aipu_memory_manager *mm,
+ 		goto unlock;
+ 	}
+ 
+-	aipu_mm_sync_arena_region(source, 0, source->bytes, false);
++	if (!source->device_owned) {
++		ret = -EBUSY;
++		goto unlock;
++	}
++	/* The existing export mapping owns CPU transitions for all aliases. */
+ 	ret = aipu_mm_bind_pages_no_lock(mm, desc, owner, arena,
+-					 source->phys_pages,
+-					 source->phys_page_count, source->bytes,
+-					 source->base_va, 0, binding, &bound);
+-	if (ret)
+-		aipu_mm_sync_arena_region(source, 0, source->bytes, true);
+-	else
+-		aipu_mm_sync_arena_region(bound, 0, bound->bytes, true);
++					 source->phys_pages, source->phys_page_count,
++					 source->bytes, source->base_va,
++					 DMA_ATTR_SKIP_CPU_SYNC, binding, NULL);
+ unlock:
+ 	mutex_unlock(&mm->lock);
+ 	return ret;
+diff --git a/drivers/misc/armchina-npu/aipu_mm.h b/drivers/misc/armchina-npu/aipu_mm.h
+index 2b9d2927500bba2dbfa89deff8da28038b056ac3..a4d9ed545270791e210d8e4b7e42e49fa6dc3816 100644
+--- a/drivers/misc/armchina-npu/aipu_mm.h
++++ b/drivers/misc/armchina-npu/aipu_mm.h
+@@ -82,6 +82,7 @@ struct aipu_hold_tcb_buf {
+ 	u64 prev_tail;
+ 	u64 next_head;
+ 	u64 prev_hold_tcb;
++	u32 saved_next;
+ 	struct aipu_mem_region *reg;
+ 	int nums;
+ 	int index;
+@@ -200,6 +201,12 @@ struct aipu_mem_region {
+ 	bool locked;
+ 	atomic_t map_count;
+ 	struct sg_table *dma_sgt;
++	bool device_owned;
++	bool staged;
++	bool rebinding;
++	bool is_tcb;
++	bool coherent_hold;
++	dma_addr_t hold_dma;
+ 	enum aipu_mapping_kind mapping_kind;
+ 	struct aipu_iova_arena *arena;
+ 	size_t arena_offset;
+@@ -253,6 +260,7 @@ struct aipu_sram_disable_per_fd {
+ /**
+  * struct aipu_memory_manager - AIPU memory management struct (MM)
+  * @version: AIPU ISA version number
++ * @page_backed: use noncontiguous DMA for private single-ASID allocations
+  * @has_iommu: system has an IOMMU for AIPU to use or not
+  * @dev: device struct pointer (AIPU core 0)
+  * @lock: lock for reg and sram_disable_head
+@@ -280,6 +288,7 @@ struct aipu_sram_disable_per_fd {
+ struct aipu_memory_manager {
+ 	int version;
+ 	bool has_iommu;
++	bool page_backed;
+ 	struct device *dev;
+ 	struct mutex lock; /* Protect sram disabled head/importer bufs struct */
+ 	int res_cnt;
+@@ -316,10 +325,14 @@ int aipu_mm_alloc(struct aipu_memory_manager *mm, struct aipu_buf_request *buf_r
+ 		  struct file *filp);
+ int aipu_mm_free(struct aipu_memory_manager *mm, struct aipu_buf_desc *buf, struct file *filp,
+ 		 bool unlock);
+-int aipu_mm_cache_flush(struct aipu_memory_manager *mm, struct aipu_buf_desc *buf,
+-			struct file *filp);
+-int aipu_mm_cache_invalid(struct aipu_memory_manager *mm, struct aipu_buf_desc *buf,
+-			  struct file *filp);
++int aipu_mm_sync_export(struct aipu_memory_manager *mm, u64 pa, u64 bytes, bool for_cpu);
++int aipu_mm_cache_op(struct aipu_memory_manager *mm, struct aipu_buf_desc *buf,
++		     struct file *filp, bool for_cpu);
++void aipu_mm_acquire_tcb(struct aipu_memory_manager *mm, struct aipu_tcb_mapping *mapping);
++int aipu_mm_publish_job(struct aipu_memory_manager *mm, struct aipu_job *job);
++void aipu_mm_finish_publish(struct aipu_memory_manager *mm, struct aipu_job *job,
++			    bool published);
++void aipu_mm_acquire_payloads(struct aipu_memory_manager *mm, struct aipu_file_ctx *owner);
+ void aipu_mm_free_buffers(struct aipu_memory_manager *mm, struct file *filp);
+ void aipu_mm_init_file_ctx(struct aipu_file_ctx *owner);
+ char *aipu_mm_get_va(struct aipu_memory_manager *mm, u64 dev_pa);
+@@ -351,9 +364,6 @@ int aipu_mm_unlink_tcb(struct aipu_memory_manager *mm, u64 prev_tail, bool free_
+ int aipu_mm_pin_job_tcb(struct aipu_memory_manager *mm, struct file *filp,
+ 			 u64 head, u64 tail, size_t tcb_bytes,
+ 			 struct aipu_tcb_mapping *mapping);
+-int aipu_mm_clone_tcb_mapping(struct aipu_memory_manager *mm,
+-			      const struct aipu_tcb_mapping *source,
+-			      struct aipu_tcb_mapping *clone);
+ void aipu_mm_unpin_job_tcb(struct aipu_memory_manager *mm,
+ 			   struct aipu_tcb_mapping *mapping);
+ int aipu_mm_hold_tcb_buf_alloc(struct aipu_memory_manager *mm, struct aipu_job *kjob);
+diff --git a/drivers/misc/armchina-npu/zhouyi/v3.c b/drivers/misc/armchina-npu/zhouyi/v3.c
+index 344c8a771ce77de0b679da268385817e0817dce5..49e8734ca76af219185128ed057e285b1e644b38 100644
+--- a/drivers/misc/armchina-npu/zhouyi/v3.c
++++ b/drivers/misc/armchina-npu/zhouyi/v3.c
+@@ -146,59 +146,51 @@ static int zhouyi_v3_create_command_pool(struct aipu_partition *partition)
+ 	return ret;
+ }
+ 
+-static int zhouyi_v3_abort_command_pool(struct aipu_partition *partition, int pool)
++static int zhouyi_v3_wait_idle(struct aipu_partition *partition)
+ {
+-	u32 delay_us = max_t(u32, partition->priv->reset_delay_us, 1);
+-	u32 status = 0;
++	u32 delay_us = clamp_t(u32, partition->priv->reset_delay_us, 1, 1000);
++	u32 status;
+ 	int retry;
+ 
++	for (retry = 0; retry < 100; retry++) {
++		status = aipu_read32(partition->reg, CMD_POOL_STATUS_REG(partition->id));
++		if (status == U32_MAX)
++			return -EIO;
++		if (IS_CMD_POOL_IDLE(status))
++			return 0;
++		udelay(delay_us);
++	}
++	return -ETIMEDOUT;
++}
++
++static int zhouyi_v3_abort_command_pool(struct aipu_partition *partition, int pool)
++{
++	u32 status;
++
+ 	aipu_write32(partition->reg, TSM_CMD_SCHD_CTRL_HANDLE_REG,
+ 		     TSM_ABORT_CMD_POOL(partition->id));
+-
+ 	status = aipu_read32(partition->reg, TSM_STATUS_REG);
+ 	if (IS_CMD_FAIL(status)) {
+-		dev_err(partition->dev, "abort command pool #%d failed (cmd 0x%x)\n",
+-			partition->id, TSM_ABORT_CMD_POOL(partition->id));
+ 		aipu_write32(partition->reg, TSM_STATUS_REG, CLEAR_CMD_FAIL(status));
+ 		return -EFAULT;
+ 	}
+-
+-	for (retry = 0; retry < 100; retry++) {
+-		status = aipu_read32(partition->reg,
+-				     CMD_POOL_STATUS_REG(partition->id));
+-		if (IS_CMD_POOL_IDLE(status)) {
+-			dev_dbg(partition->dev, "command pool #%d was aborted\n",
+-				partition->id);
+-			return 0;
+-		}
+-		udelay(delay_us);
+-	}
+-
+-	dev_err(partition->dev, "command pool #%d did not become idle after abort\n",
+-		partition->id);
+-	return -ETIMEDOUT;
++	return zhouyi_v3_wait_idle(partition);
+ }
+ 
+ static int zhouyi_v3_destroy_command_pool(struct aipu_partition *partition, int pool)
+ {
+-	u32 status = 0;
++	u32 status;
+ 	int ret;
+ 
+ 	zhouyi_v3_destroy_command_pool_internal(partition);
+ 	status = aipu_read32(partition->reg, TSM_STATUS_REG);
+ 	if (IS_CMD_FAIL(status)) {
+ 		aipu_write32(partition->reg, TSM_STATUS_REG, CLEAR_CMD_FAIL(status));
+-		ret = zhouyi_v3_abort_command_pool(partition,
+-					  ZHOUYI_COMMAND_POOL_DEFAULT);
+-		if (ret)
+-			return ret;
+-		zhouyi_v3_destroy_command_pool_internal(partition);
+-		status = aipu_read32(partition->reg, TSM_STATUS_REG);
+-		if (IS_CMD_FAIL(status)) {
+-			aipu_write32(partition->reg, TSM_STATUS_REG, CLEAR_CMD_FAIL(status));
+-			return -EFAULT;
+-		}
++		return -EFAULT;
+ 	}
++	ret = zhouyi_v3_wait_idle(partition);
++	if (ret)
++		return ret;
+ 
+ 	/* disable tec interrupts by default */
+ 	if (partition->irq_obj && READ_ONCE(partition->irq_obj->published))
+@@ -210,14 +202,18 @@ static int zhouyi_v3_destroy_command_pool(struct aipu_partition *partition, int
+ static int zhouyi_v3_reserve(struct aipu_partition *partition, struct aipu_job_desc *udesc,
+ 			     int trigger_type, int pool)
+ {
++	u32 status;
+ 	int ret = 0;
+ 
+ 	if (unlikely(!partition || !udesc))
+ 		return -EINVAL;
+ 
+-	ret = zhouyi_v3_create_command_pool(partition);
+-	if (ret)
+-		return ret;
++	if (trigger_type == ZHOUYI_TRIGGER_TYPE_CREATE ||
++	    trigger_type == ZHOUYI_TRIGGER_TYPE_BIND_DISPATCH) {
++		ret = zhouyi_v3_create_command_pool(partition);
++		if (ret)
++			return ret;
++	}
+ 
+ 	if (IS_CMD_POOL_IDLE(aipu_read32(partition->reg, CMD_POOL_STATUS_REG(partition->id)))) {
+ 		dev_err(partition->dev, "create command pool #%d failed (pool idle)\n",
+@@ -250,7 +246,9 @@ static int zhouyi_v3_reserve(struct aipu_partition *partition, struct aipu_job_d
+ 			udesc->last_task_tcb_pa);
+ 	}
+ 
+-	if (IS_CMD_FAIL(aipu_read32(partition->reg, TSM_STATUS_REG))) {
++	status = aipu_read32(partition->reg, TSM_STATUS_REG);
++	if (IS_CMD_FAIL(status)) {
++		aipu_write32(partition->reg, TSM_STATUS_REG, CLEAR_CMD_FAIL(status));
+ 		dev_err(partition->dev, "dispatch command failed: job tail 0x%llx\n",
+ 			udesc->tail_tcb_pa);
+ 		return -EFAULT;
