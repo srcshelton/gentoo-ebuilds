@@ -1,0 +1,126 @@
+From 7bb825f1e1dffd398d21d8cc9b44dac664735398 Mon Sep 17 00:00:00 2001
+From: Robert Gonciarz <gonciarz@gmail.com>
+Date: Sun, 13 Dec 2026 23:44:46 +0100
+Subject: [PATCH] ucm2: CIX: add cix_sky1 HDMI/DP profile
+
+https://github.com/alsa-project/alsa-ucm-conf/pull/955
+Expose HDMI/DP PCMs 0 through 4 only when their jack controls exist.
+
+The profile was written by Igor Pecovnik for Armbian
+(https://github.com/armbian/build/pull/11165, GPL-2.0), and is
+contributed here under BSD-3-Clause with his permission:
+https://github.com/armbian/build/pull/11165#issuecomment-7680720576
+
+Signed-off-by: Robert Gonciarz <gonciarz@gmail.com>
+
+diff --git a/ucm2/CIX/cix_sky1/HiFi.conf b/ucm2/CIX/cix_sky1/HiFi.conf
+new file mode 100644
+index 0000000..e131123
+--- /dev/null
++++ b/ucm2/CIX/cix_sky1/HiFi.conf
+@@ -0,0 +1,85 @@
++# CIX Sky1 (CD8180/CD8160) HDMI/DP audio. Boards expose different outputs,
++# so each device exists only when its jack control exists.
++
++SectionVerb {
++	EnableSequence []
++	DisableSequence []
++	Value {
++		TQ "HiFi"
++	}
++}
++
++If.hdmi0 {
++	Condition {
++		Type ControlExists
++		Control "iface=CARD,name='HDMI/DP,pcm=0 Jack'"
++	}
++	True.SectionDevice."HDMI1" {
++		Comment "HDMI/DP 1"
++		Value {
++			PlaybackPriority 1100
++			PlaybackPCM "hw:${CardId},0"
++			JackControl "HDMI/DP,pcm=0 Jack"
++		}
++	}
++}
++
++If.hdmi1 {
++	Condition {
++		Type ControlExists
++		Control "iface=CARD,name='HDMI/DP,pcm=1 Jack'"
++	}
++	True.SectionDevice."HDMI2" {
++		Comment "HDMI/DP 2"
++		Value {
++			PlaybackPriority 1099
++			PlaybackPCM "hw:${CardId},1"
++			JackControl "HDMI/DP,pcm=1 Jack"
++		}
++	}
++}
++
++If.hdmi2 {
++	Condition {
++		Type ControlExists
++		Control "iface=CARD,name='HDMI/DP,pcm=2 Jack'"
++	}
++	True.SectionDevice."HDMI3" {
++		Comment "HDMI/DP 3"
++		Value {
++			PlaybackPriority 1098
++			PlaybackPCM "hw:${CardId},2"
++			JackControl "HDMI/DP,pcm=2 Jack"
++		}
++	}
++}
++
++If.hdmi3 {
++	Condition {
++		Type ControlExists
++		Control "iface=CARD,name='HDMI/DP,pcm=3 Jack'"
++	}
++	True.SectionDevice."HDMI4" {
++		Comment "HDMI/DP 4"
++		Value {
++			PlaybackPriority 1097
++			PlaybackPCM "hw:${CardId},3"
++			JackControl "HDMI/DP,pcm=3 Jack"
++		}
++	}
++}
++
++If.hdmi4 {
++	Condition {
++		Type ControlExists
++		Control "iface=CARD,name='HDMI/DP,pcm=4 Jack'"
++	}
++	True.SectionDevice."HDMI5" {
++		Comment "HDMI/DP 5"
++		Value {
++			PlaybackPriority 1096
++			PlaybackPCM "hw:${CardId},4"
++			JackControl "HDMI/DP,pcm=4 Jack"
++		}
++	}
++}
+diff --git a/ucm2/CIX/cix_sky1/cix_sky1.conf b/ucm2/CIX/cix_sky1/cix_sky1.conf
+new file mode 100644
+index 0000000..2b866d9
+--- /dev/null
++++ b/ucm2/CIX/cix_sky1/cix_sky1.conf
+@@ -0,0 +1,6 @@
++Syntax 4
++
++SectionUseCase."HiFi" {
++	File "/CIX/cix_sky1/HiFi.conf"
++	Comment "HDMI/DP audio"
++}
+diff --git a/ucm2/conf.d/cix_sky1/cix_sky1.conf b/ucm2/conf.d/cix_sky1/cix_sky1.conf
+new file mode 120000
+index 0000000..96bb497
+--- /dev/null
++++ b/ucm2/conf.d/cix_sky1/cix_sky1.conf
+@@ -0,0 +1 @@
++../../CIX/cix_sky1/cix_sky1.conf
+\ No newline at end of file
