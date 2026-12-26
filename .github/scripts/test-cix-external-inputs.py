@@ -567,6 +567,44 @@ class VersionCheckTests(unittest.TestCase):
                 self.assertIn(expected, output.getvalue())
                 self.assertEqual("::warning" in output.getvalue(), expected != "unchanged")
 
+    def test_o6n_advisory(self):
+        base = {"sha": VERSIONS.O6N_REVIEW}
+        head = {"sha": "a" * 40}
+        other = {"filename": "app-benchmarks/glmark2/Manifest", "status": "added"}
+        renamed = dict(other, status="renamed", previous_filename="kernel/patches/old.patch")
+        change = {"merge_base_commit": base, "files": [other]}
+        relevant = [dict(other, filename=path) for path in (
+            "media-video/cix-vpu-driver/files/x\n::error::injection", "tests/usb-c/report",
+            "sci-ml/cix-npu-driver/Manifest")]
+        ref = base["sha"] + "..." + head["sha"]
+        for replies, expected in [
+            ([base], ""),
+            ([head, change], ""),
+            ([head, dict(change, files=[renamed])], "affecting kernel."),
+            ([head, dict(change, files=relevant)], "kernel, multimedia, NPU, firmware diagnostics"),
+            ([head, dict(change, files=[other] * 300)], "unavailable"),
+            ([head, dict(change, merge_base_commit=head)], "unavailable"),
+            ([head, {}], "unavailable"),
+            ([{"sha": "main\n::error::"}], "unavailable"),
+            ([TimeoutError()], "unavailable"),
+        ]:
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as tmp, patch.object(
+                VERSIONS, "fetch_upstream", side_effect=replies
+            ) as fetch, patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(Path(tmp) / "summary")), \
+                 contextlib.redirect_stdout(io.StringIO()) as output:
+                VERSIONS.check_o6n()
+                self.assertEqual(fetch.call_count, len(replies))
+                summary = Path(tmp) / "summary"
+                if not expected:
+                    self.assertFalse(summary.exists())
+                    self.assertFalse(output.getvalue())
+                    continue
+                for report in (output.getvalue(), summary.read_text()):
+                    self.assertIn(expected, report)
+                    self.assertNotIn("::error::", report)
+                    if expected != "unavailable":
+                        self.assertIn("/compare/" + ref, report)
+
     def test_act_release_advisory(self):
         stable = {"tag_name": "v0.2.100", "draft": False, "prerelease": False}
         for release, newer in (

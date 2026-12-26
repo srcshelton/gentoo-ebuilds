@@ -25,11 +25,29 @@ ARMBIAN = "https://api.github.com/repos/armbian/build"
 ARCHIVE = "patch/kernel/archive"
 # Advance only after reviewing the CIX patch changes on both lines.
 ARMBIAN_REVIEW = "6234e78761798bea81bd8613ecba9b2decd522d3"
+O6N_REPO = "gonciarz/gentoo-radxa-orion-o6n"
+# Update by hand after reviewing the relevant downstream changes.
+O6N_REVIEW = "f2976e14c0d6bb9fee65fafb293e839ca621c967"
+O6N_AREAS = {
+    "kernel": ("kernel/patches/", "kernel/config.d/", "docs/system-kernel.md",
+               "x11-drivers/cix-gpu-driver/", "media-video/cix-vpu-driver/"),
+    "multimedia": ("media-video/cix-vpu-driver/", "sys-firmware/cix-vpu-firmware/",
+                   "media-libs/cix-gpu-umd/", "docs/vpu-", "tests/vpu-", "tests/rpi-ffmpeg/",
+                   "tests/tools/v4l2", "tests/tools/vpu-", "tests/tools/video-compare",
+                   "tests/chromium/v4l2", "patches/media-", "patches/www-client/", "wireplumber/"),
+    "NPU": ("sci-ml/", "docs/system-npu.md", "tests/npu"),
+    "firmware diagnostics": ("docs/hardware.md", "docs/system-boot.md", "tests/usb-c/",
+                             "tests/firmware/", "tests/acpi/", "udev/"),
+}
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     advisory = parser.add_mutually_exclusive_group()
+    advisory.add_argument(
+        "--o6n-only", action="store_true",
+        help="advise on relevant changes in the downstream Orion O6N overlay",
+    )
     advisory.add_argument(
         "--armbian-only", action="store_true",
         help="advise on changes to the Armbian CIX patch trees",
@@ -157,6 +175,42 @@ def check_armbian():
             print(f"### Armbian CIX\n\n{message}\n{details}", file=output)
 
 
+def check_o6n() -> None:
+    api = f"https://api.github.com/repos/{O6N_REPO}"
+    try:
+        head = fetch_upstream(f"{api}/commits/main")["sha"]
+        if not re.fullmatch(r"[a-f0-9]{40}", head):
+            raise ValueError("invalid O6N revision")
+        if head == O6N_REVIEW:
+            return
+        ref = f"{O6N_REVIEW}...{head}"
+        comparison = fetch_upstream(f"{api}/compare/{ref}?per_page=1")
+        files = comparison["files"]
+        # GitHub only lists up to 300 changed files on the first page.
+        if (comparison["merge_base_commit"]["sha"] != O6N_REVIEW or
+                not isinstance(files, list) or len(files) >= 300):
+            raise ValueError("divergent or incomplete O6N comparison")
+        paths = set()
+        for entry in files:
+            paths.add(entry["filename"])
+            if entry["status"] == "renamed":
+                paths.add(entry["previous_filename"])
+        # Never interpolate untrusted filenames or commit text into Actions output.
+        areas = [area for area, prefixes in O6N_AREAS.items()
+                 if any(path.startswith(prefixes) for path in paths)]
+        if not areas:
+            return
+        message = f"Review O6N changes affecting {', '.join(areas)}."
+        link = f"https://github.com/{O6N_REPO}/compare/{ref}"
+    except (OSError, HTTPException, KeyError, ValueError, TypeError, AttributeError) as exc:
+        message = f"O6N comparison unavailable ({type(exc).__name__}). Check the reviewed baseline."
+        link = f"https://github.com/{O6N_REPO}/compare/{O6N_REVIEW}...main"
+    print(f"::notice title=Orion O6N maintenance::{message} {link}")
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as output:
+            print(f"### Orion O6N\n\n{message} [Compare with reviewed revision]({link})", file=output)
+
+
 def check_act() -> None:
     try:
         release = fetch_upstream(ACT_LATEST)
@@ -192,6 +246,9 @@ def check_act() -> None:
 
 def main() -> None:
     args = parse_args()
+    if args.o6n_only:
+        check_o6n()
+        return
     if args.armbian_only:
         check_armbian()
         return

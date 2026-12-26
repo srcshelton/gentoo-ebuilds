@@ -52,6 +52,13 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/check-cix-source-versions.py
 
+      - name: Advise on downstream Orion O6N changes
+        if: always() && !cancelled()
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/check-cix-source-versions.py --o6n-only
+
   vendor-freshness:
     name: Check CIX vendor patch freshness
     if: github.event_name != 'schedule'
