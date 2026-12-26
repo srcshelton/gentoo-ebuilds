@@ -1193,6 +1193,21 @@ jobs:
 
             image_package="$(dpkg-deb -f "${image_deb}" Package)"
             [[ $image_package == linux-image-* && $image_package != */* ]]
+            release=${image_package#linux-image-}
+            test -s "${package_root}/boot/vmlinuz-${release}"
+            grep -qx CONFIG_BLK_DEV_INITRD=y "${package_root}/boot/config-${release}"
+            for hook in preinst postinst prerm postrm; do
+              script="${package_root}/DEBIAN/${hook}"
+              test -x "${script}"
+              sh -n "${script}"
+              grep -Fxq 'export INITRD=Yes' "${script}"
+              grep -Fq -- "--arg=\"${release}\" --arg=\"/boot/vmlinuz-${release}\"" "${script}"
+            done
+            for index in modules.dep modules.dep.bin; do
+              test -s "${package_root}/lib/modules/${release}/${index}" ||
+                test -s "${package_root}/usr/lib/modules/${release}/${index}"
+            done
+
             install -D -m 0644 \
               "${GITHUB_WORKSPACE}/sys-kernel/cix-sources/files/kconfig_update.py" \
               "${package_root}/usr/share/${image_package}/kconfig_update.py"
@@ -1212,7 +1227,8 @@ jobs:
                   continue
 
               existing = line[len("Depends:"):].strip()
-              missing = [dep for dep in required_depends if dep not in existing]
+              present = {item.strip() for item in existing.split(",")}
+              missing = [dep for dep in required_depends if dep not in present]
               if missing:
                   separator = ", " if existing else " "
                   lines[index] = f"{line}{separator}{', '.join(missing)}"
@@ -1260,6 +1276,7 @@ jobs:
                 | xargs -r md5sum > DEBIAN/md5sums
             )
 
+            chmod 0755 "${package_root}"
             dpkg-deb --root-owner-group -b "${package_root}" "${image_deb}"
             rm -rf "${package_root}"
           done

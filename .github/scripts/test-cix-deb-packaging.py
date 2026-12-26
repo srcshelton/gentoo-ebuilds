@@ -122,15 +122,27 @@ class PackageTests(unittest.TestCase):
         ASSEMBLE.write_control(package, {"Package": package_name, "Version": "6.18.67-1",
                                         "Architecture": "arm64", "Maintainer": "CIX Test <test@example.invalid>",
                                         "Description": "Test package"})
-        postinst = "#!/bin/sh\nrun-parts /etc/kernel/postinst.d\n"
-        (package / "DEBIAN/postinst").write_text(postinst)
-        (package / "DEBIAN/postinst").chmod(0o755)
+        release = package_name.removeprefix("linux-image-")
+        hooks = {}
+        for hook in ("preinst", "postinst", "prerm", "postrm"):
+            hooks[hook] = (f'#!/bin/sh\nexport INITRD=Yes\nrun-parts --arg="{release}" '
+                           f'--arg="/boot/vmlinuz-{release}" /etc/kernel/{hook}.d\n')
+            script = package / "DEBIAN" / hook
+            script.write_text(hooks[hook])
+            script.chmod(0o755)
         (package / "boot").mkdir()
-        boot_image = package / "boot/vmlinuz"
+        image = f"boot/vmlinuz-{release}"
+        config = f"boot/config-{release}"
+        (package / config).write_text("CONFIG_BLK_DEV_INITRD=y\n")
+        boot_image = package / image
         boot_image.write_bytes(b"kernel image")
-        module = "usr/lib/modules/6.18.67-cix/kernel/drivers/remoteproc/cix_dsp_rproc.ko"
+        modules = f"usr/lib/modules/{release}"
+        module = f"{modules}/kernel/drivers/remoteproc/cix_dsp_rproc.ko"
         (package / module).parent.mkdir(parents=True)
         (package / module).write_bytes(b"module fixture")
+        indexes = [f"{modules}/modules.dep{suffix}" for suffix in ("", ".bin")]
+        for index in indexes:
+            (package / index).write_bytes(b"index")
         deb = ASSEMBLE.build_package(package, self.work)
         ebuild = self.work / "package.ebuild"
         ebuild.write_text('${FILESDIR}/90221-arm64-preserve-orion-hifi5-aperture-compatibly.patch\n')
@@ -138,16 +150,31 @@ class PackageTests(unittest.TestCase):
                    BOARD_PROFILE="o6-acpi", KERNEL_EBUILD=str(ebuild))
         repack_command = ["bash", "-euc", 'image_debs=("$1")\n' + repackage, "bash", deb]
         subprocess.run(repack_command, env=env, check=True, capture_output=True)
-        ASSEMBLE.check_ownership(deb)
+        ASSEMBLE.check_archive(deb)
         installed = self.work / "repacked"
         subprocess.run(["dpkg-deb", "-R", deb, installed], check=True, capture_output=True)
-        self.assertEqual((installed / "DEBIAN/postinst").read_text(), postinst)
-        self.assertEqual((installed / "boot/vmlinuz").read_bytes(), boot_image.read_bytes())
+        for hook, content in hooks.items():
+            script = installed / "DEBIAN" / hook
+            self.assertEqual(script.read_text(), content)
+            self.assertEqual(script.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(ASSEMBLE.run("dpkg-deb", "-f", deb, "Depends").strip(),
+                         "kmod, linux-base, initramfs-tools | linux-initramfs-tool")
+        self.assertEqual((installed / image).read_bytes(), boot_image.read_bytes())
+        subprocess.run(["md5sum", "--quiet", "-c", "DEBIAN/md5sums"], cwd=installed, check=True)
         self.assertEqual({name for name, entry in ASSEMBLE.inventory(installed).items() if entry[0] == "file"},
-                         {"boot/vmlinuz", f"usr/share/{package_name}/kconfig_update.py", module,
+                         {image, config, *indexes, f"usr/share/{package_name}/kconfig_update.py", module,
                           *(f"usr/share/doc/{package_name}/{doc}.md" for doc in
                             ("README", "PATCHES", "ACPI_TABLE_UPGRADE"))})
 
+        for damaged in (config, indexes[1], "DEBIAN/postrm"):
+            target = package / damaged
+            saved = target.read_bytes()
+            target.write_bytes(saved.replace(b"Yes", b"No") if damaged.startswith("DEBIAN") else b"")
+            deb.unlink()
+            ASSEMBLE.build_package(package, self.work)
+            result = subprocess.run(repack_command, env=env, capture_output=True)
+            self.assertNotEqual(result.returncode, 0, damaged)
+            target.write_bytes(saved)
         deb.unlink()
         (package / module).unlink()
         ASSEMBLE.build_package(package, self.work)
@@ -342,16 +369,18 @@ class PackageTests(unittest.TestCase):
         (self.work / "debian-binary").write_text("2.0\n")
         (self.work / "control").write_text("Package: linux-image-test\n")
         (self.work / "boot").mkdir()
-        for uid, gid in ((1001, 0), (0, 1001)):
-            with self.subTest(uid=uid, gid=gid):
+        for uid, gid, mode in ((1001, 0, "755"), (0, 1001, "755"), (0, 0, "777")):
+            with self.subTest(uid=uid, gid=gid, mode=mode):
+                (self.work / "boot").chmod(int(mode, 8))
                 for name, entry, owner, group in (("control.tar", "control", uid, 0),
                                                   ("data.tar", "boot", 0, gid)):
                     subprocess.run(["tar", "--numeric-owner", f"--owner={owner}", f"--group={group}",
                                     "-cf", name, entry], cwd=self.work, check=True)
                 subprocess.run(["ar", "rc", "bad.deb", "debian-binary", "control.tar", "data.tar"],
                                cwd=self.work, check=True)
-                with self.assertRaisesRegex(ValueError, f"owned by {uid}:{gid}"):
-                    ASSEMBLE.check_ownership(self.work / "bad.deb")
+                error = f"owned by {uid}:{gid}" if uid or gid else "unsafe mode 777"
+                with self.assertRaisesRegex(ValueError, error):
+                    ASSEMBLE.check_archive(self.work / "bad.deb")
 
     def test_reject_different_userspace_payload(self):
         matrix = self.matrix()

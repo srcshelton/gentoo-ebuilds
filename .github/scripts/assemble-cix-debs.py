@@ -71,8 +71,8 @@ def inventory(root: Path, *, active_only: bool = False) -> dict[str, tuple]:
     return result
 
 
-def check_ownership(deb: Path) -> None:
-    """Check numeric tar owners before distribution, including pass-through images."""
+def check_archive(deb: Path) -> None:
+    """Check numeric owners and modes before distribution, including pass-through images."""
     for flag in ("--ctrl-tarfile", "--fsys-tarfile"):
         cmd = ["dpkg-deb", flag, str(deb)]
         with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
@@ -81,6 +81,9 @@ def check_ownership(deb: Path) -> None:
                     if (member.uid, member.gid) != (0, 0):
                         raise ValueError(f"{deb.name} {flag}: {member.name} owned by "
                                          f"{member.uid}:{member.gid}, expected 0:0")
+                    if not member.issym() and member.mode & 0o6022:
+                        raise ValueError(f"{deb.name} {flag}: unsafe mode "
+                                         f"{member.mode:o} on {member.name}")
             # Drain trailing tar blocks and check the decompressor's exit status.
             while proc.stdout.read(65536):
                 pass
@@ -293,7 +296,7 @@ def assemble(inputs: Path, output: Path, work: Path, matrix: dict) -> dict:
         build_package(canonical_libc, output)
         report[version]["libc_variants_verified"] = len(rows)
     for deb in sorted(output.glob("*.deb")):
-        check_ownership(deb)
+        check_archive(deb)
     (output / "package-sharing.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report
 
