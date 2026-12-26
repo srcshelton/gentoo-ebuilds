@@ -1,0 +1,130 @@
+media: cix: defer encoder STOP while loading MVX firmware
+
+With four raw frames queued at startup, STOP can see -EINPROGRESS
+and return the first CAPTURE buffer as an empty LAST before encoding
+anything. Send the normal firmware EOS after both pending queues
+instead. Cancel on streamoff or startup failure. Keep the decoder
+fallback unchanged.
+
+--- a/drivers/media/platform/cix/if/mvx_buffer_test.c
++++ b/drivers/media/platform/cix/if/mvx_buffer_test.c
+@@ -474,7 +474,37 @@
+ 	KUNIT_EXPECT_FALSE(test, mvx_buffer_fits_frame(buf, 3, p->size));
+ }
+ 
++static void mvx_encoder_stop_test(struct kunit *test)
++{
++	struct mvx_session *s = kunit_kzalloc(test, sizeof(*s), GFP_KERNEL);
++	struct mvx_session_port *in, *out;
++
++	KUNIT_ASSERT_NOT_NULL(test, s);
++	in = &s->port[MVX_DIR_INPUT];
++	out = &s->port[MVX_DIR_OUTPUT];
++	INIT_LIST_HEAD(&in->buffer_queue);
++	INIT_LIST_HEAD(&out->buffer_queue);
++	s->is_encoder = true;
++	in->stream_on = true;
++	KUNIT_EXPECT_EQ(test, mvx_session_send_eos(s), 0);
++	KUNIT_EXPECT_FALSE(test, s->encoder_stop_pending);
++
++	out->stream_on = true;
++	KUNIT_EXPECT_EQ(test, mvx_session_send_eos(s), -EIO);
++	s->fw_bin = ERR_PTR(-EINPROGRESS);
++	KUNIT_ASSERT_EQ(test, mvx_session_send_eos(s), 0);
++	KUNIT_EXPECT_TRUE(test, s->encoder_stop_pending);
++	KUNIT_EXPECT_EQ(test, mvx_session_send_eos(s), -EBUSY);
++	KUNIT_ASSERT_EQ(test, mvx_session_streamoff(s, MVX_DIR_OUTPUT), 0);
++	KUNIT_EXPECT_FALSE(test, s->encoder_stop_pending);
++	out->stream_on = true;
++	KUNIT_ASSERT_EQ(test, mvx_session_send_eos(s), 0);
++	KUNIT_ASSERT_EQ(test, mvx_session_streamoff(s, MVX_DIR_INPUT), 0);
++	KUNIT_EXPECT_FALSE(test, s->encoder_stop_pending);
++}
++
+ static struct kunit_case mvx_buffer_test_cases[] = {
++	KUNIT_CASE(mvx_encoder_stop_test),
+ 	KUNIT_CASE(mvx_resolution_test),
+ 	KUNIT_CASE(mvx_mmap_pool_test),
+ 	KUNIT_CASE(mvx_memory_planes_test),
+--- a/drivers/media/platform/cix/if/mvx_session.c
++++ b/drivers/media/platform/cix/if/mvx_session.c
+@@ -3012,6 +3012,14 @@
+         goto unregister_csession;
+     }
+ 
++    /* Both queues are now published. The normal EOS path reports any
++     * submission failure without relinquishing firmware-owned buffers.
++     */
++    if (session->encoder_stop_pending) {
++        session->encoder_stop_pending = false;
++        fw_eos(session);
++    }
++
+     if (lock_failed == 0)
+         mutex_unlock(session->isession.mutex);
+ 
+@@ -3027,6 +3035,7 @@
+     session->csession = NULL;
+ 
+ put_fw_bin:
++    session->encoder_stop_pending = false;
+     mvx_fw_cache_put(session->cache, bin);
+     session->fw_bin = NULL;
+     complete(&session->fw_loaded);
+@@ -3920,6 +3929,23 @@
+     if (session->error != 0)
+         return session->error;
+ 
++    if (session->is_encoder) {
++        /* STOP before both queues stream has no effect. During a cold
++         * load the raw frames are still on the host queue. Returning a
++         * synthetic LAST here would silently discard the entire encode.
++         */
++        if (!is_stream_on(session))
++            return 0;
++        if (session->encoder_stop_pending)
++            return -EBUSY;
++        if (session->fw_bin == ERR_PTR(-EINPROGRESS)) {
++            session->encoder_stop_pending = true;
++            return 0;
++        }
++        if (!is_fw_loaded(session))
++            return -EIO;
++    }
++
+     if (is_fw_loaded(session) != false)
+         return fw_eos(session);
+ 
+@@ -4069,6 +4095,7 @@
+     MVX_SESSION_INFO(session, "Stream off. dir=%u.", dir);
+ 
+     port->stream_on = false;
++    session->encoder_stop_pending = false;
+ 
+     if (is_fw_loaded(session) != false) {
+         /*
+--- a/drivers/media/platform/cix/if/mvx_session.h
++++ b/drivers/media/platform/cix/if/mvx_session.h
+@@ -300,6 +300,7 @@
+     struct mvx_fw_bin *fw_bin;
+     struct mvx_fw_event fw_event;
+     struct completion fw_loaded;
++    bool encoder_stop_pending; /* Protected by the session mutex. */
+     enum mvx_fw_state fw_state;
+     wait_queue_head_t waitq;
+     struct timer_list watchdog_timer;
+--- a/drivers/media/platform/cix/if/v4l2/mvx_v4l2_vidioc.c
++++ b/drivers/media/platform/cix/if/v4l2/mvx_v4l2_vidioc.c
+@@ -1916,6 +1916,12 @@
+         return -EAGAIN;
+     }
+ 
++    /* Do not let a later raw frame overtake the deferred EOS. */
++    if (dir == MVX_DIR_INPUT && vsession->session.encoder_stop_pending) {
++        mutex_unlock(&vsession->mutex);
++        return -EBUSY;
++    }
++
+     if ((b->flags & V4L2_BUF_FLAG_MVX_BUFFER_GENERAL) == V4L2_BUF_FLAG_MVX_BUFFER_GENERAL ){
+         vb = vport->vb2_queue.bufs[b->index];
+         vbuf = vb2_to_mvx_v4l2_buffer(vb);

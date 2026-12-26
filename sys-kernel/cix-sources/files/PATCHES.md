@@ -790,6 +790,11 @@ Check the returned format, pitches, buffer count and sizes after every
 source change. If streaming with sufficient compatible buffers, resume
 with DEC_CMD_START. Otherwise restart CAPTURE with a new pool.
 
+On 6.18 and 7.4, a short encode can finish submitting frames before the
+codec firmware loads. The driver defers an encoder STOP received during
+startup until it has submitted the queued frames and capture buffers.
+This avoids returning an empty final buffer before encoding starts.
+
 <details>
 <summary>Patch files and applicability</summary>
 
@@ -822,6 +827,8 @@ with DEC_CMD_START. Otherwise restart CAPTURE with a new pool.
 | 7.4 | `7.4.x/71185-cix-mvx-negotiate-unknown-size-vp8-and-mmap-limits.patch` | — |
 | 6.18 | `6.18.x/71190-cix-mvx-support-single-buffer-yuv420-and-p010.patch` | — |
 | 7.4 | `7.4.x/71190-cix-mvx-support-single-buffer-yuv420-and-p010.patch` | — |
+| 6.18 | `6.18.x/71195-cix-mvx-defer-encoder-stop-during-firmware-load.patch` | — |
+| 7.4 | `7.4.x/71195-cix-mvx-defer-encoder-stop-during-firmware-load.patch` | — |
 
 </details>
 
