@@ -286,7 +286,6 @@ jobs:
       - preflight
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix: ${{ fromJson(needs.discover.outputs.ubuntu_config_matrix) }}
     env:
       UBUNTU_CONFIG_SEED: ${{ matrix.seed }}
@@ -410,7 +409,6 @@ jobs:
       - preflight
     strategy:
       fail-fast: false
-      max-parallel: 3
       matrix: ${{ fromJson(needs.discover.outputs.validation_matrix) }}
     container:
       image: debian:trixie-slim@sha256:28de0877c2189802884ccd20f15ee41c203573bd87bb6b883f5f46362d24c5c2
@@ -622,7 +620,6 @@ jobs:
     if: ${{ needs.discover.outputs.build_matrix != '{"include":[]}' }}
     strategy:
       fail-fast: false
-      max-parallel: 4
       matrix: ${{ fromJson(needs.discover.outputs.build_matrix) }}
     env:
       KERNEL_EBUILD: ${{ matrix.ebuild }}
@@ -1161,13 +1158,20 @@ jobs:
 
           mkdir -p "${artifact_dir}"
 
+          jobs=$(nproc)
+          # act runs up to four entries of a matrix on the same machine.
+          # Each hosted build has its own runner.
+          if [[ ${ACT:-} == true ]]; then
+            jobs=$(( (jobs + 3) / 4 ))
+          fi
+
           make -C "${source_dir}" \
             O="${build_dir}" \
             ARCH=arm64 \
             LOCALVERSION="-cix-${BOARD_PACKAGE}" \
             KDEB_SOURCENAME="linux-cix" \
             KDEB_PKGVERSION="${KERNEL_DEB_VERSION}" \
-            -j"$(nproc)" \
+            -j"${jobs}" \
             bindeb-pkg
 
           find "${work_root}" -maxdepth 2 -type f -name "*.deb" -print -exec mv {} "${artifact_dir}/" \;

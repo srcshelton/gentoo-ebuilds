@@ -40,6 +40,7 @@ help:
 		'  CONTAINER_CPUS=8       CPU allocation for Apple container/podman/docker.' \
 		'  CONTAINER_MEMORY=32g   Memory allocation for Apple container/podman/docker.'
 
+# Run one job group at a time locally. act schedules matrix entries separately.
 act:
 	@set -euo pipefail; \
 	case "$(ACT_CURRENT_ARTIFACTS)" in 0|1) ;; *) echo 'ACT_CURRENT_ARTIFACTS must be 0 or 1' >&2; exit 2;; esac; \
@@ -60,6 +61,7 @@ act:
 	if [[ -n "$(ACT_BIN)" ]] || { [[ -z "$${ACT_RUNTIME:-}" ]] && command -v act >/dev/null 2>&1; }; then \
 		"$(or $(ACT_BIN),act)" --version; \
 		"$(or $(ACT_BIN),act)" "$(ACT_EVENT)" \
+			--concurrent-jobs 1 \
 			--env "ACT_CURRENT_ARTIFACTS=$(ACT_CURRENT_ARTIFACTS)" \
 			--directory "$(REPO_ROOT)" \
 			--workflows "$(WORKFLOW)" \
@@ -139,6 +141,7 @@ act:
 			matrix_args+=(--matrix "$${matrix_entry}"); \
 		done; \
 		act "$(ACT_EVENT)" \
+			--concurrent-jobs 1 \
 			--env "ACT_CURRENT_ARTIFACTS=$(ACT_CURRENT_ARTIFACTS)" \
 			--workflows "$(CONTAINER_WORKDIR)/.github/workflows/$(notdir $(WORKFLOW))" \
 			--eventpath "$(CONTAINER_WORKDIR)/.github/$(notdir $(ACT_EVENT_FILE))" \
