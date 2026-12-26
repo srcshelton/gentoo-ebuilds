@@ -5384,8 +5384,6 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                 {
                     0x00000147,
                 }
-                PinGroupFunction (Exclusive, 0x0000, "\\_SB.MUX0", 0x00,
-                    "pinctrl_fch_spi1", ResourceConsumer, ,)
             })
             Name (_DSD, Package (0x02)  // _DSD: Device-Specific Data
             {

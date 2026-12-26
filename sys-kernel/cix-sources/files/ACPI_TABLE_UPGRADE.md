@@ -8,6 +8,10 @@ information available to Linux. These corrections
 apply at boot and leave the installed firmware untouched. Use your usual
 bootloader.
 
+The full profiles keep the SPI1 controller available without assigning the
+optional header pins. The stock tables refer to a pin group that the board
+does not define. Using SPI1 on the header requires a matching pin configuration.
+
 ## Available profiles
 
 | Profile | What changes | When to choose it |
