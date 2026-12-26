@@ -1,0 +1,1042 @@
+media: cix: expose one memory plane for contiguous YUV420 and P010
+
+Based on Robert Gonciarz's single-buffer and P010 patches and checks:
+https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb293e839ca621c967/media-video/cix-vpu-driver/files
+
+Keep the explicit multi-buffer FourCCs and the component counts requested
+by CIX VA-API 2.0.0. For standard layouts, only plane zero owns an SG
+mapping. Derive bounded component addresses from its base and immutable
+lengths, and reject a stale split before sending a frame to firmware.
+
+--- a/drivers/media/platform/cix/if/mvx_buffer.c
++++ b/drivers/media/platform/cix/if/mvx_buffer.c
+@@ -387,6 +387,15 @@
+ {
+     int i;
+ 
++    if (buf->single_buffer) {
++        struct mvx_mmu_pages *pages = buf->planes[0].pages;
++
++        if (!pages || begin >= end || !pages->capacity ||
++            pages->capacity > (end - begin) / MVE_PAGE_SIZE)
++            return -EINVAL;
++        return map_plane(buf, begin, end, next_va, 0);
++    }
++
+     for (i = 0; i < buf->nplanes; i++)
+         if (buf->planes[i].pages == NULL)
+             return -EINVAL;
+@@ -472,6 +481,15 @@
+     return 0;
+ }
+ 
++static u64 component_offset(struct mvx_buffer *buf, unsigned int plane)
++{
++    u64 offset = buf->data_offset;
++
++    while (plane)
++        offset += buf->planes[--plane].length;
++    return offset;
++}
++
+ size_t mvx_buffer_size(struct mvx_buffer *buf,
+                unsigned int plane)
+ {
+@@ -480,6 +498,16 @@
+     if (plane >= buf->nplanes)
+         return 0;
+ 
++    if (buf->single_buffer) {
++        struct mvx_mmu_pages *pages = buf->planes[0].pages;
++        u64 end = component_offset(buf, plane) + buf->planes[plane].length;
++
++        if (!pages || pages->offset >= PAGE_SIZE ||
++            end + pages->offset > mvx_mmu_size_pages(pages))
++            return 0;
++        return buf->planes[plane].length;
++    }
++
+     p = &buf->planes[plane];
+     if (!p->pages)
+         return 0;
+@@ -495,14 +523,24 @@
+     if (plane >= buf->nplanes)
+         return 0;
+ 
+-    p = &buf->planes[plane];
++    p = &buf->planes[buf->single_buffer ? 0 : plane];
+     if (!p->pages)
+         return 0;
+ 
++    if (buf->single_buffer) {
++        u64 start = (u64)p->pages->va + p->pages->offset +
++                    component_offset(buf, plane);
++
++        if (!p->pages->va || !mvx_buffer_size(buf, plane) ||
++            start + buf->planes[plane].length > (1ULL << 32))
++            return 0;
++        return start;
++    }
+     return p->pages->va + p->pages->offset;
+ }
+ 
+ int mvx_buffer_frame_dim(enum mvx_format format,
++             bool single_buffer,
+              unsigned int width,
+              unsigned int height,
+              uint8_t *nplanes,
+@@ -531,8 +569,17 @@
+         /* ALLOC_PARAM sets nplanes to zero. Keep a negotiated pitch if
+          * it fits, without applying new alignment to allocated frames.
+          */
+-        if (i < __nplanes || stride[i] == setting_stride[i])
++        if (single_buffer) {
++            if (i == 0) {
++                /* Round a complete pair of samples, including for P010. */
++                row = max_t(u64, row, __nplanes ? stride[0] : setting_stride[0]);
++                row = ALIGN(row, format == MVX_FORMAT_YUV420_P010 ? 4 : 2);
++            } else {
++                row = *nplanes == 3 ? stride[0] / 2 : stride[0];
++            }
++        } else if (i < __nplanes || stride[i] == setting_stride[i]) {
+             row = max_t(u64, row, stride[i]);
++        }
+         if (row > UINT_MAX || rows * row > UINT_MAX - total)
+             return -EOVERFLOW;
+         total += rows * row;
+@@ -572,6 +619,9 @@
+     if (!nplanes || buf->nplanes != nplanes || nplanes > MVX_BUFFER_NPLANES)
+         return false;
+     for (i = 0; i < nplanes; i++) {
++        if (buf->single_buffer &&
++            (size[i] != buf->planes[i].length || !mvx_buffer_va(buf, i)))
++            return false;
+         if (size[i] > buf->planes[i].length || size[i] > mvx_buffer_size(buf, i))
+             return false;
+         if (buf->is_contiguous) {
+--- a/drivers/media/platform/cix/if/mvx_buffer.h
++++ b/drivers/media/platform/cix/if/mvx_buffer.h
+@@ -198,6 +198,9 @@
+     uint8_t src_transform;
+     uint16_t bitstream_remaining_kb;
+     bool is_contiguous;
++    /* Only planes[0] owns pages. Component lengths stay fixed until free. */
++    bool single_buffer;
++    unsigned int data_offset;
+ };
+ 
+ #define MVX_BUFFER_EOS                  0x00000001
+@@ -355,6 +358,7 @@
+ 
+ /**
+  * mvx_buffer_frame_dim() - Get frame buffer dimensions.
++ * @single_buffer: Derive chroma pitch from luma for contiguous YUV420.
+  * @format:    Bitstream or frame format.
+  * @width:    Width in pixels.
+  * @height:    Height in pixels.
+@@ -369,6 +373,7 @@
+  * Return: 0 on success, else error code.
+  */
+ int mvx_buffer_frame_dim(enum mvx_format format,
++             bool single_buffer,
+              unsigned int width,
+              unsigned int height,
+              uint8_t *nplanes,
+--- a/drivers/media/platform/cix/if/mvx_buffer_test.c
++++ b/drivers/media/platform/cix/if/mvx_buffer_test.c
+@@ -5,6 +5,8 @@
+ 
+ #include "mvx_buffer.h"
+ #include "mvx_ext_if.h"
++#include "mvx_v4l2_buffer.h"
++#include <linux/mvx-v4l2-controls.h>
+ #include "mvx_v4l2_session.h"
+ #include "mvx_v4l2_vidioc.h"
+ 
+@@ -49,7 +51,7 @@
+ 		saved[1] = saved[2] = y / 2;
+ 		memcpy(pitch, saved, sizeof(saved));
+ 		planes = 0; /* firmware ALLOC_PARAM */
+-		KUNIT_ASSERT_EQ(test, mvx_buffer_frame_dim(MVX_FORMAT_YUV420_I420,
++		KUNIT_ASSERT_EQ(test, mvx_buffer_frame_dim(MVX_FORMAT_YUV420_I420, false,
+ 				widths[i], 480, &planes, pitch, size, saved), 0);
+ 		KUNIT_EXPECT_EQ(test, planes, 3);
+ 		KUNIT_EXPECT_MEMEQ(test, pitch, saved, sizeof(saved));
+@@ -58,12 +60,12 @@
+ 
+ 	planes = 2;
+ 	pitch[0] = pitch[1] = 0;
+-	KUNIT_ASSERT_EQ(test, mvx_buffer_frame_dim(MVX_FORMAT_YUV420_P010,
++	KUNIT_ASSERT_EQ(test, mvx_buffer_frame_dim(MVX_FORMAT_YUV420_P010, false,
+ 			855, 481, &planes, pitch, size, saved), 0);
+ 	KUNIT_EXPECT_EQ(test, size[0], 1710 * 481);
+ 	KUNIT_EXPECT_EQ(test, size[1], 1712 * 241);
+ 	pitch[0] = UINT_MAX;
+-	KUNIT_EXPECT_EQ(test, mvx_buffer_frame_dim(MVX_FORMAT_YUV420_NV12,
++	KUNIT_EXPECT_EQ(test, mvx_buffer_frame_dim(MVX_FORMAT_YUV420_NV12, false,
+ 			854, 480, &planes, pitch, size, saved), -EOVERFLOW);
+ }
+ 
+@@ -253,7 +255,230 @@
+ 	KUNIT_EXPECT_EQ(test, v->port[MVX_DIR_OUTPUT].pix_mp.width, 854);
+ }
+ 
++static void mvx_resolution_test(struct kunit *test)
++{
++	unsigned int size[3], pitch[3] = {}, saved[3] = { 896, 896 };
++	u8 planes = 0;
++
++	/* ALLOC_PARAM invalidates the previous component count. A larger
++	 * stream can outgrow a padded pitch, then shrink back to it.
++	 */
++	KUNIT_ASSERT_EQ(test, mvx_buffer_frame_dim(MVX_FORMAT_YUV420_NV12, true,
++				1920, 1080, &planes, pitch, size, saved), 0);
++	KUNIT_EXPECT_EQ(test, pitch[1], 1920);
++	planes = 0;
++	KUNIT_ASSERT_EQ(test, mvx_buffer_frame_dim(MVX_FORMAT_YUV420_NV12, true,
++				854, 480, &planes, pitch, size, saved), 0);
++	KUNIT_EXPECT_EQ(test, pitch[0], 896);
++	KUNIT_EXPECT_EQ(test, pitch[1], 896);
++	KUNIT_EXPECT_EQ(test, size[1], 896 * 240);
++	pitch[0] = UINT_MAX;
++	KUNIT_EXPECT_EQ(test, mvx_buffer_frame_dim(MVX_FORMAT_YUV420_P010, true,
++				854, 480, &planes, pitch, size, saved), -EOVERFLOW);
++}
++
++static void mvx_mmap_pool_test(struct kunit *test)
++{
++	extern const struct vb2_ops mvx_vb2_ops;
++	struct mvx_v4l2_session *v = kunit_kzalloc(test, sizeof(*v), GFP_KERNEL);
++	struct device *devs[VB2_MAX_PLANES] = {};
++	unsigned int size[VB2_MAX_PLANES] = {};
++	unsigned int n = 32, planes = 0;
++	struct mvx_session_port *p;
++	struct mvx_v4l2_port *vp;
++	struct vb2_queue *q;
++
++	KUNIT_ASSERT_NOT_NULL(test, v);
++	p = &v->session.port[MVX_DIR_OUTPUT];
++	vp = &v->port[MVX_DIR_OUTPUT];
++	q = &vp->vb2_queue;
++	q->drv_priv = vp;
++	vp->vsession = v;
++	vp->port = p;
++	vp->dir = MVX_DIR_OUTPUT;
++	p->format = MVX_FORMAT_YUV420_P010;
++	p->width = 7680;
++	p->height = 4320;
++	p->size[0] = p->width * p->height * 2;
++	p->size[1] = p->size[0] / 2;
++	p->single_buffer = true;
++	p->nplanes = 2;
++	p->buffer_min = 5;
++	p->frame_map_known = true;
++	p->rest_frame_map_size = 16 * PAGE_ALIGN(p->size[0] + p->size[1]);
++	q->memory = VB2_MEMORY_MMAP;
++	KUNIT_ASSERT_EQ(test, mvx_vb2_ops.queue_setup(q, &n, &planes, size, devs), 0);
++	KUNIT_EXPECT_EQ(test, n, 14);
++	KUNIT_EXPECT_EQ(test, planes, 1);
++	KUNIT_EXPECT_EQ(test, size[0], p->size[0] + p->size[1]);
++	p->buffer_allocated = 13;
++	KUNIT_ASSERT_EQ(test, mvx_vb2_ops.queue_setup(q, &n, &planes, size, devs), 0);
++	KUNIT_EXPECT_EQ(test, n, 1);
++	p->buffer_allocated++;
++	KUNIT_EXPECT_EQ(test, mvx_vb2_ops.queue_setup(q, &n, &planes, size, devs), -ENOSPC);
++	n = 32;
++	planes = 0;
++	q->memory = VB2_MEMORY_DMABUF;
++	KUNIT_ASSERT_EQ(test, mvx_vb2_ops.queue_setup(q, &n, &planes, size, devs), 0);
++	KUNIT_EXPECT_EQ(test, n, 32);
++	p->single_buffer = false;
++	planes = 0;
++	KUNIT_ASSERT_EQ(test, mvx_vb2_ops.queue_setup(q, &n, &planes, size, devs), 0);
++	KUNIT_EXPECT_EQ(test, planes, 2);
++	KUNIT_EXPECT_EQ(test, size[1], p->size[1]);
++}
++
++static void mvx_memory_planes_test(struct kunit *test)
++{
++	static const struct {
++		u32 fmt, multi;
++		u8 planes;
++	} formats[] = {
++		{ V4L2_PIX_FMT_NV12, V4L2_PIX_FMT_NV12M, 2 },
++		{ V4L2_PIX_FMT_NV21, V4L2_PIX_FMT_NV21M, 2 },
++		{ V4L2_PIX_FMT_YUV420, V4L2_PIX_FMT_YUV420M, 3 },
++		{ V4L2_PIX_FMT_P010, V4L2_PIX_FMT_P010M, 2 },
++	};
++	struct mvx_v4l2_session *v = kunit_kzalloc(test, sizeof(*v), GFP_KERNEL);
++	struct v4l2_format f = { .type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE };
++	struct v4l2_pix_format_mplane *p = &f.fmt.pix_mp;
++	struct file file = {};
++	unsigned int i, mode;
++
++	KUNIT_ASSERT_NOT_NULL(test, v);
++	v->ext = kunit_kzalloc(test, sizeof(*v->ext), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, v->ext);
++	file.private_data = &v->fh;
++	mutex_init(&v->mutex);
++	v->session.dsl_ratio.hor = v->session.dsl_ratio.ver = 1;
++	v->session.port[MVX_DIR_INPUT].format = MVX_FORMAT_HEVC;
++	for (i = 0; i < ARRAY_SIZE(formats); ++i) {
++		bool ten = formats[i].fmt == V4L2_PIX_FMT_P010;
++
++		for (mode = 0; mode < 4; ++mode) {
++			unsigned int planes = mode < 2 ? 1 : formats[i].planes;
++			unsigned int pitch = (mode == 1 ? 896 : 856) * (ten ? 2 : 1);
++			struct mvx_session_port *port = &v->session.port[MVX_DIR_OUTPUT];
++
++			*p = (struct v4l2_pix_format_mplane) {
++				.width = 855, .height = 481,
++				.pixelformat = mode == 3 ? formats[i].multi : formats[i].fmt,
++				.num_planes = mode == 2 ? planes : mode == 1,
++			};
++			if (mode == 1)
++				p->plane_fmt[0].bytesperline = pitch;
++			KUNIT_ASSERT_EQ(test, mvx_v4l2_vidioc_try_fmt_vid_cap(&file, NULL, &f), 0);
++			KUNIT_EXPECT_EQ(test, p->num_planes, planes);
++			KUNIT_ASSERT_EQ(test, mvx_v4l2_vidioc_s_fmt_vid_cap(&file, NULL, &f), 0);
++			KUNIT_EXPECT_EQ(test, p->num_planes, planes);
++			KUNIT_EXPECT_EQ(test, port->nplanes, formats[i].planes);
++			KUNIT_ASSERT_EQ(test, mvx_v4l2_vidioc_g_fmt_vid_cap(&file, NULL, &f), 0);
++			KUNIT_EXPECT_EQ(test, p->num_planes, planes);
++			if (planes == 1) {
++				KUNIT_EXPECT_EQ(test, p->plane_fmt[0].bytesperline, pitch);
++				KUNIT_EXPECT_EQ(test, p->plane_fmt[0].sizeimage, pitch * (481 + 241));
++				KUNIT_EXPECT_EQ(test, port->stride[1], pitch / (port->nplanes - 1));
++			}
++		}
++	}
++	/* A fresh zero-plane TRY must not inherit the last P010 pitch. */
++	*p = (struct v4l2_pix_format_mplane) {
++		.width = 854, .height = 480, .pixelformat = V4L2_PIX_FMT_NV12,
++	};
++	KUNIT_ASSERT_EQ(test, mvx_v4l2_vidioc_try_fmt_vid_cap(&file, NULL, &f), 0);
++	KUNIT_EXPECT_EQ(test, p->plane_fmt[0].bytesperline, 854);
++	KUNIT_EXPECT_EQ(test, p->plane_fmt[0].sizeimage, 854 * 720);
++	/* A trial on the encoder must use its own layout too. */
++	v->session.is_encoder = v->ext->is_encoder = true;
++	f.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
++	*p = (struct v4l2_pix_format_mplane) {
++		.width = 854, .height = 480, .pixelformat = V4L2_PIX_FMT_NV12,
++	};
++	KUNIT_ASSERT_EQ(test, mvx_v4l2_vidioc_try_fmt_vid_out(&file, NULL, &f), 0);
++	KUNIT_EXPECT_EQ(test, p->num_planes, 1);
++	KUNIT_EXPECT_EQ(test, p->plane_fmt[0].sizeimage, 854 * 720);
++	KUNIT_ASSERT_EQ(test, mvx_v4l2_vidioc_s_fmt_vid_out(&file, NULL, &f), 0);
++	KUNIT_ASSERT_EQ(test, mvx_v4l2_vidioc_g_fmt_vid_out(&file, NULL, &f), 0);
++	KUNIT_EXPECT_EQ(test, p->num_planes, 1);
++	KUNIT_EXPECT_EQ(test, p->plane_fmt[0].sizeimage, 854 * 720);
++	KUNIT_EXPECT_EQ(test, mvx_session_find_format(V4L2_PIX_FMT_NV12)->to10_pixelformat,
++			V4L2_PIX_FMT_P010);
++	KUNIT_EXPECT_EQ(test, mvx_session_find_format(V4L2_PIX_FMT_NV12M)->to10_pixelformat,
++			V4L2_PIX_FMT_P010M);
++}
++
++static void mvx_single_buffer_test(struct kunit *test)
++{
++	struct mvx_v4l2_session *v = kunit_kzalloc(test, sizeof(*v), GFP_KERNEL);
++	struct mvx_v4l2_buffer *b = kunit_kzalloc(test, sizeof(*b), GFP_KERNEL);
++	struct mvx_mmu_pages *pages = kunit_kzalloc(test, sizeof(*pages), GFP_KERNEL);
++	struct mvx_session_port *p;
++	struct mvx_v4l2_port *vp;
++	struct vb2_buffer *vb;
++	struct mvx_buffer *buf;
++
++	KUNIT_ASSERT_NOT_NULL(test, v);
++	KUNIT_ASSERT_NOT_NULL(test, b);
++	KUNIT_ASSERT_NOT_NULL(test, pages);
++	p = &v->session.port[MVX_DIR_OUTPUT];
++	vp = &v->port[MVX_DIR_OUTPUT];
++	vp->port = p;
++	vp->vsession = v;
++	vp->vb2_queue.drv_priv = vp;
++	vb = to_vb2_buf(b);
++	vb->vb2_queue = &vp->vb2_queue;
++	vb->num_planes = 1;
++	vb->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
++	vb->memory = VB2_MEMORY_MMAP;
++	vb->planes[0].length = 3072;
++	buf = &b->buf;
++	buf->dir = MVX_DIR_OUTPUT;
++	p->format = buf->format = MVX_FORMAT_YUV420_I420;
++	p->single_buffer = buf->single_buffer = true;
++	p->nplanes = buf->nplanes = 3;
++	p->size[0] = buf->planes[0].length = 2048;
++	p->size[1] = buf->planes[1].length = 512;
++	p->size[2] = buf->planes[2].length = 512;
++	pages->count = 1;
++	pages->va = 4096;
++	buf->planes[0].pages = pages;
++	KUNIT_ASSERT_EQ(test, mvx_v4l2_buffer_set(b, vb), 0);
++	KUNIT_EXPECT_TRUE(test, mvx_buffer_fits_frame(buf, 3, p->size));
++	KUNIT_EXPECT_EQ(test, mvx_buffer_va(buf, 1), 6144);
++	KUNIT_EXPECT_EQ(test, mvx_buffer_va(buf, 2), 6656);
++	buf->planes[0].filled = 2048;
++	buf->planes[1].filled = buf->planes[2].filled = 512;
++	KUNIT_EXPECT_EQ(test, mvx_v4l2_buffer_update(b), VB2_BUF_STATE_DONE);
++	KUNIT_EXPECT_EQ(test, vb->planes[0].bytesused, 3072);
++	buf->planes[2].filled++;
++	KUNIT_EXPECT_EQ(test, mvx_v4l2_buffer_update(b), VB2_BUF_STATE_ERROR);
++	p->size[0]--;
++	KUNIT_EXPECT_FALSE(test, mvx_buffer_fits_frame(buf, 3, p->size));
++	KUNIT_EXPECT_EQ(test, mvx_v4l2_buffer_set(b, vb), -EAGAIN);
++	p->size[0]++;
++	vb->memory = VB2_MEMORY_DMABUF;
++	buf->dir = MVX_DIR_INPUT;
++	vb->type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
++	vb->planes[0].length = vb->planes[0].bytesused = 3200;
++	vb->planes[0].data_offset = 128;
++	KUNIT_ASSERT_EQ(test, mvx_v4l2_buffer_set(b, vb), 0);
++	KUNIT_EXPECT_EQ(test, mvx_buffer_va(buf, 1), 6272);
++	vb->planes[0].bytesused--;
++	KUNIT_EXPECT_EQ(test, mvx_v4l2_buffer_set(b, vb), -EINVAL);
++	vb->planes[0].length--;
++	KUNIT_EXPECT_EQ(test, mvx_v4l2_buffer_set(b, vb), -EAGAIN);
++	pages->va = 0xfffff800;
++	KUNIT_EXPECT_FALSE(test, mvx_buffer_fits_frame(buf, 3, p->size));
++	pages->va = 4096;
++	pages->offset = 1024;
++	KUNIT_EXPECT_FALSE(test, mvx_buffer_fits_frame(buf, 3, p->size));
++}
++
+ static struct kunit_case mvx_buffer_test_cases[] = {
++	KUNIT_CASE(mvx_resolution_test),
++	KUNIT_CASE(mvx_mmap_pool_test),
++	KUNIT_CASE(mvx_memory_planes_test),
++	KUNIT_CASE(mvx_single_buffer_test),
+ 	KUNIT_CASE(mvx_buffer_filled_bounds_test),
+ 	KUNIT_CASE(mvx_layout_test),
+ 	KUNIT_CASE(mvx_capture_test),
+--- a/drivers/media/platform/cix/if/mvx_session.c
++++ b/drivers/media/platform/cix/if/mvx_session.c
+@@ -2591,7 +2591,7 @@
+ 
+         for (i = 0; i < buf->nplanes; i++)
+             stride[i] = buf->planes[i].stride;
+-        ret = mvx_buffer_frame_dim(port->old_format, port->width, port->height, &port->nplanes,
++        ret = mvx_buffer_frame_dim(port->old_format, port->single_buffer, port->width, port->height, &port->nplanes,
+                        stride, size, session->setting_stride);
+         if (ret != 0)
+             return; // just return here as nothing is changed so far
+@@ -2688,7 +2688,7 @@
+      * supported by VPU post-processing.
+      */
+     if (mvx_is_frame(port->format) != false && !session->is_encoder &&
+-        port->format != port->old_format)
++        !port->single_buffer && port->format != port->old_format)
+         revert_frame_format(session, dir, buf);
+     /*
+      * Update frame dimensions. They might have changed due to a resolution
+@@ -2731,8 +2731,18 @@
+         if (ret != 0)
+             return ret;
+     } else if (mvx_is_frame(port->format) != false) {
+-        if (dir == MVX_DIR_OUTPUT &&
+-            !mvx_buffer_fits_frame(buf, port->nplanes, port->size)) {
++        if (buf->single_buffer && dir == MVX_DIR_OUTPUT &&
++            (buf->flags & MVX_BUFFER_FRAME_FLAG_ROTATION_90))
++            return -EINVAL;
++        if (buf->single_buffer &&
++            (width != port->width || height != port->height ||
++             memcmp(stride, port->stride, sizeof(stride)))) {
++            buf->flags |= MVX_BUFFER_FRAME_NEED_REALLOC;
++            return -EAGAIN;
++        }
++        if (buf->single_buffer != port->single_buffer ||
++            ((dir == MVX_DIR_OUTPUT || buf->single_buffer) &&
++             !mvx_buffer_fits_frame(buf, port->nplanes, port->size))) {
+             buf->flags |= MVX_BUFFER_FRAME_NEED_REALLOC;
+             return -EAGAIN;
+         }
+@@ -3117,6 +3127,7 @@
+ }
+ 
+ static int try_format(struct mvx_session *session,
++              bool single_buffer,
+               enum mvx_direction dir,
+               enum mvx_format format,
+               unsigned int *width,
+@@ -3242,7 +3253,7 @@
+         *nplanes = 1;
+     } else if (mvx_is_frame(format) != false) {
+         uint32_t tmp_height = session->mini_frame_cnt >= 2? roundUp(divRoundUp(*height, session->mini_frame_cnt), 64) : *height;
+-        ret = mvx_buffer_frame_dim(format, *width, tmp_height, nplanes,
++        ret = mvx_buffer_frame_dim(format, single_buffer, *width, tmp_height, nplanes,
+                        stride, size, session->setting_stride);
+     } else {
+         /*
+@@ -3682,7 +3693,23 @@
+     *formats &= fw_formats;
+ }
+ 
++bool mvx_session_single_buffer(unsigned int fourcc, unsigned int planes)
++{
++    /* CIX VA-API explicitly requests the historical component count. */
++    switch (fourcc) {
++    case V4L2_PIX_FMT_NV12:
++    case V4L2_PIX_FMT_NV21:
++    case V4L2_PIX_FMT_P010:
++        return planes != 2;
++    case V4L2_PIX_FMT_YUV420:
++        return planes != 3;
++    default:
++        return false;
++    }
++}
++
+ int mvx_session_try_format(struct mvx_session *session,
++               bool single_buffer,
+                enum mvx_direction dir,
+                enum mvx_format format,
+                unsigned int *width,
+@@ -3692,7 +3719,9 @@
+                unsigned int *size,
+                bool *interlaced)
+ {
+-    return try_format(session, dir, format, width, height, nplanes,
++    if (single_buffer && !*nplanes)
++        *nplanes = 1;
++    return try_format(session, single_buffer, dir, format, width, height, nplanes,
+               stride, size, interlaced);
+ }
+ 
+@@ -3713,7 +3742,7 @@
+ 
+     memcpy(stride, p->stride, sizeof(stride));
+     memcpy(size, p->size, sizeof(size));
+-    ret = try_format(session, MVX_DIR_OUTPUT, p->format, &width, &height,
++    ret = try_format(session, p->single_buffer, MVX_DIR_OUTPUT, p->format, &width, &height,
+                      &nplanes, stride, size, &interlaced);
+     if (ret)
+         return ret;
+@@ -3739,6 +3768,7 @@
+                bool *interlaced)
+ {
+     struct mvx_session_port *port = &session->port[dir];
++    bool single_buffer = mvx_session_single_buffer(pixelformat, *nplanes);
+     bool decoder_input = !session->is_encoder && dir == MVX_DIR_INPUT;
+     bool initial = decoder_input && session->orig_width < 144 &&
+                    session->orig_height < 144;
+@@ -3758,7 +3788,9 @@
+     if (!initial)
+         reset_resolution(session, width, height, dir);
+ 
+-    ret = try_format(session, dir, format, width, height, nplanes,
++    if (single_buffer && !*nplanes)
++        *nplanes = 1;
++    ret = try_format(session, single_buffer, dir, format, width, height, nplanes,
+              stride, size, interlaced);
+     if (ret != 0)
+         return ret;
+@@ -3798,6 +3830,7 @@
+     port->format = format;
+     port->old_format = format;
+     port->pixelformat = pixelformat;
++    port->single_buffer = single_buffer;
+     port->old_pixelformat = pixelformat;
+     port->width = *width;
+     port->height = *height;
+@@ -3816,7 +3849,7 @@
+     /* Input dimensions dictate output dimensions. */
+     if (session->is_encoder && dir == MVX_DIR_INPUT) {
+         struct mvx_session_port *p = &session->port[MVX_DIR_OUTPUT];
+-        (void)try_format(session, MVX_DIR_OUTPUT, p->format, &p->width,
++        (void)try_format(session, p->single_buffer, MVX_DIR_OUTPUT, p->format, &p->width,
+                  &p->height, &p->nplanes, p->stride, p->size,
+                  &p->interlaced);
+     }
+@@ -4113,7 +4146,7 @@
+     input->width = msg->alloc_param.width;
+     input->height = msg->alloc_param.height;
+ 
+-    try_format(session, MVX_DIR_INPUT, input->format, &input->width,
++    try_format(session, input->single_buffer, MVX_DIR_INPUT, input->format, &input->width,
+             &input->height, &input->nplanes, input->stride,
+             input->size, &input->interlaced);
+ 
+@@ -4123,6 +4156,8 @@
+      */
+ 
+     output->nplanes = 0;
++    if (mvx_is_frame(output->format) && !mvx_is_afbc(output->format))
++        memcpy(output->stride, session->setting_stride, sizeof(output->stride));
+     if (input->format == MVX_FORMAT_AV1 &&
+             mvx_is_afbc(output->format) != false) {
+             output->afbc_alloc_bytes =
+@@ -4146,7 +4181,7 @@
+     output->afbc_crop_left = msg->alloc_param.cropx;
+     output->afbc_crop_top = msg->alloc_param.cropy;
+ 
+-    if (try_format(session, MVX_DIR_OUTPUT, output->format,
++    if (try_format(session, output->single_buffer, MVX_DIR_OUTPUT, output->format,
+                    &output->new_width, &output->new_height, &output->nplanes,
+                    output->stride, output->size, &output->interlaced)) {
+         send_event_error(session, -EINVAL);
+@@ -4209,7 +4244,7 @@
+ 
+         output->nplanes = 0;
+         memset(stride, 0, sizeof(stride));
+-        mvx_buffer_frame_dim(output->format, buf->width, buf->height, &output->nplanes,
++        mvx_buffer_frame_dim(output->format, output->single_buffer, buf->width, buf->height, &output->nplanes,
+                     stride, filled, session->setting_stride);
+         for (i = 0; i < buf->nplanes; i++)
+             (void)mvx_buffer_filled_set(buf, i, filled[i], 0);
+@@ -4259,12 +4294,14 @@
+             list_add_tail(&buf->head, &output->buffer_queue);
+             send_buffer_event = false;
+         } else if (output->in_port_changing == true) {
+-            output->nplanes = 0;
+-            for (i = 0; i < buf->nplanes; i++)
+-                stride[i] = buf->planes[i].stride;
+-            // update output buffer size for dump when resolution changed
+-            mvx_buffer_frame_dim(output->format, buf->width, buf->height, &output->nplanes,
+-                        stride, output->size, session->setting_stride);
++            if (!buf->single_buffer) {
++                output->nplanes = 0;
++                for (i = 0; i < buf->nplanes; i++)
++                    stride[i] = buf->planes[i].stride;
++                // update output buffer size for dump when resolution changed
++                mvx_buffer_frame_dim(output->format, output->single_buffer, buf->width, buf->height, &output->nplanes,
++                            stride, output->size, session->setting_stride);
++            }
+             if (buf->width != output->width || buf->height != output->height) {
+                 // When resolution changed only in ALLOC_PARAM msg
+                 // Hold these output buffers in port->buffer_done_queue
+@@ -4280,7 +4317,8 @@
+ 
+         if (buf->width > 0 && buf->height > 0 && (buf->flags & MVX_BUFFER_FRAME_PRESENT)) {
+             for (i = 0; i < buf->nplanes; i++)
+-                (void)mvx_buffer_filled_set(buf, i, output->size[i], 0);
++                (void)mvx_buffer_filled_set(buf, i, buf->single_buffer ?
++                                buf->planes[i].length : output->size[i], 0);
+         }
+     }
+     if (send_buffer_event)
+@@ -4347,7 +4385,7 @@
+     if (mvx_is_afbc(output->format) == false)  {
+         output->nplanes = 0;
+         memset(stride, 0, sizeof(stride));
+-        mvx_buffer_frame_dim(output->format, msg->disp_size.display_width, msg->disp_size.display_height,
++        mvx_buffer_frame_dim(output->format, output->single_buffer, msg->disp_size.display_width, msg->disp_size.display_height,
+             &output->nplanes, stride, output->display_size, session->setting_stride);
+ 
+         MVX_SESSION_INFO(session, "Firmware rsp: display size. len=[%u, %u, %u]",
+@@ -4469,12 +4507,10 @@
+     MVX_SESSION_INFO(session, "Stream's bitdepth(%d) is different from setting(%d), update format from %x to %x",
+                         bitdepth, map->bitdepth, map->format, p->format);
+ 
+-    try_format(session, MVX_DIR_OUTPUT, p->format,
+-                &p->width, &p->height, &p->nplanes,
+-                p->stride, p->size,
+-                &p->interlaced);
+-
+-    return;
++    if (try_format(session, p->single_buffer, MVX_DIR_OUTPUT, p->format,
++                   &p->width, &p->height, &p->nplanes,
++                   p->stride, p->size, &p->interlaced))
++        send_event_error(session, -EOVERFLOW);
+ }
+ 
+ static void mvx_handle_seq_param(struct mvx_session *session, struct mvx_fw_msg *msg)
+@@ -4506,7 +4542,7 @@
+                 }
+             }
+ 
+-            try_format(session, MVX_DIR_OUTPUT, p->format,
++            try_format(session, p->single_buffer, MVX_DIR_OUTPUT, p->format,
+                     &p->width, &p->height, &p->nplanes,
+                     p->stride, p->size,
+                     &p->interlaced);
+@@ -4530,6 +4566,8 @@
+     p->in_port_changing |= msg->seq_param.bitdepth_chroma != session->bitdepth_chroma;
+     p->in_port_changing |= msg->seq_param.chroma_format != session->coded_chroma_format;
+     mvx_update_bitdepth(session, msg->seq_param.bitdepth_chroma);
++    if (session->error)
++        return;
+     session->bitdepth_luma = msg->seq_param.bitdepth_luma;
+     session->bitdepth_chroma = msg->seq_param.bitdepth_chroma;
+     session->coded_chroma_format = msg->seq_param.chroma_format;
+@@ -5806,7 +5844,7 @@
+     session->dsl_frame.height = dsl->height;
+     p->width = session->orig_width;
+     p->height = session->orig_height;
+-    try_format(session, MVX_DIR_OUTPUT, p->format,
++    try_format(session, p->single_buffer, MVX_DIR_OUTPUT, p->format,
+                 &p->width, &p->height, &p->nplanes,
+                 p->stride, p->size,
+                 &p->interlaced);
+@@ -6506,7 +6544,7 @@
+         if (mvx_is_frame(p->format)) {
+             p->width = session->orig_width;
+             p->height = session->orig_height;
+-            try_format(session, dir, p->format,
++            try_format(session, p->single_buffer, dir, p->format,
+                         &p->width, &p->height, &p->nplanes,
+                         p->stride, p->size,
+                         &p->interlaced);
+@@ -6532,7 +6570,7 @@
+     session->dual_afbc_downscaled = !!val;
+     p->width = session->orig_width;
+     p->height = session->orig_height;
+-    try_format(session, MVX_DIR_OUTPUT, p->format,
++    try_format(session, p->single_buffer, MVX_DIR_OUTPUT, p->format,
+                 &p->width, &p->height, &p->nplanes,
+                 p->stride, p->size,
+                 &p->interlaced);
+@@ -6813,10 +6851,9 @@
+         avgfps, rtfps, frame_count, session->start.tv_sec, session->ts[ts_index].tv_sec);
+ }
+ 
+-void mvx_session_update_buffer_count(struct mvx_session *session,
+-                    enum mvx_direction dir)
++unsigned int mvx_mmap_limit(const struct mvx_session_port *port,
++                unsigned int count, const unsigned int *sizes)
+ {
+-    struct mvx_session_port *port = &session->port[dir];
+     u64 frame_size = 0;
+     unsigned int i;
+ 
+@@ -6824,17 +6861,26 @@
+      * Before sequence discovery there is no usable mapping estimate.
+      * The firmware minimum must never be silently reduced.
+      */
+-    for (i = 0; i < port->nplanes; ++i)
+-        frame_size += PAGE_ALIGN((u64)port->size[i]);
+-    port->buffer_max = VIDEO_MAX_FRAME;
++    for (i = 0; i < count; ++i)
++        frame_size += port->single_buffer ? sizes[i] : PAGE_ALIGN((u64)sizes[i]);
++    frame_size = PAGE_ALIGN(frame_size);
+     if (frame_size && port->frame_map_known) {
+         u64 frames = port->rest_frame_map_size / frame_size;
+ 
+         /* Leave two frame slots for RPC allocations and fragmentation. */
+-        port->buffer_max = clamp_t(u64, frames > 2 ? frames - 2 : frames,
+-                                   max_t(unsigned int, 1, port->buffer_min),
+-                                   VIDEO_MAX_FRAME);
++        return clamp_t(u64, frames > 2 ? frames - 2 : frames,
++                       max_t(unsigned int, 1, port->buffer_min),
++                       VIDEO_MAX_FRAME);
+     }
++    return VIDEO_MAX_FRAME;
++}
++
++void mvx_session_update_buffer_count(struct mvx_session *session,
++                    enum mvx_direction dir)
++{
++    struct mvx_session_port *port = &session->port[dir];
++
++    port->buffer_max = mvx_mmap_limit(port, port->nplanes, port->size);
+ }
+ 
+ int mvx_session_switch_out(struct mvx_session *session)
+--- a/drivers/media/platform/cix/if/mvx_session.h
++++ b/drivers/media/platform/cix/if/mvx_session.h
+@@ -149,6 +149,8 @@
+     unsigned int buffers_in_window;
+     unsigned int rest_frame_map_size;
+     bool frame_map_known;
++    /* One vb2 allocation can contain several firmware planes. */
++    bool single_buffer;
+     struct list_head buffer_queue;
+     struct list_head buffer_done_queue;
+     bool is_flushing;
+@@ -515,8 +517,11 @@
+                  enum mvx_direction dir,
+                  uint64_t *formats);
+ 
++bool mvx_session_single_buffer(unsigned int fourcc, unsigned int planes);
++
+ /**
+  * mvx_session_try_format() - Validate port format.
++ * @single_buffer: Use the standard contiguous layout for this trial.
+  * @session:    Pointer to session.
+  * @dir:    Which direction to get formats for.
+  * @format:    MVX format.
+@@ -530,6 +535,7 @@
+  * Return: 0 on success, else error code.
+  */
+ int mvx_session_try_format(struct mvx_session *session,
++               bool single_buffer,
+                enum mvx_direction dir,
+                enum mvx_format format,
+                unsigned int *width,
+@@ -1439,6 +1445,9 @@
+ int mvx_session_set_enc_inter_ipenalty_angular(struct mvx_session *session, int val);
+ int mvx_session_set_enc_inter_ipenalty_planar(struct mvx_session *session, int val);
+ int mvx_session_set_enc_inter_ipenalty_dc(struct mvx_session *session, int val);
++unsigned int mvx_mmap_limit(const struct mvx_session_port *port,
++                unsigned int count, const unsigned int *sizes);
++
+ /**
+  * mvx_session_update_buffer_count() - Update session port buffer max and min.
+  * @session:    Pointer to session.
+--- a/drivers/media/platform/cix/if/v4l2/mvx_v4l2_buffer.c
++++ b/drivers/media/platform/cix/if/v4l2/mvx_v4l2_buffer.c
+@@ -328,6 +328,46 @@
+            pixelformat == V4L2_PIX_FMT_P010;
+ }
+ 
++/* The firmware consumes component addresses, but vb2 owns one allocation.
++ * Never move chroma in an existing buffer on a source change.
++ */
++static int set_single_buffer(struct mvx_buffer *buf, struct vb2_buffer *vb,
++                 struct mvx_session_port *port)
++{
++    struct vb2_plane *p = &vb->planes[0];
++    unsigned int i, total = 0;
++
++    if (vb->num_planes != 1 || p->bytesused > p->length ||
++        p->data_offset > p->bytesused)
++        return -EINVAL;
++    buf->data_offset = p->data_offset;
++    if (!port->single_buffer || port->nplanes != buf->nplanes)
++        goto stale;
++
++    for (i = 0; i < buf->nplanes; i++) {
++        unsigned int len = buf->planes[i].length;
++
++        if (!len || len != port->size[i] || len > mvx_buffer_size(buf, i) ||
++            check_add_overflow(total, len, &total))
++            goto stale;
++    }
++    if (total > p->length - p->data_offset)
++        goto stale;
++    if (buf->dir == MVX_DIR_INPUT && p->bytesused &&
++        total > p->bytesused - p->data_offset)
++        return -EINVAL;
++    for (i = 0; i < buf->nplanes; i++) {
++        buf->planes[i].offset = 0;
++        buf->planes[i].filled = buf->dir == MVX_DIR_INPUT && p->bytesused ?
++                    buf->planes[i].length : 0;
++    }
++    return update_mvx_flags(buf, vb);
++
++stale:
++    buf->flags |= MVX_BUFFER_FRAME_NEED_REALLOC;
++    return -EAGAIN;
++}
++
+ /* Update mvx_buffer from mvx_v4l2_buffer */
+ static int update_mvx_buffer(struct mvx_v4l2_buffer *vbuf)
+ {
+@@ -338,8 +378,9 @@
+     int i;
+     int ret;
+ 
+-    if ((!session->dual_afbc_downscaled && vb2->num_planes != mvx_buf->nplanes) ||
+-        (session->dual_afbc_downscaled && vb2->num_planes > mvx_buf->nplanes)) {
++    if (!mvx_buf->single_buffer &&
++        ((!session->dual_afbc_downscaled && vb2->num_planes != mvx_buf->nplanes) ||
++         (session->dual_afbc_downscaled && vb2->num_planes > mvx_buf->nplanes))) {
+         MVX_LOG_PRINT(&mvx_log_if, MVX_LOG_WARNING,
+                   "VB2 and MVX buffers have different number of planes. vb2_planes=%u, mvx_planes=%u.",
+                   vb2->num_planes, mvx_buf->nplanes);
+@@ -357,6 +398,9 @@
+     }
+ #endif
+ 
++    if (mvx_buf->single_buffer)
++        return set_single_buffer(mvx_buf, vb2, vport->port);
++
+     for (i = 0; i < vb2->num_planes; i++) {
+         unsigned int offset = vb2->planes[i].data_offset;
+         unsigned int mmap_offset;
+@@ -406,6 +450,27 @@
+     struct mvx_session *session = &vport->vsession->session;
+     int i;
+ 
++    if (buf->single_buffer) {
++        u64 used = 0, start = buf->data_offset;
++
++        if (b->num_planes != 1)
++            return -EINVAL;
++        for (i = 0; i < buf->nplanes; ++i) {
++            struct mvx_buffer_plane *p = &buf->planes[i];
++
++            if (p->offset || p->filled > mvx_buffer_size(buf, i))
++                return -EINVAL;
++            if (p->filled)
++                used = start + p->filled;
++            start += p->length;
++        }
++        if (used > b->planes[0].length)
++            return -EINVAL;
++        b->planes[0].bytesused = used;
++        b->planes[0].data_offset = used ? buf->data_offset : 0;
++        return 0;
++    }
++
+     if ((!session->dual_afbc_downscaled && b->num_planes != buf->nplanes) ||
+         (session->dual_afbc_downscaled && b->num_planes > buf->nplanes)) {
+         MVX_LOG_PRINT(&mvx_log_if, MVX_LOG_WARNING,
+@@ -511,14 +576,27 @@
+                   unsigned int nplanes,
+                   struct sg_table **sgt)
+ {
++    struct mvx_session_port *port = &vsession->session.port[dir];
++    unsigned int i;
+     int ret;
+ 
++    if (port->single_buffer &&
++        (nplanes != 1 || port->nplanes < 2 || port->nplanes > MVX_BUFFER_NPLANES))
++        return -EINVAL;
++
+     ret = mvx_buffer_construct(&vbuf->buf, vsession->ext->dev,
+                    &vsession->session.mmu, dir,
+                    nplanes, sgt);
+     if (ret != 0)
+         return ret;
+ 
++    if (port->single_buffer) {
++        vbuf->buf.single_buffer = true;
++        vbuf->buf.nplanes = port->nplanes;
++        for (i = 0; i < port->nplanes; i++)
++            vbuf->buf.planes[i].length = port->size[i];
++    }
++
+     if (IS_ENABLED(CONFIG_DEBUG_FS)) {
+         struct mvx_v4l2_port *vport = &vsession->port[dir];
+ 
+--- a/drivers/media/platform/cix/if/v4l2/mvx_v4l2_fops.c
++++ b/drivers/media/platform/cix/if/v4l2/mvx_v4l2_fops.c
+@@ -87,6 +87,11 @@
+     (void)mvx_v4l2_vidioc_s_fmt_vid_out(file, NULL, &fmt);
+ 
+     fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
++    if (!ctx->is_encoder) {
++        /* A Main10 stream then promotes to standard P010, not M010. */
++        fmt.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_NV12;
++        fmt.fmt.pix_mp.num_planes = 1;
++    }
+     (void)mvx_v4l2_vidioc_s_fmt_vid_cap(file, NULL, &fmt);
+ 
+     if (!ctx->is_jpeg) {
+--- a/drivers/media/platform/cix/if/v4l2/mvx_v4l2_vidioc.c
++++ b/drivers/media/platform/cix/if/v4l2/mvx_v4l2_vidioc.c
+@@ -74,7 +74,7 @@
+               struct v4l2_pix_format_mplane *pix,
+               unsigned int *stride,
+               unsigned int *size,
+-              bool interlaced)
++              bool interlaced, bool single_buffer)
+ {
+     struct mvx_session_format_map *map;
+     unsigned int field;
+@@ -118,6 +118,15 @@
+         memset(p->reserved, 0, sizeof(p->reserved));
+         p->field = interlaced ? field : V4L2_FIELD_NONE;
+ 
++        if (single_buffer) {
++            p->num_planes = 1;
++            memset(p->plane_fmt, 0, sizeof(p->plane_fmt));
++            p->plane_fmt[0].bytesperline = stride[0];
++            for (i = 0; i < pix->num_planes; ++i)
++                p->plane_fmt[0].sizeimage += size[i];
++            break;
++        }
++
+         for (i = 0; i < pix->num_planes; i++) {
+             p->plane_fmt[i].bytesperline = stride[i];
+             p->plane_fmt[i].sizeimage = size[i];
+@@ -300,6 +309,7 @@
+     struct mvx_v4l2_session *vsession = vport->vsession;
+     struct mvx_session *session = &vsession->session;
+     unsigned int i, port_format_bpp, display_size_format_bpp;
++    unsigned int allocated = *plane_cnt ? port->buffer_allocated : 0;
+ 
+     /*
+      * If the output frame resolution is not known, then there is no need
+@@ -311,17 +321,6 @@
+         (port->width == 0 || port->height == 0))
+         *buf_cnt = 1;
+ 
+-    /* CREATE_BUFS may extend a pool. Imported slots consume no VA yet. */
+-    if (vport->dir == MVX_DIR_OUTPUT && !session->is_encoder &&
+-        mvx_is_frame(port->format) && !mvx_is_afbc(port->format) &&
+-        q->memory == VB2_MEMORY_MMAP && port->buffer_max) {
+-        unsigned int allocated = *plane_cnt ? port->buffer_allocated : 0;
+-
+-        if (allocated >= port->buffer_max)
+-            return -ENOSPC;
+-        *buf_cnt = min(*buf_cnt, port->buffer_max - allocated);
+-    }
+-
+     /*
+      * Chromium requests 2 buffers for OUTPUT queue when decoding VP8, VP9
+      * and AV1, but this is not enough for decoding. Enforce minimum of 8.
+@@ -354,6 +353,29 @@
+         alloc_devs[i] = session->dev;
+     }
+ 
++    if (port->single_buffer) {
++        /* Include display-size and seamless allocation padding. */
++        for (i = 1; i < port->nplanes; ++i) {
++            if (check_add_overflow(plane_size[0], plane_size[i], &plane_size[0]))
++                return -EOVERFLOW;
++            plane_size[i] = 0;
++        }
++        *plane_cnt = 1;
++    }
++
++    /* Count actual padded allocations, including CREATE_BUFS extensions.
++     * Imported slots consume no frame VA until the application uses them.
++     */
++    if (vport->dir == MVX_DIR_OUTPUT && !session->is_encoder &&
++        mvx_is_frame(port->format) && !mvx_is_afbc(port->format) &&
++        q->memory == VB2_MEMORY_MMAP) {
++        unsigned int limit = mvx_mmap_limit(port, *plane_cnt, plane_size);
++
++        if (allocated >= limit || limit < port->buffer_min)
++            return -ENOSPC;
++        *buf_cnt = min(*buf_cnt, limit - allocated);
++    }
++
+     MVX_SESSION_VERBOSE(session,
+                 "queue_setup. vsession=%px, vport=%px, vb2_queue=%px, dir=%d, format=0x%x, width=%u, height=%u, nplanes=%u, plane_size=[%u, %u, %u]",
+                 vsession, vport, q, vport->dir, port->format,
+@@ -898,7 +920,7 @@
+         mvx_v4l2_copy_color_desc(&vport->pix_mp, &vsession->port[MVX_DIR_INPUT].pix_mp);
+ 
+     to_v4l2_format(f, f->type, &vport->pix_mp, port->stride, port->size,
+-               port->interlaced);
++               port->interlaced, port->single_buffer);
+ 
+     mutex_unlock(&vsession->mutex);
+ 
+@@ -967,7 +989,7 @@
+         mvx_v4l2_copy_color_desc(&pix_mp, &vsession->port[MVX_DIR_INPUT].pix_mp);
+ 
+     /* Convert V4L2 multi planar pixel format to format. */
+-    ret = to_v4l2_format(f, f->type, &pix_mp, stride, size, interlaced);
++    ret = to_v4l2_format(f, f->type, &pix_mp, stride, size, interlaced, port->single_buffer);
+     if (ret != 0)
+         goto unlock_mutex;
+ 
+@@ -1016,6 +1038,7 @@
+     enum mvx_format format;
+     unsigned int stride[MVX_BUFFER_NPLANES] = {0};
+     unsigned int size[MVX_BUFFER_NPLANES] = { 0 };
++    bool single_buffer;
+     bool interlaced = false;
+     int ret;
+ 
+@@ -1028,7 +1051,8 @@
+     if (ret != 0)
+         goto unlock_mutex;
+ 
+-    ret = mvx_session_try_format(&vsession->session, dir, format,
++    single_buffer = mvx_session_single_buffer(pix.pixelformat, pix.num_planes);
++    ret = mvx_session_try_format(&vsession->session, single_buffer, dir, format,
+                      &pix.width, &pix.height, &pix.num_planes,
+                      stride, size, &interlaced);
+     if (ret != 0)
+@@ -1040,7 +1064,7 @@
+     if (dir == MVX_DIR_OUTPUT && vsession->ext->is_encoder)
+         mvx_v4l2_copy_color_desc(&pix, &vsession->port[MVX_DIR_INPUT].pix_mp);
+ 
+-    ret = to_v4l2_format(f, f->type, &pix, stride, size, interlaced);
++    ret = to_v4l2_format(f, f->type, &pix, stride, size, interlaced, single_buffer);
+     if (ret != 0)
+         goto unlock_mutex;
+ 

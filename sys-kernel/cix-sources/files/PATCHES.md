@@ -782,6 +782,14 @@ and [O6N tests](https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14
 are downstream evidence. The decoder limits MMAP pools to leave room
 for firmware allocations. DMA-BUF import slots retain their own limits.
 
+For NV12, NV21, YUV420 and P010 request zero or one memory plane for a
+single buffer. The chroma follows the full luma allocation. Prefer explicit
+NV12M, NV21M, YUV420M or the CIX M010 for separate planes. Explicit
+two- or three-plane requests with the old CIX FourCCs remain supported.
+Check the returned format, pitches, buffer count and sizes after every
+source change. If streaming with sufficient compatible buffers, resume
+with DEC_CMD_START. Otherwise restart CAPTURE with a new pool.
+
 <details>
 <summary>Patch files and applicability</summary>
 
@@ -812,6 +820,8 @@ for firmware allocations. DMA-BUF import slots retain their own limits.
 | 7.4 | `7.4.x/71180-cix-mvx-validate-capture-layout-and-restore-full-crop.patch` | — |
 | 6.18 | `6.18.x/71185-cix-mvx-negotiate-unknown-size-vp8-and-mmap-limits.patch` | — |
 | 7.4 | `7.4.x/71185-cix-mvx-negotiate-unknown-size-vp8-and-mmap-limits.patch` | — |
+| 6.18 | `6.18.x/71190-cix-mvx-support-single-buffer-yuv420-and-p010.patch` | — |
+| 7.4 | `7.4.x/71190-cix-mvx-support-single-buffer-yuv420-and-p010.patch` | — |
 
 </details>
 
