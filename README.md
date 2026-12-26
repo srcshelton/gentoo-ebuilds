@@ -66,6 +66,7 @@ Investigate extracting `PARALLEL_MEMORY_MIN` handling to a new eclass ...
 * sys-fs/btrfs-progs
 * sys-libs/libcap
 * sys-libs/liburing
+* sys-libs/mtdev
 
 # Fixes for compiling prefix packages on macOS 10.13 (High Sierra) and later
 
