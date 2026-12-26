@@ -1,0 +1,141 @@
+From 4ce2a7e970ae84bc8cd61582f6bbc3cea5a7bbe3 Mon Sep 17 00:00:00 2001
+From: "osman.yagci" <osmnyagc@gmail.com>
+Date: Fri, 16 Oct 2026 08:58:06 +0300
+Subject: [PATCH] util/u_trace: only create the queue when traces need
+ processing
+
+u_trace_context_init() creates the trace queue for every context, which
+is a thread, a mutex and two condition variables, even when no trace is
+enabled. Drivers that flush unconditionally then queue a flush per batch
+to that thread for nothing.
+
+Create the queue only when a trace needs processing. If tracing starts
+later (perfetto), u_trace_context_process() creates the queue on the
+context's own thread, instead of u_trace_perfetto_start() creating it
+from another thread while the context may be using it. u_trace_flush()
+drops a flush right away when nothing needs processing and the trace has
+no points, unless its data still has to go through the queue.
+u_trace_context_fini() no longer returns early, so pending flushes are
+still freed.
+
+Tested with util_tests, including a new case for a context with nothing
+traced; the perfetto path was not run.
+
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45281>
+Backported to 26.3.2, retaining this branch's flush fence initialization.
+
+diff --git a/src/util/perf/u_trace.c b/src/util/perf/u_trace.c
+index 2dbd010..2a6d3eb 100644
+--- a/src/util/perf/u_trace.c
++++ b/src/util/perf/u_trace.c
+@@ -725,11 +725,13 @@ u_trace_context_init(struct u_trace_context *utctx,
+    if (_u_trace_perfetto_count > 0)
+       utctx->enabled_traces |= U_TRACE_TYPE_PERFETTO_ACTIVE;
+ 
+-   queue_init(utctx);
++   if (u_trace_should_process(utctx))
++      queue_init(utctx);
+ 
+    simple_mtx_unlock(&ctx_list_mutex);
+ #else
+-   queue_init(utctx);
++   if (u_trace_should_process(utctx))
++      queue_init(utctx);
+ #endif
+ 
+    if (!(p_atomic_read_relaxed(&utctx->enabled_traces) &
+@@ -779,10 +781,10 @@ u_trace_context_fini(struct u_trace_context *utctx)
+ 
+    free (utctx->dummy_indirect_data);
+ 
+-   if (!utctx->queue.jobs)
+-      return;
+-   util_queue_finish(&utctx->queue);
+-   util_queue_destroy(&utctx->queue);
++   if (util_queue_is_initialized(&utctx->queue)) {
++      util_queue_finish(&utctx->queue);
++      util_queue_destroy(&utctx->queue);
++   }
+    util_dynarray_foreach(&utctx->flushed_traces, struct u_trace_flush *, flush) {
+       u_trace_flush_destroy(*flush);
+    }
+@@ -795,8 +797,10 @@ u_trace_perfetto_start(void)
+ {
+    simple_mtx_lock(&ctx_list_mutex);
+ 
++   /* A context created with nothing to trace has no queue yet;
++    * u_trace_context_process() creates it on the context's own thread.
++    */
+    list_for_each_entry (struct u_trace_context, utctx, &ctx_list, node) {
+-      queue_init(utctx);
+       p_atomic_set(&utctx->enabled_traces,
+                    utctx->enabled_traces | U_TRACE_TYPE_PERFETTO_ACTIVE);
+    }
+@@ -1082,6 +1086,18 @@ u_trace_context_process(struct u_trace_context *utctx, bool eof)
+    if (!util_dynarray_num_elements(&utctx->flushed_traces, struct u_trace_flush *))
+       return;
+ 
++   /* There are flushes to process: create the queue now if the context
++    * was created with nothing to trace.
++    */
++   queue_init(utctx);
++
++   if (!util_queue_is_initialized(&utctx->queue)) {
++      util_dynarray_foreach(&utctx->flushed_traces, struct u_trace_flush *, flush)
++         u_trace_flush_destroy(*flush);
++      util_dynarray_clear(&utctx->flushed_traces);
++      return;
++   }
++
+    struct u_trace_flush *last =
+       *util_dynarray_last_ptr(&utctx->flushed_traces, struct u_trace_flush *);
+    last->eof = eof;
+@@ -1374,6 +1390,19 @@ u_trace_flush(struct u_trace *ut,
+               uint32_t frame_nr,
+               bool free_data)
+ {
++   struct u_trace_context *utctx = ut->utctx;
++
++   if (!u_trace_should_process(utctx) && !u_trace_has_points(ut) &&
++       (!free_data ||
++        (!util_queue_is_initialized(&utctx->queue) &&
++         !util_dynarray_num_elements(&utctx->flushed_traces,
++                                     struct u_trace_flush *)))) {
++      if (free_data && utctx->delete_flush_data)
++         utctx->delete_flush_data(utctx, flush_data);
++      u_trace_fini(ut);
++      u_trace_init(ut, utctx);
++      return;
++   }
+ 
+    struct u_trace_flush *flush = calloc(1, sizeof(struct u_trace_flush));
+    util_queue_fence_init(&flush->fence);
+diff --git a/src/util/tests/perf/u_trace_test.cpp b/src/util/tests/perf/u_trace_test.cpp
+index 9d15283..1c658b8 100644
+--- a/src/util/tests/perf/u_trace_test.cpp
++++ b/src/util/tests/perf/u_trace_test.cpp
+@@ -167,6 +167,24 @@ TEST_F(UtilPerfTraceTest, Multithread)
+    EXPECT_EQ(newlines, 2 * NUM_DEBUG_TEST_THREAD) << out;
+ }
+ 
++TEST_F(UtilPerfTraceTest, DisabledHasNoQueue)
++{
++   os_set_option("MESA_GPU_TRACES", NULL, true);
++
++   struct u_trace_context ctx;
++   init_context(&ctx);
++   EXPECT_FALSE(util_queue_is_initialized(&ctx.queue));
++
++   struct u_trace ut;
++   u_trace_init(&ut, &ctx);
++   u_trace_flush(&ut, NULL, 0, false);
++   u_trace_fini(&ut);
++   u_trace_context_process(&ctx, true);
++   EXPECT_FALSE(util_queue_is_initialized(&ctx.queue));
++
++   u_trace_context_fini(&ctx);
++}
++
+ TEST_F(UtilPerfTraceTest, EndOfFrameOnce)
+ {
+    os_set_option("MESA_GPU_TRACEFILE", trace_file_path, true);
