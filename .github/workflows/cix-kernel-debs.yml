@@ -1260,7 +1260,7 @@ jobs:
                 | xargs -r md5sum > DEBIAN/md5sums
             )
 
-            dpkg-deb -b "${package_root}" "${image_deb}"
+            dpkg-deb --root-owner-group -b "${package_root}" "${image_deb}"
             rm -rf "${package_root}"
           done
 

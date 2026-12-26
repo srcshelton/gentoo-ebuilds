@@ -138,6 +138,7 @@ class PackageTests(unittest.TestCase):
                    BOARD_PROFILE="o6-acpi", KERNEL_EBUILD=str(ebuild))
         repack_command = ["bash", "-euc", 'image_debs=("$1")\n' + repackage, "bash", deb]
         subprocess.run(repack_command, env=env, check=True, capture_output=True)
+        ASSEMBLE.check_ownership(deb)
         installed = self.work / "repacked"
         subprocess.run(["dpkg-deb", "-R", deb, installed], check=True, capture_output=True)
         self.assertEqual((installed / "DEBIAN/postinst").read_text(), postinst)
@@ -335,6 +336,22 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(len(list(output.glob("linux-headers-*-ssdt_*.deb"))), 2)
         self.assertEqual(len(list(output.glob("linux-image-*-ssdt_*.deb"))), 2)
         self.assertFalse(any("7.2.15" in deb.name for deb in output.glob("*.deb")))
+
+    def test_reject_runner_ownership_even_when_testing_as_root(self):
+        # Extraction as an unprivileged user loses the archive's numeric IDs.
+        (self.work / "debian-binary").write_text("2.0\n")
+        (self.work / "control").write_text("Package: linux-image-test\n")
+        (self.work / "boot").mkdir()
+        for uid, gid in ((1001, 0), (0, 1001)):
+            with self.subTest(uid=uid, gid=gid):
+                for name, entry, owner, group in (("control.tar", "control", uid, 0),
+                                                  ("data.tar", "boot", 0, gid)):
+                    subprocess.run(["tar", "--numeric-owner", f"--owner={owner}", f"--group={group}",
+                                    "-cf", name, entry], cwd=self.work, check=True)
+                subprocess.run(["ar", "rc", "bad.deb", "debian-binary", "control.tar", "data.tar"],
+                               cwd=self.work, check=True)
+                with self.assertRaisesRegex(ValueError, f"owned by {uid}:{gid}"):
+                    ASSEMBLE.check_ownership(self.work / "bad.deb")
 
     def test_reject_different_userspace_payload(self):
         matrix = self.matrix()

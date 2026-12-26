@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import tarfile
 
 
 def run(*args: str | Path) -> str:
@@ -68,6 +69,23 @@ def inventory(root: Path, *, active_only: bool = False) -> dict[str, tuple]:
                 continue
             result[key] = signature(path)
     return result
+
+
+def check_ownership(deb: Path) -> None:
+    """Check numeric tar owners before distribution, including pass-through images."""
+    for flag in ("--ctrl-tarfile", "--fsys-tarfile"):
+        cmd = ["dpkg-deb", flag, str(deb)]
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
+            with tarfile.open(fileobj=proc.stdout, mode="r|", bufsize=256 * 1024) as archive:
+                for member in archive:
+                    if (member.uid, member.gid) != (0, 0):
+                        raise ValueError(f"{deb.name} {flag}: {member.name} owned by "
+                                         f"{member.uid}:{member.gid}, expected 0:0")
+            # Drain trailing tar blocks and check the decompressor's exit status.
+            while proc.stdout.read(65536):
+                pass
+            if proc.wait():
+                raise subprocess.CalledProcessError(proc.returncode, cmd)
 
 
 def build_package(root: Path, output: Path) -> Path:
@@ -274,6 +292,8 @@ def assemble(inputs: Path, output: Path, work: Path, matrix: dict) -> dict:
         write_control(canonical_libc, fields)
         build_package(canonical_libc, output)
         report[version]["libc_variants_verified"] = len(rows)
+    for deb in sorted(output.glob("*.deb")):
+        check_ownership(deb)
     (output / "package-sharing.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report
 
