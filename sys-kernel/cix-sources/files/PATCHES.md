@@ -780,7 +780,9 @@ dimensions. Sky1 VP8 decoding advertises up to 4096×4096, with the old
 2048×2048 encoder limit. The [VP8 measurements](https://github.com/cixtech/cix_opensource__vpu_driver/issues/5)
 and [O6N tests](https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb293e839ca621c967/docs/vpu-results.md)
 are downstream evidence. The decoder limits MMAP pools to leave room
-for firmware allocations. DMA-BUF import slots retain their own limits.
+for firmware allocations. If the sequence budget cannot fit the minimum
+number of padded frames, MMAP allocation fails with `ENOSPC`. DMA-BUF
+import slots retain their own limits.
 
 For NV12, NV21, YUV420 and P010 request zero or one memory plane for a
 single buffer. The chroma follows the full luma allocation. Prefer explicit
@@ -844,6 +846,8 @@ incompatible layouts with STREAMOFF and a new CAPTURE pool.
 | 7.4 | `7.4.x/71200-cix-mvx-fence-firmware-before-returning-buffers.patch` | — |
 | 6.18 | `6.18.x/71205-cix-mvx-drain-active-decoder-source-changes.patch` | — |
 | 7.4 | `7.4.x/71205-cix-mvx-drain-active-decoder-source-changes.patch` | — |
+| 6.18 | `6.18.x/71210-cix-mvx-reject-impossible-decoder-mmap-pools.patch` | — |
+| 7.4 | `7.4.x/71210-cix-mvx-reject-impossible-decoder-mmap-pools.patch` | — |
 
 </details>
 
