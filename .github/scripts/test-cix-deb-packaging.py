@@ -305,6 +305,31 @@ class PackageTests(unittest.TestCase):
     def assemble(self, inputs, matrix):
         return ASSEMBLE.assemble(inputs, self.work / "output", self.work / "assembly", matrix)
 
+    def test_headers_omit_only_the_orphan_kernel_doc_link(self):
+        row = self.matrix()["include"][0]
+        variants = ("orphan", "linked", "regular")
+        self.make_inputs({"include": [dict(row, board_package=v) for v in variants]})
+        roots = [self.work / f"root-{i}-headers" for i in range(len(variants))]
+
+        def doc(root, variant):
+            return root / "usr/src" / f"linux-headers-{row['pv']}-cix-{variant}" / "scripts/kernel-doc"
+
+        for i, name in enumerate(("orphan", "linked")):
+            doc(roots[i], name).symlink_to("../tools/docs/kernel-doc")
+        doc(roots[1], "linked").resolve().parent.mkdir(parents=True)
+        doc(roots[1], "linked").write_text("# linked\n")
+        doc(roots[2], "regular").write_text("# script\n")
+        output = self.work / "out"
+        output.mkdir()
+        ASSEMBLE.split_headers(roots, row["pv"], row["deb_version"], output)
+        installed = self.work / "installed"
+        for deb in output.glob("*.deb"):
+            ASSEMBLE.run("dpkg-deb", "-x", deb, installed)
+        self.assertFalse(os.path.lexists(doc(installed, "orphan")))
+        self.assertTrue(doc(installed, "linked").is_symlink())
+        self.assertEqual(doc(installed, "linked").read_text(), "# linked\n")
+        self.assertEqual(doc(installed, "regular").read_text(), "# script\n")
+
     def test_real_packages_reconstruct_every_original_headers_tree(self):
         matrix = self.matrix()
         inputs = self.make_inputs(matrix)

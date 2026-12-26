@@ -114,7 +114,7 @@ def build_package(root: Path, output: Path) -> Path:
 
 
 def split_headers(roots: list[Path], pv: str, version: str, output: Path) -> dict:
-    """Keep every original path, replacing shared regular files with relative symlinks."""
+    """Share identical regular files while preserving the external module build tree."""
     common_name = f"linux-headers-{pv}-cix-common"
     common = roots[0].parent / "common"
     common.mkdir()
@@ -132,6 +132,12 @@ def split_headers(roots: list[Path], pv: str, version: str, output: Path) -> dic
         link = root / "lib/modules" / release / "build"
         if not link.is_symlink() or os.readlink(link) != f"/usr/src/{fields['Package']}":
             raise ValueError(f"unexpected module build link: {link}")
+        # Linux 7.4 install-extmod-build copies the compatibility link but
+        # omits tools/docs. External modules do not use in-tree doc checks.
+        doc = tree / "scripts/kernel-doc"
+        if (doc.is_symlink() and os.readlink(doc) == "../tools/docs/kernel-doc"
+                and not doc.exists() and not doc.parent.is_symlink()):
+            doc.unlink()
         trees.append(tree)
         originals.append(inventory(root))
         snapshots.append(inventory(tree))
