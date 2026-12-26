@@ -513,6 +513,7 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/71185-cix-mvx-negotiate-unknown-size-vp8-and-mmap-limits.patch
 		"${FILESDIR}"/6.18.x/71190-cix-mvx-support-single-buffer-yuv420-and-p010.patch
 		"${FILESDIR}"/6.18.x/71195-cix-mvx-defer-encoder-stop-during-firmware-load.patch
+		"${FILESDIR}"/6.18.x/71200-cix-mvx-fence-firmware-before-returning-buffers.patch
 		"${FILESDIR}"/6.18.x/71500-misc-armchina-npu-import-sky1-driver.patch
 		"${FILESDIR}"/71510-misc-armchina-npu-harden-raw-register-io.patch
 		"${FILESDIR}"/71520-misc-armchina-npu-restrict-to-cix-sky1-v3.patch

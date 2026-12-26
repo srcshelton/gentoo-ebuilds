@@ -795,6 +795,11 @@ codec firmware loads. The driver defers an encoder STOP received during
 startup until it has submitted the queued frames and capture buffers.
 This avoids returning an empty final buffer before encoding starts.
 
+STREAMOFF checks the firmware flush and outstanding buffer count.
+A failed flush terminates the session before handing buffers back.
+If hardware never acknowledges termination, teardown can remain blocked
+to keep the DMA mappings alive. No automatic device reset is attempted.
+
 <details>
 <summary>Patch files and applicability</summary>
 
@@ -829,6 +834,8 @@ This avoids returning an empty final buffer before encoding starts.
 | 7.4 | `7.4.x/71190-cix-mvx-support-single-buffer-yuv420-and-p010.patch` | — |
 | 6.18 | `6.18.x/71195-cix-mvx-defer-encoder-stop-during-firmware-load.patch` | — |
 | 7.4 | `7.4.x/71195-cix-mvx-defer-encoder-stop-during-firmware-load.patch` | — |
+| 6.18 | `6.18.x/71200-cix-mvx-fence-firmware-before-returning-buffers.patch` | — |
+| 7.4 | `7.4.x/71200-cix-mvx-fence-firmware-before-returning-buffers.patch` | — |
 
 </details>
 
