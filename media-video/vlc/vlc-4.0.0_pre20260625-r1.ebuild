@@ -259,7 +259,10 @@ pkg_setup() {
 }
 
 src_prepare() {
-	use gstreamer && PATCHES+=( "${FILESDIR}"/${P}-gstdecode.patch )
+	use gstreamer && PATCHES+=(
+		"${FILESDIR}"/${P}-gstdecode.patch
+		"${FILESDIR}"/${P}-gst-drain.patch
+	)
 	default
 
 	# bug 608256
