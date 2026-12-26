@@ -192,7 +192,7 @@ insufficient to boot a particular root filesystem.
 
 Keep the existing Gentoo userspace headers provider when changing kernels.
 External modules use your configured kernel build tree. Applications needing
-the CIX SOF topology tokens can use `sys-kernel/cix-headers-7.1-r1`.
+the CIX SOF topology tokens can use `sys-kernel/cix-headers-7.1`.
 You can also export a private copy from the prepared 7.4 tree with
 `make ARCH=arm64 headers_install INSTALL_HDR_PATH=/path/to/private-headers`.
 
