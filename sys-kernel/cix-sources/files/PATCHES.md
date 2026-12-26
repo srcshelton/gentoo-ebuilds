@@ -762,6 +762,19 @@ streams and asynchronous firmware errors. Busy scheduler mappings
 survive a failed suspend. The private RRC-DQP controls remain outside
 the supported userspace ABI.
 
+On the maintained lines, full-frame decoder selection keeps all visible
+columns, including at widths such as 854. Applications can request extra
+pitch in `bytesperline`. A trial format does not change the pitch of an
+existing allocation. After a source change, check each returned stride,
+plane count and size before reusing buffers. A decoder crop that changes
+the layout requires releasing the capture buffers first.
+
+The [O6N tests](https://github.com/matsta10/orion-o6n-linux/tree/6a9ee49d72f7a6886ce245c529e473b019abf9ec/vpu)
+and [Robert Gonciarz’s VPU work](https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/c7437fe5c6631396313e063f81d2eff306e089f0/media-video/cix-vpu-driver/files)
+informed these changes. CIX VA-API expects separate luma and chroma
+descriptors for NV12. Changing that convention unconditionally breaks
+existing clients. Check the negotiated plane count even for P010.
+
 <details>
 <summary>Patch files and applicability</summary>
 
@@ -788,6 +801,8 @@ the supported userspace ABI.
 | 6.18 | `6.18.x/71170-cix-mvx-reject-unsafe-suspend-and-pm-faults.patch` | — |
 | 7.3.10, 7.4.0 | `71170-cix-mvx-reject-unsafe-suspend-and-pm-faults.patch` | — |
 | 6.18 | `6.18.x/71175-cix-mvx-map-only-firmware-text-pages.patch` | — |
+| 6.18 | `6.18.x/71180-cix-mvx-validate-capture-layout-and-restore-full-crop.patch` | — |
+| 7.4 | `7.4.x/71180-cix-mvx-validate-capture-layout-and-restore-full-crop.patch` | — |
 
 </details>
 

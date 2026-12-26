@@ -520,6 +520,7 @@ src_prepare() {
 		"${FILESDIR}"/71150-cix-mvx-fix-single-planar-dmabuf-capture.patch
 		"${FILESDIR}"/71160-cix-mvx-harden-fault-and-lifecycle-recovery.patch
 		"${FILESDIR}"/71170-cix-mvx-reject-unsafe-suspend-and-pm-faults.patch
+		"${FILESDIR}"/7.4.x/71180-cix-mvx-validate-capture-layout-and-restore-full-crop.patch
 		"${FILESDIR}"/7.4.x/71500-misc-armchina-npu-import-sky1-driver.patch
 		"${FILESDIR}"/71510-misc-armchina-npu-harden-raw-register-io.patch
 		"${FILESDIR}"/71520-misc-armchina-npu-restrict-to-cix-sky1-v3.patch
