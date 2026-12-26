@@ -1,0 +1,213 @@
+diff --git a/drivers/misc/armchina-npu/aipu.c b/drivers/misc/armchina-npu/aipu.c
+index 42edb0041de9a4eeb55915e124bd8282ff4ef6f1..eda26e8f74e13c49e2df6a38657dcb4be9c089fa 100644
+--- a/drivers/misc/armchina-npu/aipu.c
++++ b/drivers/misc/armchina-npu/aipu.c
+@@ -121,6 +121,11 @@ static int aipu_open(struct inode *inode, struct file *filp)
+ 
+ 	if (!priv)
+ 		return -ENODEV;
++	/* One opener for the entire lifetime of this lab instance. */
++	if (test_and_set_bit(0, &priv->trial_claimed)) {
++		aipu_priv_put(priv);
++		return -EBUSY;
++	}
+ 	ctx = aipu_file_ctx_alloc(priv, &aipu_file_ops, THIS_MODULE);
+ 	if (IS_ERR(ctx)) {
+ 		ret = PTR_ERR(ctx);
+@@ -227,6 +232,20 @@ static long aipu_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+ 		return -ENOTTY;
+ 	}
+ 
++	/* The direct one-shot client needs no debug, sharing or cache controls. */
++	switch (cmd) {
++	case AIPU_IOCTL_QUERY_CAP:
++	case AIPU_IOCTL_QUERY_PARTITION_CAP:
++	case AIPU_IOCTL_REQ_BUF:
++	case AIPU_P1_IOCTL_FREE_BUF:
++	case AIPU_IOCTL_ALLOC_GRID_ID:
++	case AIPU_P1_IOCTL_SCHEDULE_JOB:
++	case AIPU_IOCTL_QUERY_STATUS:
++		break;
++	default:
++		return -EOPNOTSUPP;
++	}
++
+ 	abi_bit = aipu_ioctl_abi_bit(cmd);
+ 	if (abi_bit >= 0)
+ 		aipu_note_ioctl_abi(aipu, filp, abi_bit, cmd);
+@@ -268,22 +287,12 @@ static long aipu_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+ 		if (!copy_from_user(&buf_req, (struct aipu_buf_request __user *)arg,
+ 				    sizeof(buf_req))) {
+ 			memset(&buf_req.desc, 0, sizeof(buf_req.desc));
+-			if (buf_req.alloc_mode > AIPU_DMA_BUF_MALLOC_BOTH) {
++			if (buf_req.alloc_mode != AIPU_DMA_BUF_MALLOC_DEFAULT ||
++			    buf_req.asid || buf_req.exec_id || buf_req.reserve_iova_size ||
++			    buf_req.region != AIPU_MEM_REGION_TYPE_MEMORY) {
+ 				ret = -EOPNOTSUPP;
+ 				break;
+ 			}
+-			if (buf_req.alloc_mode == AIPU_DMA_BUF_MALLOC_IOVA ||
+-			    buf_req.alloc_mode == AIPU_DMA_BUF_MALLOC_BOTH) {
+-				ret = aipu_job_manager_alloc_exec_id(manager,
+-								     &buf_req.exec_id);
+-				if (ret)
+-					break;
+-			} else if (buf_req.alloc_mode == AIPU_DMA_BUF_MALLOC_DEFAULT) {
+-				buf_req.exec_id = 0;
+-			} else if (!buf_req.exec_id) {
+-				ret = -EINVAL;
+-				break;
+-			}
+ 			ret = aipu_alloc_dma_iova_phy(&aipu->mm, &buf_req, filp);
+ 			if (!ret && copy_to_user((struct aipu_buf_request __user *)arg,
+ 						 &buf_req, sizeof(buf_req))) {
+diff --git a/drivers/misc/armchina-npu/aipu_mm.c b/drivers/misc/armchina-npu/aipu_mm.c
+index 59e0e468783367864ac92f9058da726083c180f5..6ef600d3fec374156d0eb307ef8976d29bd36544 100644
+--- a/drivers/misc/armchina-npu/aipu_mm.c
++++ b/drivers/misc/armchina-npu/aipu_mm.c
+@@ -1602,6 +1602,10 @@ static int aipu_mm_alloc_from_iova_pools(struct aipu_memory_manager *mm,
+ 	alignment = (u64)buf_req->align_in_page << PAGE_SHIFT;
+ 
+ 	mutex_lock(&mm->lock);
++	if (owner && mm->trial_sealed) {
++		mutex_unlock(&mm->lock);
++		return -EBUSY;
++	}
+ 	switch (buf_req->alloc_mode) {
+ 	case AIPU_DMA_BUF_MALLOC_DEFAULT:
+ 		if (buf_req->exec_id || buf_req->reserve_iova_size) {
+@@ -2685,7 +2689,7 @@ int aipu_mm_mmap_buf(struct aipu_memory_manager *mm, struct vm_area_struct *vma,
+ 		goto unlock;
+ 	}
+ 
+-	if (reg->rebinding || reg->device_owned) {
++	if (mm->trial_sealed || reg->rebinding || reg->device_owned) {
+ 		ret = -EBUSY;
+ 		goto unlock;
+ 	}
+diff --git a/drivers/misc/armchina-npu/aipu_mm.h b/drivers/misc/armchina-npu/aipu_mm.h
+index a4d9ed545270791e210d8e4b7e42e49fa6dc3816..0c19568e5d6a51c843e6fc4a538cbcfa3a63e8af 100644
+--- a/drivers/misc/armchina-npu/aipu_mm.h
++++ b/drivers/misc/armchina-npu/aipu_mm.h
+@@ -286,6 +286,7 @@ struct aipu_sram_disable_per_fd {
+  * @iova_arenas_ready: all four IOVA pools were reserved successfully
+  */
+ struct aipu_memory_manager {
++	bool trial_sealed; /* lock protects admission against mmap and allocation */
+ 	int version;
+ 	bool has_iommu;
+ 	bool page_backed;
+diff --git a/drivers/misc/armchina-npu/aipu_partition.h b/drivers/misc/armchina-npu/aipu_partition.h
+index 07b74b6e3ae6af1cb8c774101c4ae916b894c76b..4282f6deded51a4f93f1ca24b8e420be16f4ced3 100644
+--- a/drivers/misc/armchina-npu/aipu_partition.h
++++ b/drivers/misc/armchina-npu/aipu_partition.h
+@@ -41,6 +41,8 @@ struct aipu_priv;
+  * @enable_core_cnt:      enable cores (the number is core_cnt) in a cluster (v3 only)
+  */
+ struct aipu_operations {
++	/* Qualification only. No hardware provider until the X2 contract is known. */
++	bool (*dma_drained)(struct aipu_partition *part);
+ 	int (*get_config)(struct aipu_partition *aipu);
+ 	void (*enable_interrupt)(struct aipu_partition *aipu, bool en_tec_intr);
+ 	void (*disable_interrupt)(struct aipu_partition *aipu);
+diff --git a/drivers/misc/armchina-npu/aipu_priv.h b/drivers/misc/armchina-npu/aipu_priv.h
+index 786fa66573864518a65aa23258113bc0e9d10a92..e89bc9385d8a628c3ee89ac31bc8274afe814315 100644
+--- a/drivers/misc/armchina-npu/aipu_priv.h
++++ b/drivers/misc/armchina-npu/aipu_priv.h
+@@ -63,6 +63,7 @@ struct aipu_priv_operations {
+  * @io_lock:	   lock between rest/abort and io opertion
+  */
+ struct aipu_priv {
++	unsigned long trial_claimed;
+ 	int version;
+ 	int revision;
+ 	u32 partition_cnt;
+diff --git a/drivers/misc/armchina-npu/zhouyi/v3.c b/drivers/misc/armchina-npu/zhouyi/v3.c
+index 2472a0dcaec6f26b8d5acfee622eb57dbbd6cb0f..5a05bf0148b9d52d50a3e8a55db93a48114b8b69 100644
+--- a/drivers/misc/armchina-npu/zhouyi/v3.c
++++ b/drivers/misc/armchina-npu/zhouyi/v3.c
+@@ -92,54 +92,21 @@ static void zhouyi_v3_destroy_command_pool_internal(struct aipu_partition *parti
+ 		     TSM_DESTROY_CMD_POOL(partition->id));
+ }
+ 
+-static int zhouyi_v3_destroy_create_command_pool(struct aipu_partition *partition)
+-{
+-	u32 status = 0;
+-
+-	zhouyi_v3_destroy_command_pool_internal(partition);
+-
+-	status = aipu_read32(partition->reg, TSM_STATUS_REG);
+-	if (IS_CMD_FAIL(status)) {
+-		aipu_write32(partition->reg, TSM_STATUS_REG, CLEAR_CMD_FAIL(status));
+-		dev_err(partition->dev, "destroy-create command pool #%d failed: destroy\n",
+-			partition->id);
+-		return -EFAULT;
+-	}
+-
+-	aipu_write32(partition->reg, TSM_CMD_SCHD_CTRL_HANDLE_REG,
+-		     TSM_CREATE_CMD_POOL(partition->id, TSM_MAP_ALL));
+-
+-	status = aipu_read32(partition->reg, TSM_STATUS_REG);
+-	if (IS_CMD_FAIL(status)) {
+-		dev_err(partition->dev, "destroy-create command pool #%d failed: create\n",
+-			partition->id);
+-		aipu_write32(partition->reg, TSM_STATUS_REG, CLEAR_CMD_FAIL(status));
+-		return -EFAULT;
+-	}
+-
+-	dev_dbg(partition->dev, "destroy-create command pool #%d successfully\n", partition->id);
+-	return 0;
+-}
+-
+ static int zhouyi_v3_create_command_pool(struct aipu_partition *partition)
+ {
+ 	u32 status = 0;
+ 	int ret = 0;
+ 
+ 	if (IS_CMD_POOL_BUSY(aipu_read32(partition->reg, CMD_POOL_STATUS_REG(partition->id))))
+-		return ret;
++		return -EBUSY;
+ 
+ 	aipu_write32(partition->reg, TSM_CMD_SCHD_CTRL_HANDLE_REG,
+ 		     TSM_CREATE_CMD_POOL(partition->id, TSM_MAP_ALL));
+ 
+ 	status = aipu_read32(partition->reg, TSM_STATUS_REG);
+ 	if (IS_CMD_FAIL(status)) {
+-		dev_dbg(partition->dev, "create command pool #%d failed, try to destroy-create\n",
+-			partition->id);
+-		aipu_write32(partition->reg, TSM_STATUS_REG, CLEAR_CMD_FAIL(status));
+-		ret = zhouyi_v3_destroy_create_command_pool(partition);
+-		if (ret)
+-			return ret;
++		/* No automatic destroy/recreate after an ambiguous command. */
++		return -EFAULT;
+ 	}
+ 
+ 	dev_dbg(partition->dev, "command pool #%d was created\n", partition->id);
+@@ -157,6 +124,8 @@ static int zhouyi_v3_wait_idle(struct aipu_partition *partition)
+ 		if (status == U32_MAX)
+ 			return -EIO;
+ 		if (IS_CMD_POOL_IDLE(status)) {
++			dev_info(partition->dev, "X2 pool stop sample=%#x poll=%d\n",
++				 status, retry + 1);
+ 			/* Idle can coexist with a latched error, fault or exception. */
+ 			if (IS_ABNORMAL(status))
+ 				return -EIO;
+@@ -164,6 +133,7 @@ static int zhouyi_v3_wait_idle(struct aipu_partition *partition)
+ 		}
+ 		udelay(delay_us);
+ 	}
++	dev_info(partition->dev, "X2 pool stop timeout last=%#x\n", status);
+ 	return -ETIMEDOUT;
+ }
+ 
+@@ -389,6 +359,9 @@ static int partition_upper_half(struct aipu_partition *partition)
+ 			     CLEAR_CMD_POOL_EXCEPTION);
+ 	}
+ 
++	/* Log the saved sample after acknowledgement. Do not reread a W1C register. */
++	dev_info_ratelimited(partition->dev, "X2 IRQ raw=%#x tail=%#x signal=%#x tag=%#x\n",
++			     status, info.tail_tcbp, info.sig_flag, info.tag_id);
+ 	if (!IS_TEC_IRQ(status) || IS_SIGNAL_IRQ(status) || IS_ABNORMAL(status)) {
+ 		aipu_job_manager_irq_upper_half(partition, GET_INTR_TYPE(status), &info);
+ 		if (IS_SIGNAL_IRQ(status)) {

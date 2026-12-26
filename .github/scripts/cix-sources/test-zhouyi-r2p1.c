@@ -36,6 +36,13 @@ struct zy_fixture {
 	struct aipu_buf_request payload[2];
 	struct aipu_buf_request tcbs[2];
 	struct aipu_job_desc desc[2];
+#ifdef ZY_ADMISSION_TEST
+	struct aipu_operations ops;
+	unsigned int witnesses;
+	bool drained;
+	bool command_error;
+	bool late_signal;
+#endif
 };
 
 static int zy_init(struct kunit *test)
@@ -187,6 +194,33 @@ static void zy_status(struct kunit *test, int count, int expected)
 	aipu_job_manager_finish_job_status(m, &snap, true);
 }
 
+static int zy_quiesce(struct aipu_file_ctx *ctx, struct file *file)
+{
+	struct aipu_priv *priv = ctx->priv;
+
+	return aipu_job_manager_cancel_jobs(&priv->job_manager, file);
+}
+
+static void zy_release(struct aipu_file_ctx *ctx, struct file *file)
+{
+	struct aipu_priv *priv = ctx->priv;
+
+	aipu_mm_free_buffers(&priv->mm, file);
+}
+
+static struct device *zy_dev(void *priv)
+{
+	return ((struct aipu_priv *)priv)->dev;
+}
+
+static void zy_put(void *priv)
+{
+	aipu_priv_put(priv);
+}
+
+#ifdef ZY_ADMISSION_TEST
+#include "zhouyi-admission/cases.h"
+#else
 static void zy_link_reuse(struct kunit *test)
 {
 	struct zy_fixture *z = test->priv;
@@ -281,30 +315,6 @@ static void zy_stall_close(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, c.ret, 0);
 	KUNIT_EXPECT_FALSE(test, zy_mapped(z, z->payload[0].desc.pa));
 	KUNIT_EXPECT_TRUE(test, list_empty(&m->scheduled_head->node));
-}
-
-static int zy_quiesce(struct aipu_file_ctx *ctx, struct file *file)
-{
-	struct aipu_priv *priv = ctx->priv;
-
-	return aipu_job_manager_cancel_jobs(&priv->job_manager, file);
-}
-
-static void zy_release(struct aipu_file_ctx *ctx, struct file *file)
-{
-	struct aipu_priv *priv = ctx->priv;
-
-	aipu_mm_free_buffers(&priv->mm, file);
-}
-
-static struct device *zy_dev(void *priv)
-{
-	return ((struct aipu_priv *)priv)->dev;
-}
-
-static void zy_put(void *priv)
-{
-	aipu_priv_put(priv);
 }
 
 static void zy_deferred_close(struct kunit *test)
@@ -617,6 +627,8 @@ static struct kunit_case zy_cases[] = {
 	KUNIT_CASE(zy_rebind),
 	{}
 };
+
+#endif
 
 static struct kunit_suite zy_suite = {
 	.name = "zhouyi-r2p1",

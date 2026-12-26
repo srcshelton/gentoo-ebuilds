@@ -37,7 +37,13 @@ for option in "ARM64_${3}K_PAGES" KUNIT DMA_API_DEBUG PCI_HOST_GENERIC ARMCHINA_
 	grep -qx "CONFIG_$option=y" "$cfg" || { echo "missing CONFIG_$option" >&2; exit 1; }
 done
 # No source edits or Kconfig hooks in the shipped kernel.
-"${kmake[@]}" "CFLAGS_aipu_mm.o=-include $suite" Image
+cases=12
+flags="-include $suite"
+if grep -Fq 'bool (*dma_drained)' "$src/drivers/misc/armchina-npu/aipu_partition.h"; then
+	cases=8
+	flags+=" -DZY_ADMISSION_TEST"
+fi
+"${kmake[@]}" "CFLAGS_aipu_mm.o=$flags" Image
 log=$out/zhouyi.log
 timeout 90 qemu-system-aarch64 -M virt,iommu=smmuv3,gic-version=3 -cpu max -m 768M \
 	-smp 2 -device pci-testdev -nodefaults -nographic -serial stdio -no-reboot \
@@ -47,7 +53,7 @@ timeout 90 qemu-system-aarch64 -M virt,iommu=smmuv3,gic-version=3 -cpu max -m 76
 sed -n '/# Subtest: zhouyi-r2p1/,$p' "$log"
 grep -q "page size $((1024 * $3)), strict DMA domain" "$log"
 grep -q 'DMA-API: debugging enabled' "$log"
-grep -q '^# zhouyi-r2p1: pass:12 fail:0 skip:0 total:12' "$log"
+grep -q "^# zhouyi-r2p1: pass:$cases fail:0 skip:0 total:$cases" "$log"
 grep -q '^ok 1 zhouyi-r2p1' "$log"
 if grep -E 'not ok|WARNING:|BUG:|Kernel panic|DMA-API: ' "$log" |
 	grep -vE '^DMA-API: (preallocated|debugging enabled)'; then
