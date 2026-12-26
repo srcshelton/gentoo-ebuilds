@@ -800,6 +800,12 @@ A failed flush terminates the session before handing buffers back.
 If hardware never acknowledges termination, teardown can remain blocked
 to keep the DMA mappings alive. No automatic device reset is attempted.
 
+During an active decoder source change, keep interpreting old CAPTURE
+buffers using their original layout through V4L2_BUF_FLAG_LAST. The
+marker may be empty. A source-change event can precede old pictures.
+Release callbacks may return old slots during the drain. Reconfigure
+incompatible layouts with STREAMOFF and a new CAPTURE pool.
+
 <details>
 <summary>Patch files and applicability</summary>
 
@@ -836,6 +842,8 @@ to keep the DMA mappings alive. No automatic device reset is attempted.
 | 7.4 | `7.4.x/71195-cix-mvx-defer-encoder-stop-during-firmware-load.patch` | — |
 | 6.18 | `6.18.x/71200-cix-mvx-fence-firmware-before-returning-buffers.patch` | — |
 | 7.4 | `7.4.x/71200-cix-mvx-fence-firmware-before-returning-buffers.patch` | — |
+| 6.18 | `6.18.x/71205-cix-mvx-drain-active-decoder-source-changes.patch` | — |
+| 7.4 | `7.4.x/71205-cix-mvx-drain-active-decoder-source-changes.patch` | — |
 
 </details>
 
