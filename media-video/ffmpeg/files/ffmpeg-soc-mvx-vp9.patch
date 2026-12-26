@@ -1,0 +1,71 @@
+avcodec/v4l2: disambiguate a trailing MVX VP9 frame marker
+
+Only pad MVX VP9 output with a marker-like tail and no matching
+superframe index. Grow the owned packet with normal FFmpeg padding.
+
+Based on Robert Gonciarz’s Orion work (under the FFmpeg source licence):
+https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb293e839ca621c967/patches/media-video/ffmpeg
+
+diff --git a/libavcodec/v4l2_m2m_enc.c b/libavcodec/v4l2_m2m_enc.c
+index a1d4732..a4b151c 100644
+--- a/libavcodec/v4l2_m2m_enc.c
++++ b/libavcodec/v4l2_m2m_enc.c
+@@ -585,6 +585,44 @@ static int v4l2_send_frame(AVCodecContext *avctx, const AVFrame *frame)
+     return rv;
+ }
+ 
++// MVX can end a single VP9 frame with a superframe marker pattern.
++// Preserve real indices, including one-frame indices. Frame sizes in the
++// little-endian index must describe exactly the preceding payload.
++static int mvx_vp9_padding(AVPacket *pkt)
++{
++    const uint8_t *p;
++    int marker, frames, bytes, index_size, ret;
++    uint64_t total = 0;
++
++    if (!pkt->size)
++        return AVERROR_INVALIDDATA;
++    marker = pkt->data[pkt->size - 1];
++    if ((marker & 0xe0) != 0xc0)
++        return 0;
++    frames = (marker & 7) + 1;
++    bytes = ((marker >> 3) & 3) + 1;
++    index_size = 2 + frames * bytes;
++    if (pkt->size > index_size && pkt->data[pkt->size - index_size] == marker) {
++        p = pkt->data + pkt->size - index_size + 1;
++        for (int i = 0; i < frames; i++) {
++            uint32_t size = 0;
++            for (int j = 0; j < bytes; j++)
++                size |= (uint32_t)*p++ << (8 * j);
++            if (!size)
++                break;
++            total += size;
++            if (i == frames - 1 && total == pkt->size - index_size)
++                return 0;
++        }
++    }
++
++    ret = av_grow_packet(pkt, 1);
++    if (ret < 0)
++        return ret;
++    pkt->data[pkt->size - 1] = 0;
++    return 0;
++}
++
+ static int v4l2_receive_packet(AVCodecContext *avctx, AVPacket *avpkt)
+ {
+     V4L2m2mContext *s = ((V4L2m2mPriv*)avctx->priv_data)->context;
+@@ -754,6 +792,13 @@ dequeue:
+ 
+     if (avctx->codec_id == AV_CODEC_ID_MJPEG)
+         avpkt->flags |= AV_PKT_FLAG_KEY;
++    if (avctx->codec_id == AV_CODEC_ID_VP9 && (s->quirks & FF_V4L2_QUIRK_CIX_MVX)) {
++        ret = mvx_vp9_padding(avpkt);
++        if (ret < 0) {
++            av_packet_unref(avpkt);
++            return ret;
++        }
++    }
+ 
+     capture->first_buf = 0;
+     return 0;
