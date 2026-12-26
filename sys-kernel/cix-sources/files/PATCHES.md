@@ -812,7 +812,9 @@ one file and wait for the batch before writing, reading or freeing its
 buffers. P1 has no per-job payload list. Use DMA-BUF CPU access brackets
 and coordinate other devices explicitly. A failed dispatch can leave a
 live chain. Stop submitting on errors. Failed pool shutdown retains the
-buffers and can delay close or device removal indefinitely.
+buffers and can delay close or device removal indefinitely. The driver
+rejects idle with pending error, fault or exception bits. Clean pool
+status alone does not prove that DMA has drained on Sky1.
 
 <details>
 <summary>Patch files and applicability</summary>
@@ -856,6 +858,7 @@ buffers and can delay close or device removal indefinitely.
 | 7.3.10, 7.4.0 | `71710-misc-armchina-npu-recover-closing-command-pools.patch` | — |
 | 6.18 | `6.18.x/71720-misc-armchina-npu-fence-r2p1-dma-and-command-pools.patch` | — |
 | 7.4 | `7.4.x/71720-misc-armchina-npu-fence-r2p1-dma-and-command-pools.patch` | — |
+| 6.18.71, 7.4.0 | `71730-misc-armchina-npu-reject-ambiguous-v3-idle.patch` | — |
 
 </details>
 

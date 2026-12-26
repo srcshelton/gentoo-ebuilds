@@ -468,6 +468,12 @@ static void zy_no_idle(struct kunit *test)
 	zy_status(test, 0, 0);
 	KUNIT_EXPECT_TRUE(test, zy_mapped(z, z->payload[0].desc.pa));
 	KUNIT_EXPECT_EQ(test, zy_submit(z, 0, 0), -EBUSY);
+	for (unsigned int bit = 2; bit <= 4; bit++) {
+		aipu_write32(z->part.reg, CMD_POOL_STATUS_REG(0), BIT(6) | BIT(bit));
+		KUNIT_EXPECT_EQ(test, aipu_job_manager_abort_cmd_pool(m), -EIO);
+		KUNIT_EXPECT_TRUE(test, zy_mapped(z, z->tcbs[0].desc.pa));
+		zy_status(test, 0, 0);
+	}
 	aipu_write32(z->part.reg, CMD_POOL_STATUS_REG(0), U32_MAX);
 	KUNIT_EXPECT_EQ(test, aipu_job_manager_abort_cmd_pool(m), -EIO);
 	KUNIT_EXPECT_TRUE(test, zy_mapped(z, z->tcbs[0].desc.pa));
