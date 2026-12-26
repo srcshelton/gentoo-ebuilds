@@ -1,0 +1,159 @@
+avcodec/v4l2: check payloads, retain DTS-only timing and query HEVC profiles
+
+Copy only encoded payload into a padded packet and recycle the capture
+buffer promptly, including on invalid offsets. Reject oversized input
+before copying extradata. Leave devices without a profile menu alone.
+
+Based on Robert Gonciarz’s Orion work (under the FFmpeg source licence):
+https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb293e839ca621c967/patches/media-video/ffmpeg
+
+diff --git a/libavcodec/v4l2_buffers.c b/libavcodec/v4l2_buffers.c
+index 741e62f..02a0dc5 100644
+--- a/libavcodec/v4l2_buffers.c
++++ b/libavcodec/v4l2_buffers.c
+@@ -995,14 +995,30 @@ int ff_v4l2_buffer_buf_to_avframe(AVFrame *frame, V4L2Buffer *avbuf)
+ 
+ int ff_v4l2_buffer_buf_to_avpkt(AVPacket *pkt, V4L2Buffer *avbuf)
+ {
+-    av_packet_unref(pkt);
++    const int mp = V4L2_TYPE_IS_MULTIPLANAR(avbuf->buf.type);
++    const unsigned int used = mp ? avbuf->planes[0].bytesused : avbuf->buf.bytesused;
++    const unsigned int offset = mp ? avbuf->planes[0].data_offset : 0;
++    AVBufferRef *ref;
++    int ret;
+ 
+-    pkt->buf = wrap_avbuf(avbuf);
+-    if (pkt->buf == NULL)
++    av_packet_unref(pkt);
++    ref = wrap_avbuf(avbuf);
++    if (!ref)
+         return AVERROR(ENOMEM);
+ 
+-    pkt->size = V4L2_TYPE_IS_MULTIPLANAR(avbuf->buf.type) ? avbuf->buf.m.planes[0].bytesused : avbuf->buf.bytesused;
+-    pkt->data = (uint8_t*)avbuf->plane_info[0].mm_addr + avbuf->planes[0].data_offset;
++    /* bytesused includes data_offset. The mapping need not have space
++     * for FFmpeg padding, and the driver can reuse it after requeue. */
++    if (!avbuf->plane_info[0].mm_addr || offset >= used ||
++        used > avbuf->plane_info[0].length || used - offset > INT_MAX) {
++        av_buffer_unref(&ref);
++        return AVERROR_INVALIDDATA;
++    }
++    ret = av_new_packet(pkt, used - offset);
++    if (ret < 0) {
++        av_buffer_unref(&ref);
++        return ret;
++    }
++    memcpy(pkt->data, (uint8_t *)avbuf->plane_info[0].mm_addr + offset, pkt->size);
+     pkt->flags = 0;
+ 
+     if (avbuf->buf.flags & V4L2_BUF_FLAG_KEYFRAME)
+@@ -1014,6 +1030,7 @@ int ff_v4l2_buffer_buf_to_avpkt(AVPacket *pkt, V4L2Buffer *avbuf)
+     }
+ 
+     pkt->dts = pkt->pts = v4l2_get_pts(avbuf);
++    av_buffer_unref(&ref);
+ 
+     return 0;
+ }
+@@ -1024,6 +1041,11 @@ int ff_v4l2_buffer_avpkt_to_buf_ext(const AVPacket * const pkt, V4L2Buffer * con
+ {
+     int ret;
+ 
++    /* Never submit a truncated access unit or wrap size + offset. */
++    if (pkt->size < 0 || extlen > INT_MAX - pkt->size ||
++        extlen + pkt->size > out->plane_info[0].length)
++        return AVERROR(ENOSPC);
++
+     if (extlen) {
+         ret = v4l2_bufref_to_buf(out, 0, extdata, extlen, 0);
+         if (ret)
+diff --git a/libavcodec/v4l2_m2m_dec.c b/libavcodec/v4l2_m2m_dec.c
+index e8432a2..6e105ac 100644
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -360,7 +360,8 @@ set_best_effort_pts(AVCodecContext *const avctx,
+ 
+     // We can't emulate what s/w does in a useful manner and using the
+     // "correct" answer seems to just confuse things.
+-    frame->pkt_dts               = frame->pts;
++    if (frame->pts != AV_NOPTS_VALUE)
++        frame->pkt_dts = frame->pts;
+     av_log(avctx, AV_LOG_TRACE, "Out PTS=%" PRId64 "/%"PRId64", DTS=%" PRId64 "\n",
+            frame->pts, frame->best_effort_timestamp, frame->pkt_dts);
+ }
+@@ -801,6 +802,16 @@ avprofile_to_v4l2(const enum AVCodecID codec_id, const int avprofile)
+ //                    V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_HIGH		= 17,
+             }
+             break;
++        case AV_CODEC_ID_HEVC:
++            switch (avprofile) {
++            case AV_PROFILE_HEVC_MAIN:
++                return V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN;
++            case AV_PROFILE_HEVC_MAIN_10:
++                return V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10;
++            case AV_PROFILE_HEVC_MAIN_STILL_PICTURE:
++                return V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_STILL_PICTURE;
++            }
++            break;
+         case AV_CODEC_ID_MPEG2VIDEO:
+         case AV_CODEC_ID_MPEG4:
+         case AV_CODEC_ID_VC1:
+@@ -841,6 +852,9 @@ check_profile(AVCodecContext *const avctx, V4L2m2mContext *const s)
+         case AV_CODEC_ID_H264:
+             profile_id = V4L2_CID_MPEG_VIDEO_H264_PROFILE;
+             break;
++        case AV_CODEC_ID_HEVC:
++            profile_id = V4L2_CID_MPEG_VIDEO_HEVC_PROFILE;
++            break;
+         case AV_CODEC_ID_VP8:
+             profile_id = V4L2_CID_MPEG_VIDEO_VP8_PROFILE;
+             break;
+diff --git a/libavcodec/v4l2_m2m_enc.c b/libavcodec/v4l2_m2m_enc.c
+index e902d37..5841c18 100644
+--- a/libavcodec/v4l2_m2m_enc.c
++++ b/libavcodec/v4l2_m2m_enc.c
+@@ -594,7 +594,7 @@ dequeue:
+         av_freep(&avctx->extradata);
+         avctx->extradata_size = 0;
+ 
+-        if ((data = av_malloc(len + AV_INPUT_BUFFER_PADDING_SIZE)) == NULL)
++        if ((data = av_mallocz((size_t)len + AV_INPUT_BUFFER_PADDING_SIZE)) == NULL)
+             goto fail_no_mem;
+ 
+         memcpy(data, avpkt->data, len);
+@@ -635,7 +635,11 @@ dequeue:
+     // Add SPS/PPS to the start of every key frame if non-global headers
+     if ((avpkt->flags & AV_PKT_FLAG_KEY) != 0 && s->extdata_size != 0) {
+         const size_t newlen = s->extdata_size + avpkt->size;
+-        AVBufferRef * const buf = av_buffer_alloc(newlen + AV_INPUT_BUFFER_PADDING_SIZE);
++        AVBufferRef *buf;
++
++        if (newlen > INT_MAX - AV_INPUT_BUFFER_PADDING_SIZE)
++            goto fail_no_mem;
++        buf = av_buffer_allocz(newlen + AV_INPUT_BUFFER_PADDING_SIZE);
+ 
+         if (buf == NULL)
+             goto fail_no_mem;
+@@ -648,22 +652,6 @@ dequeue:
+         avpkt->data = buf->data;
+         avpkt->size = newlen;
+     }
+-    else if (ff_v4l2_context_q_count(capture) < 2) {
+-        // Avoid running out of capture buffers
+-        // In most cases the buffers will be returned quickly in which case
+-        // we don't copy and can use the v4l2 buffers directly but sometimes
+-        // ffmpeg seems to hold onto all of them for a long time (.mkv
+-        // creation?) so avoid deadlock in those cases.
+-        AVBufferRef * const buf = av_buffer_alloc(avpkt->size + AV_INPUT_BUFFER_PADDING_SIZE);
+-        if (buf == NULL)
+-            goto fail_no_mem;
+-
+-        memcpy(buf->data, avpkt->data, avpkt->size);
+-        av_buffer_unref(&avpkt->buf);  // Will recycle the V4L2 buffer
+-
+-        avpkt->buf = buf;
+-        avpkt->data = buf->data;
+-    }
+ 
+     capture->first_buf = 0;
+     return 0;

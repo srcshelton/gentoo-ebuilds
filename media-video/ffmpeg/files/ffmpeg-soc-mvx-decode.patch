@@ -1,0 +1,231 @@
+avcodec/v4l2: negotiate MVX capture pitch after releasing old buffers
+
+Automatic alignment is limited to CIX MVX DRM output. Zero restores
+driver policy. Honour the returned layout and never change the visible
+width to achieve alignment. Prefer P010 for known Main10 streams and
+keep container records out of MVX elementary streams.
+
+Based on Robert Gonciarz’s Orion work (under the FFmpeg source licence):
+https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb293e839ca621c967/patches/media-video/ffmpeg
+
+diff --git a/libavcodec/v4l2_context.c b/libavcodec/v4l2_context.c
+index 02c8bfa..a63977f 100644
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -30,6 +30,7 @@
+ #include "libavutil/mem.h"
+ #include "libavutil/avassert.h"
+ #include "libavutil/pixdesc.h"
++#include "libavutil/imgutils.h"
+ #include "libavcodec/avcodec.h"
+ #include "decode.h"
+ #include "v4l2_buffers.h"
+@@ -338,6 +339,62 @@ static int get_default_selection(V4L2Context * const ctx, struct v4l2_rect *r)
+     return 0;
+ }
+ 
++/* Request extra pitch only for linear semi-planar capture. Never reuse
++ * the argument to a failed ioctl as the negotiated buffer description. */
++static int request_pitch(V4L2m2mContext *s, struct v4l2_format *fmt)
++{
++    const V4L2m2mPriv *priv = s->avctx->priv_data;
++    struct v4l2_format trial = *fmt;
++    const unsigned int w = ff_v4l2_get_format_width(fmt);
++    const unsigned int h = ff_v4l2_get_format_height(fmt);
++    const uint32_t fourcc = ff_v4l2_get_format_pixelformat(fmt);
++    const enum AVPixelFormat pix = ff_v4l2_format_v4l2_to_avfmt(fourcc, AV_CODEC_ID_RAWVIDEO);
++    const int mp = V4L2_TYPE_IS_MULTIPLANAR(fmt->type);
++    const unsigned int planes = mp ? fmt->fmt.pix_mp.num_planes : 1;
++    int align = priv->stride_align;
++    int lines[4];
++    int changed = 0;
++
++    if (align < 0)
++        align = (s->quirks & FF_V4L2_QUIRK_CIX_MVX) && s->output_drm ? 64 : 0;
++    if (!align || !w || !h || w > INT_MAX || !planes || planes > 2 ||
++        (pix != AV_PIX_FMT_NV12 && pix != AV_PIX_FMT_NV21 && pix != AV_PIX_FMT_P010LE) ||
++        av_image_fill_linesizes(lines, pix, w) < 0)
++        return 0;
++
++    if (planes == 1)
++        lines[0] = FFMAX(lines[0], lines[1]);
++    for (unsigned int i = 0; i < planes; i++) {
++        const unsigned int old = mp ? fmt->fmt.pix_mp.plane_fmt[i].bytesperline :
++                                      fmt->fmt.pix.bytesperline;
++        const uint64_t pitch = FFMAX(old, (unsigned int)lines[i]);
++        const uint64_t aligned = (pitch + align - 1) / align * align;
++
++        if (aligned > INT_MAX)
++            return AVERROR(EINVAL);
++        changed |= aligned != old;
++        if (mp)
++            trial.fmt.pix_mp.plane_fmt[i].bytesperline = aligned;
++        else
++            trial.fmt.pix.bytesperline = aligned;
++    }
++    if (!changed || ioctl(s->fd, VIDIOC_TRY_FMT, &trial) ||
++        ff_v4l2_get_format_pixelformat(&trial) != fourcc ||
++        ff_v4l2_get_format_width(&trial) != w || ff_v4l2_get_format_height(&trial) != h ||
++        (mp && trial.fmt.pix_mp.num_planes != planes))
++        return 0;
++
++    if (ioctl(s->fd, VIDIOC_S_FMT, &trial))
++        av_log(s->avctx, AV_LOG_DEBUG, "Optional capture pitch rejected: %s\n", strerror(errno));
++    if (ioctl(s->fd, VIDIOC_G_FMT, fmt))
++        return AVERROR(errno);
++    if (ff_v4l2_get_format_pixelformat(fmt) != fourcc ||
++        ff_v4l2_get_format_width(fmt) != w || ff_v4l2_get_format_height(fmt) != h ||
++        (mp && fmt->fmt.pix_mp.num_planes != planes))
++        return AVERROR_INVALIDDATA;
++    return 0;
++}
++
+ static int do_source_change(V4L2m2mContext * const s)
+ {
+     AVCodecContext *const avctx = s->avctx;
+@@ -356,7 +413,7 @@ static int do_source_change(V4L2m2mContext * const s)
+     get_default_selection(&s->capture, &s->capture.selection);
+ 
+     reinit = ctx_resolution_changed(&s->capture, &cap_fmt);
+-    if ((s->quirks & FF_V4L2_QUIRK_REINIT_ALWAYS) != 0)
++    if (s->quirks & (FF_V4L2_QUIRK_REINIT_ALWAYS | FF_V4L2_QUIRK_CIX_MVX))
+         reinit = 1;
+ 
+     s->capture.format = cap_fmt;
+@@ -401,6 +458,10 @@ static int do_source_change(V4L2m2mContext * const s)
+         if (ret < 0)
+             return ret;
+ 
++        ret = request_pitch(s, &s->capture.format);
++        if (ret < 0)
++            return ret;
++
+         if (s->capture.width > ff_v4l2_get_format_width(&s->capture.format) ||
+             s->capture.height > ff_v4l2_get_format_height(&s->capture.format)) {
+             av_log(avctx, AV_LOG_ERROR, "Format post reinit too small: wanted %dx%d > got %dx%d\n",
+@@ -685,7 +746,10 @@ get_qbuf(V4L2Context * const ctx, V4L2Buffer ** const ppavbuf, const int timeout
+             return AVERROR(EAGAIN);
+         }
+ 
+-        if ((pfd.revents & POLLERR) != 0) {
++        /* A source event may arrive alongside POLLERR before STREAMON. */
++        if ((pfd.revents & POLLERR) && !(pfd.revents & poll_event)) {
++            if (is_cap && ctx->streamon && m->draining && (m->quirks & FF_V4L2_QUIRK_CIX_MVX))
++                ctx->done = 1;
+             av_log(avctx, AV_LOG_WARNING, "V4L2 %s POLLERR\n", ctx->name);
+             return AVERROR_UNKNOWN;
+         }
+diff --git a/libavcodec/v4l2_m2m.c b/libavcodec/v4l2_m2m.c
+index 827f67e..5e08929 100644
+--- a/libavcodec/v4l2_m2m.c
++++ b/libavcodec/v4l2_m2m.c
+@@ -94,6 +94,10 @@ static int v4l2_prepare_contexts(V4L2m2mContext *s, int probe)
+                      v4l2_mplane_video(&cap) ? "mplane" :
+                      v4l2_splane_video(&cap) ? "splane" : "unknown");
+ 
++    if (!probe && !strcmp((char *)cap.driver, "mvx") &&
++        !strcmp((char *)cap.card, "CIX/ArmChina Linlon MVX VPU"))
++        s->quirks |= FF_V4L2_QUIRK_CIX_MVX;
++
+     if (v4l2_mplane_video(&cap)) {
+         s->capture.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+         s->output.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+diff --git a/libavcodec/v4l2_m2m.h b/libavcodec/v4l2_m2m.h
+index b958a0a..debce16 100644
+--- a/libavcodec/v4l2_m2m.h
++++ b/libavcodec/v4l2_m2m.h
+@@ -122,6 +122,7 @@ typedef struct V4L2m2mContext {
+ #define FF_V4L2_QUIRK_REINIT_ALWAYS             1
+ #define FF_V4L2_QUIRK_ENUM_FRAMESIZES_BROKEN    2
+ #define FF_V4L2_QUIRK_8192_MACRO_MAX            4   // Size limited to 8192 macroblocks
++#define FF_V4L2_QUIRK_CIX_MVX                   8
+     /* Quirks */
+     unsigned int quirks;
+ 
+@@ -135,6 +136,7 @@ typedef struct V4L2m2mPriv {
+ 
+     int num_output_buffers;
+     int num_capture_buffers;
++    int stride_align;
+     const char * dmabuf_alloc;
+     enum AVPixelFormat pix_fmt;
+ } V4L2m2mPriv;
+diff --git a/libavcodec/v4l2_m2m_dec.c b/libavcodec/v4l2_m2m_dec.c
+index 6e105ac..7c37239 100644
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -250,6 +250,15 @@ copy_extradata(AVCodecContext * const avctx,
+     *pdst_len = 0;
+     av_freep(pdst_data);
+ 
++    /* The MVX elementary stream parser expects in-band headers, not
++     * container configuration records. Handle packet side data too. */
++    if (((V4L2m2mPriv *)avctx->priv_data)->context->quirks & FF_V4L2_QUIRK_CIX_MVX) {
++        if (avctx->codec_id == AV_CODEC_ID_VP8 || avctx->codec_id == AV_CODEC_ID_VP9 ||
++            (avctx->codec_id == AV_CODEC_ID_AV1 && src_len >= 4 &&
++             ((const uint8_t *)src_data)[0] == 0x81))
++            return 0;
++    }
++
+     if (avctx->codec_id == AV_CODEC_ID_H264)
+         len = h264_xd_copy(src_data, src_len, NULL);
+     else
+@@ -835,6 +844,14 @@ check_profile(AVCodecContext *const avctx, V4L2m2mContext *const s)
+     struct v4l2_querymenu query_menu;
+     uint32_t profile_id;
+ 
++    if (s->quirks & FF_V4L2_QUIRK_CIX_MVX) {
++        const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(avctx->pix_fmt);
++
++        if (avctx->bits_per_raw_sample > 10 ||
++            (desc && !(desc->flags & AV_PIX_FMT_FLAG_HWACCEL) && desc->comp[0].depth > 10))
++            return AVERROR(ENOENT);
++    }
++
+     // An unset profile is almost certainly zero or -99 - do not reject
+     if (avctx->profile <= 0) {
+         av_log(avctx, AV_LOG_VERBOSE, "Profile %d <= 0 - check skipped\n", avctx->profile);
+@@ -1169,6 +1186,11 @@ choose_capture_format(AVCodecContext * const avctx, V4L2m2mContext * const s)
+     unsigned int i;
+     unsigned int n = 0;
+     unsigned int pref_n = 1;
++    const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(avctx->pix_fmt);
++    const int main10 = (s->quirks & FF_V4L2_QUIRK_CIX_MVX) &&
++        (avctx->bits_per_raw_sample == 10 || (desc && desc->comp[0].depth == 10) ||
++         (avctx->codec_id == AV_CODEC_ID_HEVC && avctx->profile == AV_PROFILE_HEVC_MAIN_10) ||
++         (avctx->codec_id == AV_CODEC_ID_VP9 && avctx->profile == AV_PROFILE_VP9_2));
+     int rv = AVERROR(ENOENT);
+ 
+     if (!fmts)
+@@ -1191,6 +1213,8 @@ choose_capture_format(AVCodecContext * const avctx, V4L2m2mContext * const s)
+         if (check_size(avctx, s, fmts[i]) != 0)
+             continue;
+ 
++        if (main10 && priv->pix_fmt == AV_PIX_FMT_NONE && f != AV_PIX_FMT_P010LE)
++            continue;
+         if (f == priv->pix_fmt)
+             pref_n = n;
+         fmts2[n++] = f;
+@@ -1239,6 +1263,13 @@ choose_capture_format(AVCodecContext * const avctx, V4L2m2mContext * const s)
+     if ((rv = ff_v4l2_context_get_format(&s->capture, 0)) != 0)
+         goto error;
+     rv = ff_v4l2_context_set_format(&s->capture);
++    if (!rv && (s->quirks & FF_V4L2_QUIRK_CIX_MVX)) {
++        const enum AVPixelFormat actual = ff_v4l2_format_v4l2_to_avfmt(
++            ff_v4l2_get_format_pixelformat(&s->capture.format), AV_CODEC_ID_RAWVIDEO);
++        if (actual == AV_PIX_FMT_NONE || actual != s->capture.av_pix_fmt ||
++            (main10 && priv->pix_fmt == AV_PIX_FMT_NONE && actual != AV_PIX_FMT_P010LE))
++            rv = AVERROR(ENOENT);
++    }
+ 
+ error:
+     av_free(fmts2);
+@@ -1424,6 +1455,8 @@ static const AVOption options[] = {
+     { "num_capture_buffers", "Number of buffers in the capture context",
+         OFFSET(num_capture_buffers), AV_OPT_TYPE_INT, {.i64 = 20}, 2, INT_MAX, FLAGS },
+     { "pixel_format", "Pixel format to be used by the decoder", OFFSET(pix_fmt), AV_OPT_TYPE_PIXEL_FMT, {.i64 = AV_PIX_FMT_NONE}, AV_PIX_FMT_NONE, AV_PIX_FMT_NB, FLAGS },
++    { "stride_align", "Preferred linear capture pitch alignment in bytes (-1: automatic, 0: driver)",
++        OFFSET(stride_align), AV_OPT_TYPE_INT, {.i64 = -1}, -1, 4096, FLAGS },
+     { "dmabuf_alloc", "Dmabuf alloc method", OFFSET(dmabuf_alloc), AV_OPT_TYPE_STRING, {.str = NULL}, 0, 0, FLAGS },
+     { NULL},
+ };

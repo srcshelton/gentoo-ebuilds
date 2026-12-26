@@ -1,0 +1,115 @@
+avcodec/v4l2: retain the first MVX picture and respect forced I frames
+
+Handle separate and combined H.264/HEVC parameter sets without replaying
+a picture or consuming the first VP8 frame. Keep the existing separate
+header protocol for other devices.
+
+Based on Robert Gonciarz’s Orion work (under the FFmpeg source licence):
+https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb293e839ca621c967/patches/media-video/ffmpeg
+
+diff --git a/libavcodec/v4l2_buffers.c b/libavcodec/v4l2_buffers.c
+index 559c32b..b4111a4 100644
+--- a/libavcodec/v4l2_buffers.c
++++ b/libavcodec/v4l2_buffers.c
+@@ -925,7 +925,10 @@ static int v4l2_buffer_swframe_to_buf(const AVFrame *frame, V4L2Buffer *out)
+ 
+ int ff_v4l2_buffer_avframe_to_buf(const AVFrame *frame, V4L2Buffer *out, const int64_t track_ts)
+ {
+-    out->buf.flags = frame_is_key(frame) ?
++    /* MVX treats KEYFRAME on raw input as a force-IDR request. */
++    const int key = buf_to_m2mctx(out)->quirks & FF_V4L2_QUIRK_CIX_MVX ?
++                    frame->pict_type == AV_PICTURE_TYPE_I : frame_is_key(frame);
++    out->buf.flags = key ?
+         (out->buf.flags | V4L2_BUF_FLAG_KEYFRAME) :
+         (out->buf.flags & ~V4L2_BUF_FLAG_KEYFRAME);
+     // Beware that colour info is held in format rather than the actual
+diff --git a/libavcodec/v4l2_m2m_enc.c b/libavcodec/v4l2_m2m_enc.c
+index 5841c18..613f93a 100644
+--- a/libavcodec/v4l2_m2m_enc.c
++++ b/libavcodec/v4l2_m2m_enc.c
+@@ -515,6 +515,30 @@ static int v4l2_send_frame(AVCodecContext *avctx, const AVFrame *frame)
+     return rv;
+ }
+ 
++/* Only cache a leading run of Annex B parameter sets. In particular
++ * never save a slice, AUD or SEI for replay at every random access point. */
++static int mvx_parameter_sets(enum AVCodecID codec, const uint8_t *p, int size)
++{
++    int found = 0;
++
++    if (codec != AV_CODEC_ID_H264 && codec != AV_CODEC_ID_HEVC)
++        return 0;
++
++    for (int i = 0; i <= size - 4; i++) {
++        int type;
++
++        if (p[i] || p[i + 1] || p[i + 2] != 1)
++            continue;
++        type = codec == AV_CODEC_ID_H264 ? p[i + 3] & 31 : (p[i + 3] >> 1) & 63;
++        if (codec == AV_CODEC_ID_H264 ? (type != 7 && type != 8) :
++                                        (type < 32 || type > 34))
++            return found ? i - (i && !p[i - 1]) : 0;
++        found = 1;
++        i += 3;
++    }
++    return found ? size : 0;
++}
++
+ static int v4l2_receive_packet(AVCodecContext *avctx, AVPacket *avpkt)
+ {
+     V4L2m2mContext *s = ((V4L2m2mPriv*)avctx->priv_data)->context;
+@@ -581,9 +605,14 @@ dequeue:
+     if (ret)
+         return (s->draining && ret == AVERROR(EAGAIN)) ? AVERROR_EOF : ret;
+ 
++    if (capture->first_buf == 1 && (s->quirks & FF_V4L2_QUIRK_CIX_MVX) &&
++        !mvx_parameter_sets(avctx->codec_id, avpkt->data, avpkt->size))
++        capture->first_buf = 2;
++
+     if (capture->first_buf == 1) {
+         uint8_t * data;
+-        const int len = avpkt->size;
++        const int len = (s->quirks & FF_V4L2_QUIRK_CIX_MVX) ?
++            mvx_parameter_sets(avctx->codec_id, avpkt->data, avpkt->size) : avpkt->size;
+ 
+         // 1st buffer after streamon should be SPS/PPS
+         capture->first_buf = 2;
+@@ -598,7 +627,8 @@ dequeue:
+             goto fail_no_mem;
+ 
+         memcpy(data, avpkt->data, len);
+-        av_packet_unref(avpkt);
++        avpkt->data += len;
++        avpkt->size -= len;
+ 
+         // We need to copy the header, but keep local if not global
+         if ((avctx->flags & AV_CODEC_FLAG_GLOBAL_HEADER) != 0) {
+@@ -610,10 +640,13 @@ dequeue:
+             s->extdata_size = len;
+         }
+ 
+-        ret = ff_v4l2_context_dequeue_packet(capture, avpkt, 0);
+-        ff_v4l2_dq_all(output, 0);
+-        if (ret)
+-            return ret;
++        if (!avpkt->size) {
++            av_packet_unref(avpkt);
++            ret = ff_v4l2_context_dequeue_packet(capture, avpkt, 0);
++            ff_v4l2_dq_all(output, 0);
++            if (ret)
++                return ret;
++        }
+     }
+ 
+     // First frame must be key so mark as such even if encoder forgot
+@@ -633,7 +666,9 @@ dequeue:
+     }
+ 
+     // Add SPS/PPS to the start of every key frame if non-global headers
+-    if ((avpkt->flags & AV_PKT_FLAG_KEY) != 0 && s->extdata_size != 0) {
++    if ((avpkt->flags & AV_PKT_FLAG_KEY) && s->extdata_size &&
++        (!(s->quirks & FF_V4L2_QUIRK_CIX_MVX) ||
++         !mvx_parameter_sets(avctx->codec_id, avpkt->data, avpkt->size))) {
+         const size_t newlen = s->extdata_size + avpkt->size;
+         AVBufferRef *buf;
+ 
