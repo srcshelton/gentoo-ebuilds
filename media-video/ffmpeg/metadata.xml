@@ -82,6 +82,7 @@
 		</flag>
 		<flag name="sndio">Enable audio output support via <pkg>media-sound/sndio</pkg></flag>
 		<flag name="soc">Apply additional patches for efficient playback on some SoCs (e.g. ARM, RISC-V)</flag>
+		<flag name="soc-av1">Require the V4L2 M2M AV1 decoder and Linux 7 or newer userspace headers. With soc alone the decoder is auto-detected.</flag>
 		<flag name="sofa">Enable Spatially Oriented Format for Acoustics (SOFA) audio filters via <pkg>media-libs/libmysofa</pkg></flag>
 		<flag name="srt">Enable Secure Reliable Transport (SRT) support via <pkg>net-libs/srt</pkg></flag>
 		<flag name="ssh">Enable SSH/SFTP support via <pkg>net-libs/libssh</pkg></flag>
