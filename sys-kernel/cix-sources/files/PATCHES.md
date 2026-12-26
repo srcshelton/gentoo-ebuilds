@@ -775,6 +775,13 @@ informed these changes. CIX VA-API expects separate luma and chroma
 descriptors for NV12. Changing that convention unconditionally breaks
 existing clients. Check the negotiated plane count even for P010.
 
+Before the decoder has a stream size, TRY_FMT uses the requested frame
+dimensions. Sky1 VP8 decoding advertises up to 4096×4096, with the old
+2048×2048 encoder limit. The [VP8 measurements](https://github.com/cixtech/cix_opensource__vpu_driver/issues/5)
+and [O6N tests](https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb293e839ca621c967/docs/vpu-results.md)
+are downstream evidence. The decoder limits MMAP pools to leave room
+for firmware allocations. DMA-BUF import slots retain their own limits.
+
 <details>
 <summary>Patch files and applicability</summary>
 
@@ -803,6 +810,8 @@ existing clients. Check the negotiated plane count even for P010.
 | 6.18 | `6.18.x/71175-cix-mvx-map-only-firmware-text-pages.patch` | — |
 | 6.18 | `6.18.x/71180-cix-mvx-validate-capture-layout-and-restore-full-crop.patch` | — |
 | 7.4 | `7.4.x/71180-cix-mvx-validate-capture-layout-and-restore-full-crop.patch` | — |
+| 6.18 | `6.18.x/71185-cix-mvx-negotiate-unknown-size-vp8-and-mmap-limits.patch` | — |
+| 7.4 | `7.4.x/71185-cix-mvx-negotiate-unknown-size-vp8-and-mmap-limits.patch` | — |
 
 </details>
 
