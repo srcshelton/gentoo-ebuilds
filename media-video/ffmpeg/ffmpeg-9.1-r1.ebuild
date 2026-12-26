@@ -402,6 +402,7 @@ src_prepare() {
 		"${FILESDIR}"/ffmpeg-soc-reconfigure.patch
 		"${FILESDIR}"/ffmpeg-soc-mvx-decode.patch
 		"${FILESDIR}"/ffmpeg-soc-mvx-encode.patch
+		"${FILESDIR}"/ffmpeg-soc-encoder-io.patch
 	)
 
 	default

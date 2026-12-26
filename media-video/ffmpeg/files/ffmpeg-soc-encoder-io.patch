@@ -1,0 +1,384 @@
+avcodec/v4l2: preserve picture timing and handle encoder failures
+
+Do not consume a picture timestamp on a separate MVX header. Propagate
+stop failures and corrupt payloads, and bound MVX drain waits. Reject
+incompatible DRM objects before import, including mid-stream changes.
+
+Based on Robert Gonciarz’s Orion work (under the FFmpeg source licence):
+https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb293e839ca621c967/patches/media-video/ffmpeg
+
+diff --git a/libavcodec/v4l2_buffers.c b/libavcodec/v4l2_buffers.c
+index 3734165..c9383b4 100644
+--- a/libavcodec/v4l2_buffers.c
++++ b/libavcodec/v4l2_buffers.c
+@@ -789,29 +789,27 @@ static int v4l2_buffer_primeframe_to_buf(const AVFrame *frame, V4L2Buffer *out)
+     if (frame->format != AV_PIX_FMT_DRM_PRIME || !src)
+         return AVERROR(EINVAL);
+ 
+-    av_assert0(out->buf.memory == V4L2_MEMORY_DMABUF);
++    if (out->buf.memory != V4L2_MEMORY_DMABUF || !frame->buf[0] ||
++        src->nb_layers != 1 || src->nb_objects != 1 ||
++        src->objects[0].size < out->plane_info[0].length)
++        return AVERROR(EINVAL);
+ 
+     if (V4L2_TYPE_IS_MULTIPLANAR(out->buf.type)) {
+         // Only currently cope with single buffer types
+         if (out->buf.length != 1)
+             return AVERROR_PATCHWELCOME;
+-        if (src->nb_objects != 1)
+-            return AVERROR(EINVAL);
+-
+         out->planes[0].m.fd = src->objects[0].fd;
++        out->planes[0].data_offset = 0;
++    } else {
++        out->buf.m.fd = src->objects[0].fd;
+     }
+-    else {
+-        if (src->nb_objects != 1)
+-            return AVERROR(EINVAL);
+-
+-        out->buf.m.fd      = src->objects[0].fd;
+-    }
++    set_buf_length(out, 0, out->plane_info[0].length, out->plane_info[0].length);
+ 
+     // No need to copy src AVDescriptor and if we did then we may confuse
+     // fd close on free
+     out->ref_buf = av_buffer_ref(frame->buf[0]);
+ 
+-    return 0;
++    return out->ref_buf ? 0 : AVERROR(ENOMEM);
+ }
+ 
+ static int copy_yuv420(const AVFrame *frame, V4L2Buffer *out)
+diff --git a/libavcodec/v4l2_context.c b/libavcodec/v4l2_context.c
+index 6101651..ec595b1 100644
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -165,6 +165,7 @@ xlat_pts_pkt_out(AVCodecContext *const avctx,
+     else if (!t->discard)
+     {
+         pkt->pts                = t->pending ? t->pts : AV_NOPTS_VALUE;
++        pkt->duration           = t->pending ? t->duration : 0;
+ 
+         if (pkt->pts != AV_NOPTS_VALUE)
+             x->last_pts = pkt->pts;
+@@ -809,7 +810,9 @@ ff_v4l2_dq_all(V4L2Context *const ctx, int timeout1)
+             return rv;
+     }
+     do {
+-        get_qbuf(ctx, &avbuf, 0);
++        int rv = get_qbuf(ctx, &avbuf, 0);
++        if (rv < 0 && rv != AVERROR(EAGAIN) && rv != AVERROR(ENOSPC) && rv != AVERROR_EOF)
++            return rv;
+     } while (avbuf);
+     return 0;
+ }
+@@ -1093,9 +1096,11 @@ int ff_v4l2_context_enqueue_frame(V4L2Context* ctx, const AVFrame* frame)
+ 
+     if (!frame) {
+         ret = v4l2_stop_encode(ctx);
+-        if (ret)
+-            av_log(avctx, AV_LOG_ERROR, "%s stop_encode\n", ctx->name);
+-        s->draining= 1;
++        if (ret < 0) {
++            av_log(avctx, AV_LOG_ERROR, "%s stop_encode: %s\n", ctx->name, av_err2str(ret));
++            return ret;
++        }
++        s->draining = 1;
+         return 0;
+     }
+ 
+@@ -1163,6 +1168,30 @@ int ff_v4l2_context_dequeue_frame(V4L2Context* ctx, AVFrame* frame, int timeout)
+    return 0;
+ }
+ 
++/* Only cache a leading run of Annex B parameter sets. In particular
++ * never save a slice, AUD or SEI for replay at every random access point. */
++int ff_v4l2_mvx_parameter_sets(enum AVCodecID codec, const uint8_t *p, int size)
++{
++    int found = 0;
++
++    if (codec != AV_CODEC_ID_H264 && codec != AV_CODEC_ID_HEVC)
++        return 0;
++
++    for (int i = 0; i <= size - 4; i++) {
++        int type;
++
++        if (p[i] || p[i + 1] || p[i + 2] != 1)
++            continue;
++        type = codec == AV_CODEC_ID_H264 ? p[i + 3] & 31 : (p[i + 3] >> 1) & 63;
++        if (codec == AV_CODEC_ID_H264 ? (type != 7 && type != 8) :
++                                        (type < 32 || type > 34))
++            return found ? i - (i && !p[i - 1]) : 0;
++        found = 1;
++        i += 3;
++    }
++    return found ? size : 0;
++}
++
+ int ff_v4l2_context_dequeue_packet(V4L2Context* ctx, AVPacket* pkt, int timeout)
+ {
+     V4L2m2mContext *s = ctx_to_m2mctx(ctx);
+@@ -1175,6 +1204,11 @@ int ff_v4l2_context_dequeue_packet(V4L2Context* ctx, AVPacket* pkt, int timeout)
+             return rv == AVERROR(ENOSPC) ? AVERROR(EAGAIN) : rv;  // Caller not currently expecting ENOSPC
+         if ((rv = ff_v4l2_buffer_buf_to_avpkt(pkt, avbuf)) != 0)
+             return rv;
++        // A standalone parameter-set buffer can carry the same timestamp
++        // as the first picture. Only the picture consumes the tracking entry.
++        if (ctx->first_buf == 1 && (s->quirks & FF_V4L2_QUIRK_CIX_MVX) &&
++            ff_v4l2_mvx_parameter_sets(avctx->codec_id, pkt->data, pkt->size) == pkt->size)
++            return 0;
+     } while (xlat_pts_pkt_out(avctx, &s->xlat, pkt) != 0);
+ 
+     return 0;
+diff --git a/libavcodec/v4l2_context.h b/libavcodec/v4l2_context.h
+index 9a710d1..f10c265 100644
+--- a/libavcodec/v4l2_context.h
++++ b/libavcodec/v4l2_context.h
+@@ -202,6 +202,8 @@ int ff_v4l2_context_set_status(V4L2Context* ctx, uint32_t cmd);
+  */
+ int ff_v4l2_context_dequeue_packet(V4L2Context* ctx, AVPacket* pkt, int timeout);
+ 
++int ff_v4l2_mvx_parameter_sets(enum AVCodecID codec, const uint8_t *p, int size);
++
+ /**
+  * Dequeues a buffer from a V4L2Context to an AVFrame.
+  *
+diff --git a/libavcodec/v4l2_m2m_enc.c b/libavcodec/v4l2_m2m_enc.c
+index 613f93a..cfad6ed 100644
+--- a/libavcodec/v4l2_m2m_enc.c
++++ b/libavcodec/v4l2_m2m_enc.c
+@@ -314,6 +314,18 @@ static int avdrm_to_v4l2(struct v4l2_format * const format, const AVFrame * cons
+ #else
+     const AVDRMFrameDescriptor *const src = (const AVDRMFrameDescriptor *)frame->data[0];
+ 
++    if (!src || !frame->buf[0] || src->nb_layers != 1 || src->nb_objects != 1 ||
++        src->objects[0].fd < 0 || src->layers[0].nb_planes < 1 ||
++        src->layers[0].nb_planes > AV_DRM_MAX_PLANES ||
++        src->layers[0].planes[0].offset || src->layers[0].planes[0].pitch <= 0 ||
++        src->layers[0].planes[0].pitch > UINT32_MAX)
++        return AVERROR(EINVAL);
++    for (int i = 0; i < src->layers[0].nb_planes; i++) {
++        const AVDRMPlaneDescriptor *p = &src->layers[0].planes[i];
++        if (p->object_index || p->offset < 0 || p->offset >= src->objects[0].size || p->pitch <= 0)
++            return AVERROR(EINVAL);
++    }
++
+     const uint32_t drm_fmt = src->layers[0].format;
+     // Treat INVALID as LINEAR
+     const uint64_t mod = src->objects[0].format_modifier == DRM_FORMAT_MOD_INVALID ?
+@@ -323,12 +335,6 @@ static int avdrm_to_v4l2(struct v4l2_format * const format, const AVFrame * cons
+     uint32_t h = 0;
+     uint32_t bpl = src->layers[0].planes[0].pitch;
+ 
+-    // We really don't expect multiple layers
+-    // All formats that we currently cope with are single object
+-
+-    if (src->nb_layers != 1 || src->nb_objects != 1)
+-        return AVERROR(EINVAL);
+-
+     switch (drm_fmt) {
+         case DRM_FORMAT_YUV420:
+             if (mod == DRM_FORMAT_MOD_LINEAR) {
+@@ -373,9 +379,22 @@ static int avdrm_to_v4l2(struct v4l2_format * const format, const AVFrame * cons
+             break;
+     }
+ 
+-    if (!pix_fmt)
++    if (!pix_fmt || !bpl || w < frame->width || h < frame->height)
+         return AVERROR(EINVAL);
+ 
++    if (mod == DRM_FORMAT_MOD_LINEAR) {
++        const AVDRMPlaneDescriptor *planes = src->layers[0].planes;
++        const int planar = drm_fmt == DRM_FORMAT_YUV420;
++        const uint64_t y_size = (uint64_t)bpl * h;
++        const uint64_t c_size = (uint64_t)(bpl >> planar) * ((h + 1ULL) / 2);
++
++        // The single V4L2 plane implies all chroma pitches and offsets.
++        if ((bpl & 1) || y_size != planes[1].offset || planes[1].pitch != (bpl >> planar) ||
++            (planar && (planes[2].pitch != bpl / 2 || planes[2].offset != y_size + c_size)) ||
++            y_size + (c_size << planar) > src->objects[0].size)
++            return AVERROR(EINVAL);
++    }
++
+     if (V4L2_TYPE_IS_MULTIPLANAR(format->type)) {
+         struct v4l2_pix_format_mplane *const pix = &format->fmt.pix_mp;
+ 
+@@ -401,7 +420,8 @@ static int avdrm_to_v4l2(struct v4l2_format * const format, const AVFrame * cons
+ // Do we have similar enough formats to be usable?
+ static int fmt_eq(const struct v4l2_format * const a, const struct v4l2_format * const b)
+ {
+-    if (a->type != b->type)
++    if (a->type != b->type ||
++        ff_v4l2_get_format_height(a) != ff_v4l2_get_format_height(b))
+         return 0;
+ 
+     if (V4L2_TYPE_IS_MULTIPLANAR(a->type)) {
+@@ -453,6 +473,15 @@ static int v4l2_send_frame(AVCodecContext *avctx, const AVFrame *frame)
+         return rv;
+     }
+ 
++    if (s->input_drm && output->streamon) {
++        struct v4l2_format fmt = { .type = output->type };
++        if (avdrm_to_v4l2(&fmt, frame) < 0 || !fmt_eq(&fmt, &output->format) ||
++            output->selection.top != frame->crop_top || output->selection.left != frame->crop_left ||
++            output->selection.width != av_frame_cropped_width(frame) ||
++            output->selection.height != av_frame_cropped_height(frame))
++            return AVERROR(EINVAL);
++    }
++
+     if (s->input_drm && !output->streamon) {
+         struct v4l2_format req_format = {.type = output->format.type};
+ 
+@@ -462,7 +491,9 @@ static int v4l2_send_frame(AVCodecContext *avctx, const AVFrame *frame)
+             return rv;
+         }
+ 
+-        ff_v4l2_context_release(output);
++        rv = ff_v4l2_context_release(output);
++        if (rv < 0)
++            return rv;
+ 
+         output->format = req_format;
+ 
+@@ -515,42 +546,21 @@ static int v4l2_send_frame(AVCodecContext *avctx, const AVFrame *frame)
+     return rv;
+ }
+ 
+-/* Only cache a leading run of Annex B parameter sets. In particular
+- * never save a slice, AUD or SEI for replay at every random access point. */
+-static int mvx_parameter_sets(enum AVCodecID codec, const uint8_t *p, int size)
+-{
+-    int found = 0;
+-
+-    if (codec != AV_CODEC_ID_H264 && codec != AV_CODEC_ID_HEVC)
+-        return 0;
+-
+-    for (int i = 0; i <= size - 4; i++) {
+-        int type;
+-
+-        if (p[i] || p[i + 1] || p[i + 2] != 1)
+-            continue;
+-        type = codec == AV_CODEC_ID_H264 ? p[i + 3] & 31 : (p[i + 3] >> 1) & 63;
+-        if (codec == AV_CODEC_ID_H264 ? (type != 7 && type != 8) :
+-                                        (type < 32 || type > 34))
+-            return found ? i - (i && !p[i - 1]) : 0;
+-        found = 1;
+-        i += 3;
+-    }
+-    return found ? size : 0;
+-}
+-
+ static int v4l2_receive_packet(AVCodecContext *avctx, AVPacket *avpkt)
+ {
+     V4L2m2mContext *s = ((V4L2m2mPriv*)avctx->priv_data)->context;
+     V4L2Context *const capture = &s->capture;
+     V4L2Context *const output = &s->output;
+     AVFrame *frame = s->frame;
++    const int strict_drain = s->quirks & FF_V4L2_QUIRK_CIX_MVX;
+     int ret;
+ 
+     av_log(avctx, AV_LOG_TRACE, "<<< %s: qlen out %d cap %d\n", __func__,
+            ff_v4l2_context_q_count(output), ff_v4l2_context_q_count(capture));
+ 
+-    ff_v4l2_dq_all(output, 0);
++    ret = ff_v4l2_dq_all(output, 0);
++    if (ret < 0)
++        return ret;
+ 
+     if (s->draining)
+         goto dequeue;
+@@ -560,12 +570,15 @@ static int v4l2_receive_packet(AVCodecContext *avctx, AVPacket *avpkt)
+         if (ret < 0 && ret != AVERROR_EOF)
+             return ret;
+ 
+-        if (ret == AVERROR_EOF)
++        if (ret == AVERROR_EOF) {
++            if (!output->streamon)
++                return AVERROR_EOF;
+             frame = NULL;
++        }
+     }
+ 
+     ret = v4l2_send_frame(avctx, frame);
+-    if (ret != AVERROR(EAGAIN))
++    if (frame && ret != AVERROR(EAGAIN))
+         av_frame_unref(frame);
+ 
+     if (ret < 0 && ret != AVERROR(EAGAIN))
+@@ -590,7 +603,8 @@ static int v4l2_receive_packet(AVCodecContext *avctx, AVPacket *avpkt)
+ dequeue:
+     // Dequeue a frame
+     for (;;) {
+-        int t = q_full(output) ? -1 : s->draining ? 300 : 0;
++        int t = s->draining && strict_drain ? 3000 :
++                q_full(output) ? -1 : s->draining ? 300 : 0;
+         int rv2;
+ 
+         // If output is full wait for either a packet or output to become not full
+@@ -599,20 +613,30 @@ dequeue:
+         // If output was full retry packet dequeue
+         t = (ret != AVERROR(EAGAIN) || t != -1) ? 0 : 300;
+         rv2 = ff_v4l2_dq_all(output, t);
++        if (rv2 < 0 && rv2 != AVERROR(EAGAIN)) {
++            av_packet_unref(avpkt);
++            return rv2;
++        }
+         if (t == 0 || rv2 != 0)
+             break;
+     }
+-    if (ret)
+-        return (s->draining && ret == AVERROR(EAGAIN)) ? AVERROR_EOF : ret;
++    if (ret == AVERROR(EAGAIN) && s->draining)
++        return strict_drain ? AVERROR(ETIMEDOUT) : AVERROR_EOF;
++    if (ret < 0)
++        return ret;
++    if (avpkt->flags & AV_PKT_FLAG_CORRUPT) {
++        av_packet_unref(avpkt);
++        return AVERROR_INVALIDDATA;
++    }
+ 
+     if (capture->first_buf == 1 && (s->quirks & FF_V4L2_QUIRK_CIX_MVX) &&
+-        !mvx_parameter_sets(avctx->codec_id, avpkt->data, avpkt->size))
++        !ff_v4l2_mvx_parameter_sets(avctx->codec_id, avpkt->data, avpkt->size))
+         capture->first_buf = 2;
+ 
+     if (capture->first_buf == 1) {
+         uint8_t * data;
+         const int len = (s->quirks & FF_V4L2_QUIRK_CIX_MVX) ?
+-            mvx_parameter_sets(avctx->codec_id, avpkt->data, avpkt->size) : avpkt->size;
++            ff_v4l2_mvx_parameter_sets(avctx->codec_id, avpkt->data, avpkt->size) : avpkt->size;
+ 
+         // 1st buffer after streamon should be SPS/PPS
+         capture->first_buf = 2;
+@@ -642,10 +666,7 @@ dequeue:
+ 
+         if (!avpkt->size) {
+             av_packet_unref(avpkt);
+-            ret = ff_v4l2_context_dequeue_packet(capture, avpkt, 0);
+-            ff_v4l2_dq_all(output, 0);
+-            if (ret)
+-                return ret;
++            goto dequeue;
+         }
+     }
+ 
+@@ -668,7 +689,7 @@ dequeue:
+     // Add SPS/PPS to the start of every key frame if non-global headers
+     if ((avpkt->flags & AV_PKT_FLAG_KEY) && s->extdata_size &&
+         (!(s->quirks & FF_V4L2_QUIRK_CIX_MVX) ||
+-         !mvx_parameter_sets(avctx->codec_id, avpkt->data, avpkt->size))) {
++         !ff_v4l2_mvx_parameter_sets(avctx->codec_id, avpkt->data, avpkt->size))) {
+         const size_t newlen = s->extdata_size + avpkt->size;
+         AVBufferRef *buf;
+ 
+@@ -747,7 +768,8 @@ static av_cold int v4l2_encode_init(AVCodecContext *avctx)
+     pix_fmt_output = ff_v4l2_format_v4l2_to_avfmt(v4l2_fmt_output, AV_CODEC_ID_RAWVIDEO);
+     if (!s->input_drm && pix_fmt_output != avctx->pix_fmt) {
+         const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(pix_fmt_output);
+-        av_log(avctx, AV_LOG_ERROR, "Encoder requires %s pixel format.\n", desc->name);
++        av_log(avctx, AV_LOG_ERROR, "Encoder requires %s pixel format.\n",
++               desc ? desc->name : "an unknown");
+         return AVERROR(EINVAL);
+     }
+ 
