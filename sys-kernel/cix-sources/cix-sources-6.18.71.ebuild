@@ -516,6 +516,7 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/71200-cix-mvx-fence-firmware-before-returning-buffers.patch
 		"${FILESDIR}"/6.18.x/71205-cix-mvx-drain-active-decoder-source-changes.patch
 		"${FILESDIR}"/6.18.x/71210-cix-mvx-reject-impossible-decoder-mmap-pools.patch
+		"${FILESDIR}"/6.18.x/71215-cix-mvx-validate-shared-nv12-component-imports.patch
 		"${FILESDIR}"/6.18.x/71500-misc-armchina-npu-import-sky1-driver.patch
 		"${FILESDIR}"/71510-misc-armchina-npu-harden-raw-register-io.patch
 		"${FILESDIR}"/71520-misc-armchina-npu-restrict-to-cix-sky1-v3.patch

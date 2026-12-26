@@ -788,6 +788,11 @@ For NV12, NV21, YUV420 and P010 request zero or one memory plane for a
 single buffer. The chroma follows the full luma allocation. Prefer explicit
 NV12M, NV21M, YUV420M or the CIX M010 for separate planes. Explicit
 two- or three-plane requests with the old CIX FourCCs remain supported.
+For legacy NV12 decoder capture, CIX VA-API 2.0.0 supplies two exact
+component lengths on one page-rounded DMA-BUF. Both offsets are zero.
+The driver checks the shared mapping and places UV after the full Y plane.
+This convention does not apply to NV12M.
+
 Check the returned format, pitches, buffer count and sizes after every
 source change. If streaming with sufficient compatible buffers, resume
 with DEC_CMD_START. Otherwise restart CAPTURE with a new pool.
@@ -848,6 +853,8 @@ incompatible layouts with STREAMOFF and a new CAPTURE pool.
 | 7.4 | `7.4.x/71205-cix-mvx-drain-active-decoder-source-changes.patch` | — |
 | 6.18 | `6.18.x/71210-cix-mvx-reject-impossible-decoder-mmap-pools.patch` | — |
 | 7.4 | `7.4.x/71210-cix-mvx-reject-impossible-decoder-mmap-pools.patch` | — |
+| 6.18 | `6.18.x/71215-cix-mvx-validate-shared-nv12-component-imports.patch` | — |
+| 7.4 | `7.4.x/71215-cix-mvx-validate-shared-nv12-component-imports.patch` | — |
 
 </details>
 
