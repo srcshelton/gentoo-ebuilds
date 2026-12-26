@@ -162,7 +162,7 @@ SLOT="${_}/${FFMPEG_SUBSLOT}"
 IUSE="
 	${FFMPEG_IUSE_MAP[*]%:*}
 	${FFMPEG_UNSLOTTED:+chromium}
-	${FFMPEG_SOC_PATCH:+soc soc-av1}
+	${FFMPEG_SOC_PATCH:+soc require-soc-av1}
 "
 REQUIRED_USE="
 	cuda-clang? ( nvenc )
@@ -173,7 +173,7 @@ REQUIRED_USE="
 	rubberband? ( gpl ) samba? ( gpl ) vidstab? ( gpl ) x264? ( gpl )
 	x265? ( gpl ) xvid? ( gpl )
 	${FFMPEG_UNSLOTTED:+chromium? ( opus )}
-	${FFMPEG_SOC_PATCH:+soc? ( drm ) soc-av1? ( soc )}
+	${FFMPEG_SOC_PATCH:+soc? ( drm ) require-soc-av1? ( soc )}
 "
 RESTRICT="gpl? ( fdk? ( bindist ) )"
 
@@ -323,8 +323,8 @@ DEPEND="
 	X? ( x11-base/xorg-proto )
 	amf? ( >=media-libs/amf-headers-1.5.0 )
 	kernel_linux? (
-		soc-av1? ( virtual/os-headers:70000 )
-		!soc-av1? ( virtual/os-headers:60000 )
+		require-soc-av1? ( virtual/os-headers:70000 )
+		!require-soc-av1? ( virtual/os-headers:60000 )
 	)
 	ladspa? ( media-libs/ladspa-sdk )
 	nvenc? ( >=media-libs/nv-codec-headers-12.1.14.0 )
@@ -619,9 +619,9 @@ multilib_src_configure() {
 
 	# Probe the target UAPI via configure, including when cross-compiling.
 	if use soc && ! grep -qx '#define CONFIG_AV1_V4L2M2M_DECODER 1' config_components.h; then
-		use soc-av1 && die "Requested av1_v4l2m2m decoder is unavailable"
+		use require-soc-av1 && die "Requested av1_v4l2m2m decoder is unavailable"
 		ewarn "av1_v4l2m2m is unavailable in this build. It requires V4L2_PIX_FMT_AV1"
-		ewarn "in the installed headers. Enable USE=soc-av1 to require it."
+		ewarn "in the installed headers. Enable USE=require-soc-av1 to require it."
 	fi
 }
 

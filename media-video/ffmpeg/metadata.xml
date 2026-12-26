@@ -72,6 +72,12 @@
 		<flag name="quirc">Enable QR decoding support via <pkg>media-libs/quirc</pkg></flag>
 		<flag name="rabbitmq">Enable AMQP stream support via <pkg>net-libs/rabbitmq-c</pkg></flag>
 		<flag name="rav1e">Enable AV1 encoding support via <pkg>media-video/rav1e</pkg></flag>
+		<flag name="require-soc-av1">
+			Require the av1_v4l2m2m decoder at build time. Requires the soc flag
+			and Linux 7.0 or newer userspace headers. With soc enabled and this
+			flag disabled, FFmpeg detects the decoder from the installed headers
+			and warns if it is unavailable.
+		</flag>
 		<flag name="rist">Enable Reliable Internet Stream Transport (RIST) protocol support via <pkg>net-libs/librist</pkg></flag>
 		<flag name="rubberband">Enable time-stretching and pitch-shifting audio filter support via <pkg>media-libs/rubberband</pkg></flag>
 		<flag name="sdl">Enable use of the Simple Direct Layer library (required for the ffplay command)</flag>
@@ -82,7 +88,6 @@
 		</flag>
 		<flag name="sndio">Enable audio output support via <pkg>media-sound/sndio</pkg></flag>
 		<flag name="soc">Apply additional patches for efficient playback on some SoCs (e.g. ARM, RISC-V)</flag>
-		<flag name="soc-av1">Require the V4L2 M2M AV1 decoder and Linux 7 or newer userspace headers. With soc alone the decoder is auto-detected.</flag>
 		<flag name="sofa">Enable Spatially Oriented Format for Acoustics (SOFA) audio filters via <pkg>media-libs/libmysofa</pkg></flag>
 		<flag name="srt">Enable Secure Reliable Transport (SRT) support via <pkg>net-libs/srt</pkg></flag>
 		<flag name="ssh">Enable SSH/SFTP support via <pkg>net-libs/libssh</pkg></flag>
