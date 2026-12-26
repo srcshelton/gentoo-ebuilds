@@ -408,6 +408,7 @@ src_prepare() {
 		"${FILESDIR}"/ffmpeg-soc-mvx-vp9.patch
 		"${FILESDIR}"/ffmpeg-soc-hevc-headers.patch
 		"${FILESDIR}"/ffmpeg-soc-mvx-drain.patch
+		"${FILESDIR}"/ffmpeg-soc-mvx-encoder-eof.patch
 	)
 
 	default

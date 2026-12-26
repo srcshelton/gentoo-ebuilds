@@ -1,0 +1,130 @@
+avcodec/v4l2: fail an MVX encode ending without picture data
+
+Lab O6 observed a successful STOP followed by an empty LAST with all
+four raw frames still outstanding during firmware startup. Track successful
+submission and picture payload separately. Header packets can precede or
+share a buffer with slices. A valid drain can end with an empty LAST.
+
+Based on Gentoo's Raspberry Pi SoC encoder and the CIX MVX buffer ABI.
+
+diff --git a/libavcodec/v4l2_context.c b/libavcodec/v4l2_context.c
+index 79f2c19..9e763bc 100644
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -1348,16 +1348,66 @@ int ff_v4l2_mvx_parameter_sets(enum AVCodecID codec, const uint8_t *p, int size)
+     return found ? size : 0;
+ }
+ 
++/* MVX can put configuration and a picture in the same buffer. Look for
++ * a slice (or MPEG-4 VOP) in start-code streams, even on a key buffer.
++ * Other MVX encoders have no separate in-band sequence header. */
++static int mvx_has_picture(enum AVCodecID codec, const AVPacket *pkt, unsigned int flags)
++{
++    const uint8_t *p = pkt->data;
++    const int size = pkt->size;
++    const unsigned int mvx_codec_config = 0xc1000000U;
++    const unsigned int mvx_encoder_stats = 0x00400000U;
++
++    if (!size || (flags & mvx_encoder_stats))
++        return 0;
++    if (codec != AV_CODEC_ID_H264 && codec != AV_CODEC_ID_HEVC && codec != AV_CODEC_ID_MPEG4)
++        return (flags & mvx_codec_config) != mvx_codec_config;
++
++    for (int i = 0; i <= size - 5; i++) {
++        int type, first, payload = i + 4;
++
++        if (p[i] || p[i + 1] || p[i + 2] != 1)
++            continue;
++        if (codec == AV_CODEC_ID_MPEG4) {
++            if (p[i + 3] != 0xb6)
++                continue;
++        } else if (codec == AV_CODEC_ID_H264) {
++            type = p[i + 3] & 31;
++            if ((p[i + 3] & 0x80) || !((type >= 1 && type <= 5) || (type >= 19 && type <= 21)))
++                continue;
++            if (type == 20 || type == 21) {
++                if (size - payload < 4)
++                    continue;
++                payload += 3;
++            }
++        } else {
++            type = p[i + 3] >> 1;
++            if (!(p[i + 4] & 7) || !(type <= 9 || (type >= 16 && type <= 21)))
++                continue;
++            payload++;
++        }
++        /* Exclude a bare header followed by padding or another start code. */
++        first = payload;
++        while (payload < size && !p[payload])
++            payload++;
++        if (payload < size && (p[payload] != 1 || payload - first < 2))
++            return 1;
++    }
++    return 0;
++}
++
+ int ff_v4l2_context_dequeue_packet(V4L2Context* ctx, AVPacket* pkt, int timeout)
+ {
+     V4L2m2mContext *s = ctx_to_m2mctx(ctx);
+     AVCodecContext *const avctx = s->avctx;
+     V4L2Buffer *avbuf;
++    unsigned int flags;
+     int rv;
+ 
+     do {
+         if ((rv = get_qbuf(ctx, &avbuf, timeout)) != 0)
+             return rv == AVERROR(ENOSPC) ? AVERROR(EAGAIN) : rv;  // Caller not currently expecting ENOSPC
++        flags = avbuf->buf.flags; // Conversion releases and requeues the buffer.
+         if ((rv = ff_v4l2_buffer_buf_to_avpkt(pkt, avbuf)) != 0)
+             return rv;
+         // A standalone parameter-set buffer can carry the same timestamp
+@@ -1367,6 +1417,9 @@ int ff_v4l2_context_dequeue_packet(V4L2Context* ctx, AVPacket* pkt, int timeout)
+             return 0;
+     } while (xlat_pts_pkt_out(avctx, &s->xlat, pkt) != 0);
+ 
++    if (s->mvx_input_queued && !s->mvx_picture_seen && !(pkt->flags & AV_PKT_FLAG_CORRUPT))
++        s->mvx_picture_seen = mvx_has_picture(avctx->codec_id, pkt, flags);
++
+     return 0;
+ }
+ 
+diff --git a/libavcodec/v4l2_m2m.h b/libavcodec/v4l2_m2m.h
+index df4e552..b55adb2 100644
+--- a/libavcodec/v4l2_m2m.h
++++ b/libavcodec/v4l2_m2m.h
+@@ -94,6 +94,10 @@ typedef struct V4L2m2mContext {
+     /* Reference to a frame. Only used during encoding */
+     AVFrame *frame;
+ 
++    /* Encoder progress is independent of header packets and frame order. */
++    int mvx_input_queued;
++    int mvx_picture_seen;
++
+     /* Reference to self; only valid while codec is active. */
+     struct V4L2m2mContext *self_ref;
+ 
+diff --git a/libavcodec/v4l2_m2m_enc.c b/libavcodec/v4l2_m2m_enc.c
+index a4b151c..8443947 100644
+--- a/libavcodec/v4l2_m2m_enc.c
++++ b/libavcodec/v4l2_m2m_enc.c
+@@ -656,6 +656,8 @@ static int v4l2_receive_packet(AVCodecContext *avctx, AVPacket *avpkt)
+     }
+ 
+     ret = v4l2_send_frame(avctx, frame);
++    if (!ret && frame && (s->quirks & FF_V4L2_QUIRK_CIX_MVX))
++        s->mvx_input_queued = 1;
+     if (frame && ret != AVERROR(EAGAIN))
+         av_frame_unref(frame);
+ 
+@@ -698,6 +700,11 @@ dequeue:
+         if (t == 0 || rv2 != 0)
+             break;
+     }
++    /* A cold MVX STOP can acknowledge EOS before encoding any input. */
++    if (ret == AVERROR_EOF && s->mvx_input_queued && !s->mvx_picture_seen) {
++        av_log(avctx, AV_LOG_ERROR, "MVX encoder ended without a coded picture after accepting input\n");
++        return AVERROR(EIO);
++    }
+     if (ret == AVERROR(EAGAIN) && s->draining)
+         return strict_drain ? AVERROR(ETIMEDOUT) : AVERROR_EOF;
+     if (ret < 0)
