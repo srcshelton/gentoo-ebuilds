@@ -8,10 +8,10 @@ Based on Robert Gonciarz’s Orion work (under the FFmpeg source licence):
 https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb293e839ca621c967/patches/media-video/ffmpeg
 
 diff --git a/libavcodec/v4l2_buffers.c b/libavcodec/v4l2_buffers.c
-index 741e62f..02a0dc5 100644
+index 382ca0e..92082c6 100644
 --- a/libavcodec/v4l2_buffers.c
 +++ b/libavcodec/v4l2_buffers.c
-@@ -995,14 +995,30 @@ int ff_v4l2_buffer_buf_to_avframe(AVFrame *frame, V4L2Buffer *avbuf)
+@@ -1003,14 +1003,30 @@ int ff_v4l2_buffer_buf_to_avframe(AVFrame *frame, V4L2Buffer *avbuf)
  
  int ff_v4l2_buffer_buf_to_avpkt(AVPacket *pkt, V4L2Buffer *avbuf)
  {
@@ -47,7 +47,7 @@ index 741e62f..02a0dc5 100644
      pkt->flags = 0;
  
      if (avbuf->buf.flags & V4L2_BUF_FLAG_KEYFRAME)
-@@ -1014,6 +1030,7 @@ int ff_v4l2_buffer_buf_to_avpkt(AVPacket *pkt, V4L2Buffer *avbuf)
+@@ -1022,6 +1038,7 @@ int ff_v4l2_buffer_buf_to_avpkt(AVPacket *pkt, V4L2Buffer *avbuf)
      }
  
      pkt->dts = pkt->pts = v4l2_get_pts(avbuf);
@@ -55,7 +55,7 @@ index 741e62f..02a0dc5 100644
  
      return 0;
  }
-@@ -1024,6 +1041,11 @@ int ff_v4l2_buffer_avpkt_to_buf_ext(const AVPacket * const pkt, V4L2Buffer * con
+@@ -1032,6 +1049,11 @@ int ff_v4l2_buffer_avpkt_to_buf_ext(const AVPacket * const pkt, V4L2Buffer * con
  {
      int ret;
  

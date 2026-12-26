@@ -1,14 +1,14 @@
-avcodec/v4l2: honour negotiated NV12, NV21 and P010 storage
+avcodec/v4l2: honour negotiated NV12, NV21, P010 and YU12 storage
 
-Use the dequeued offsets for DRM as for software frames. Check both
-allocations before accessing pixels. Copy only visible bytes, with the
-full negotiated luma height before interleaved chroma in one buffer.
+Use the dequeued offsets for DRM as for software frames. Check every
+allocation before accessing pixels. Copy only visible bytes and use
+the full negotiated luma height before chroma in one buffer.
 
 Based on Robert Gonciarz’s Orion work (under the FFmpeg source licence):
 https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb293e839ca621c967/patches/media-video/ffmpeg
 
 diff --git a/libavcodec/v4l2_buffers.c b/libavcodec/v4l2_buffers.c
-index a9d208b..741e62f 100644
+index a9d208b..382ca0e 100644
 --- a/libavcodec/v4l2_buffers.c
 +++ b/libavcodec/v4l2_buffers.c
 @@ -34,6 +34,7 @@
@@ -52,7 +52,7 @@ index a9d208b..741e62f 100644
          layer->planes[1].pitch = avbuf->plane_info[0].bytesperline;
          break;
  
-@@ -506,8 +509,8 @@ static uint8_t * v4l2_get_drm_frame(V4L2Buffer *avbuf)
+@@ -506,14 +509,13 @@ static uint8_t * v4l2_get_drm_frame(V4L2Buffer *avbuf)
          layer->nb_planes = 3;
  
          layer->planes[1].object_index = 0;
@@ -63,12 +63,19 @@ index a9d208b..741e62f 100644
          layer->planes[1].pitch = avbuf->plane_info[0].bytesperline >> 1;
  
          layer->planes[2].object_index = 0;
-@@ -656,6 +659,37 @@ static AVBufferRef * wrap_avbuf(V4L2Buffer * const avbuf)
+         layer->planes[2].offset = layer->planes[1].offset +
+-            ((avbuf->plane_info[0].bytesperline *
+-              avbuf->context->format.fmt.pix.height) >> 2);
++            layer->planes[1].pitch * ((ff_v4l2_get_format_height(&avbuf->context->format) + 1) / 2);
+         layer->planes[2].pitch = avbuf->plane_info[0].bytesperline >> 1;
+         break;
+ 
+@@ -656,6 +658,43 @@ static AVBufferRef * wrap_avbuf(V4L2Buffer * const avbuf)
      return newbuf;
  }
  
 +/* A fourcc does not determine the number of V4L2 memory planes. */
-+static int check_semiplanar(const V4L2Buffer *buf)
++static int check_yuv420(const V4L2Buffer *buf)
 +{
 +    const struct v4l2_format *fmt = &buf->context->format;
 +    const unsigned int h = ff_v4l2_get_format_height(fmt);
@@ -76,11 +83,12 @@ index a9d208b..741e62f 100644
 +    const enum AVPixelFormat pix = buf->context->av_pix_fmt;
 +    int lines[4];
 +
-+    if (pix != AV_PIX_FMT_NV12 && pix != AV_PIX_FMT_NV21 && pix != AV_PIX_FMT_P010LE)
++    if (pix != AV_PIX_FMT_YUV420P && pix != AV_PIX_FMT_NV12 &&
++        pix != AV_PIX_FMT_NV21 && pix != AV_PIX_FMT_P010LE)
 +        return 0;
 +    if (!w || !h || w > INT_MAX || h > INT_MAX ||
 +        av_image_fill_linesizes(lines, pix, w) < 0 ||
-+        (buf->num_planes != 1 && buf->num_planes != 2))
++        (buf->num_planes != 1 && buf->num_planes != (pix == AV_PIX_FMT_YUV420P ? 3 : 2)))
 +        return AVERROR_INVALIDDATA;
 +
 +    for (int i = 0; i < buf->num_planes; i++) {
@@ -89,9 +97,14 @@ index a9d208b..741e62f 100644
 +        const size_t pitch = buf->plane_info[i].bytesperline;
 +        const size_t rows = buf->num_planes == 1 ? h + (h + 1) / 2 :
 +                            i ? (h + 1) / 2 : h;
-+        const int row = buf->num_planes == 1 ? FFMAX(lines[0], lines[1]) : lines[i];
-+
-+        if (pitch < row || pitch > INT_MAX || offset > length ||
++        /* In contiguous YU12 the two half-pitch chroma planes together
++         * occupy the same space as one plane of interleaved chroma. */
++        if (buf->num_planes == 1 && pix == AV_PIX_FMT_YUV420P &&
++            ((pitch & 1) || pitch / 2 < lines[1]))
++            return AVERROR_INVALIDDATA;
++        if (buf->num_planes == 1 && pix != AV_PIX_FMT_YUV420P && pitch < lines[1])
++            return AVERROR_INVALIDDATA;
++        if (pitch < lines[i] || pitch > INT_MAX || offset > length ||
 +            rows > (length - offset) / pitch)
 +            return AVERROR_INVALIDDATA;
 +    }
@@ -101,17 +114,17 @@ index a9d208b..741e62f 100644
  static int v4l2_buffer_buf_to_swframe(AVFrame *frame, V4L2Buffer *avbuf)
  {
      int i;
-@@ -666,6 +700,9 @@ static int v4l2_buffer_buf_to_swframe(AVFrame *frame, V4L2Buffer *avbuf)
+@@ -666,6 +705,9 @@ static int v4l2_buffer_buf_to_swframe(AVFrame *frame, V4L2Buffer *avbuf)
      if (frame->buf[0] == NULL)
          return AVERROR(ENOMEM);
  
-+    if (check_semiplanar(avbuf) < 0)
++    if (check_yuv420(avbuf) < 0)
 +        return AVERROR_INVALIDDATA;
 +
      if (buf_to_m2mctx(avbuf)->output_drm) {
  #if !CONFIG_LIBDRM
          return AVERROR_OPTION_NOT_FOUND;
-@@ -693,10 +730,11 @@ static int v4l2_buffer_buf_to_swframe(AVFrame *frame, V4L2Buffer *avbuf)
+@@ -693,10 +735,11 @@ static int v4l2_buffer_buf_to_swframe(AVFrame *frame, V4L2Buffer *avbuf)
      switch (avbuf->context->av_pix_fmt) {
      case AV_PIX_FMT_NV12:
      case AV_PIX_FMT_NV21:
@@ -124,36 +137,40 @@ index a9d208b..741e62f 100644
          break;
  
      case AV_PIX_FMT_YUV420P:
-@@ -704,7 +742,7 @@ static int v4l2_buffer_buf_to_swframe(AVFrame *frame, V4L2Buffer *avbuf)
+@@ -704,8 +747,8 @@ static int v4l2_buffer_buf_to_swframe(AVFrame *frame, V4L2Buffer *avbuf)
              break;
          frame->linesize[1] = frame->linesize[0] / 2;
          frame->linesize[2] = frame->linesize[1];
 -        frame->data[1] = frame->data[0] + frame->linesize[0] * ff_v4l2_get_format_height(&avbuf->context->format);
+-        frame->data[2] = frame->data[1] + frame->linesize[1] * ff_v4l2_get_format_height(&avbuf->context->format) / 2;
 +        frame->data[1] = frame->data[0] + (size_t)frame->linesize[0] * ff_v4l2_get_format_height(&avbuf->context->format);
-         frame->data[2] = frame->data[1] + frame->linesize[1] * ff_v4l2_get_format_height(&avbuf->context->format) / 2;
++        frame->data[2] = frame->data[1] + (size_t)frame->linesize[1] * ((ff_v4l2_get_format_height(&avbuf->context->format) + 1) / 2);
          break;
  
-@@ -771,6 +809,37 @@ static int v4l2_buffer_primeframe_to_buf(const AVFrame *frame, V4L2Buffer *out)
+     default:
+@@ -771,6 +814,40 @@ static int v4l2_buffer_primeframe_to_buf(const AVFrame *frame, V4L2Buffer *out)
      return 0;
  }
  
-+static int copy_semiplanar(const AVFrame *frame, V4L2Buffer *out)
++static int copy_yuv420(const AVFrame *frame, V4L2Buffer *out)
 +{
 +    const int h = ff_v4l2_get_format_height(&out->context->format);
++    const int planar = frame->format == AV_PIX_FMT_YUV420P;
++    size_t next = 0;
 +    int row[4];
 +
 +    if (frame->format != out->context->av_pix_fmt ||
 +        frame->height <= 0 || frame->height > h || frame->width <= 0 ||
 +        frame->width > ff_v4l2_get_format_width(&out->context->format) ||
-+        check_semiplanar(out) < 0 ||
++        check_yuv420(out) < 0 ||
 +        av_image_fill_linesizes(row, frame->format, frame->width) < 0)
 +        return AVERROR(EINVAL);
 +
-+    for (int i = 0; i < 2; i++) {
++    for (int i = 0; i < (planar ? 3 : 2); i++) {
 +        const int p = out->num_planes == 1 ? 0 : i;
 +        const struct V4L2Plane_info *plane = &out->plane_info[p];
-+        const size_t pitch = plane->bytesperline;
-+        const size_t offset = out->planes[p].data_offset + (p == i ? 0 : pitch * h);
++        const size_t pitch = planar && p != i ? plane->bytesperline / 2 : plane->bytesperline;
++        const size_t offset = p == i ? out->planes[p].data_offset : next;
 +        const size_t end = offset + pitch * (i ? ((unsigned)h + 1) / 2 : h);
 +
 +        if (!plane->mm_addr || !frame->data[i] || end > UINT32_MAX ||
@@ -164,6 +181,7 @@ index a9d208b..741e62f 100644
 +                            frame->data[i], frame->linesize[i], row[i],
 +                            i ? AV_CEIL_RSHIFT(frame->height, 1) : frame->height);
 +        set_buf_length(out, p, end, plane->length);
++        next = end;
 +    }
 +    return 0;
 +}
@@ -171,13 +189,13 @@ index a9d208b..741e62f 100644
  static int v4l2_buffer_swframe_to_buf(const AVFrame *frame, V4L2Buffer *out)
  {
      int i;
-@@ -779,6 +848,10 @@ static int v4l2_buffer_swframe_to_buf(const AVFrame *frame, V4L2Buffer *out)
+@@ -779,6 +856,10 @@ static int v4l2_buffer_swframe_to_buf(const AVFrame *frame, V4L2Buffer *out)
  
      const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(frame->format);
  
 +    if (frame->format == AV_PIX_FMT_NV12 || frame->format == AV_PIX_FMT_NV21 ||
-+        frame->format == AV_PIX_FMT_P010LE)
-+        return copy_semiplanar(frame, out);
++        frame->format == AV_PIX_FMT_P010LE || frame->format == AV_PIX_FMT_YUV420P)
++        return copy_yuv420(frame, out);
 +
      if ((desc->flags & AV_PIX_FMT_FLAG_HWACCEL) != 0) {
          av_log(NULL, AV_LOG_ERROR, "%s: HWACCEL cannot be copied\n", __func__);

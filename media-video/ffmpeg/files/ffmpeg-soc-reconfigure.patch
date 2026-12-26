@@ -10,10 +10,10 @@ https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb
 Layout comparison also informed by matsta10, FFmpeg PR 27168.
 
 diff --git a/libavcodec/v4l2_buffers.c b/libavcodec/v4l2_buffers.c
-index 02a0dc5..559c32b 100644
+index 92082c6..e5cc403 100644
 --- a/libavcodec/v4l2_buffers.c
 +++ b/libavcodec/v4l2_buffers.c
-@@ -1153,10 +1153,24 @@ int ff_v4l2_buffer_initialize(AVBufferRef ** pbufref, int index, V4L2Context *ct
+@@ -1161,10 +1161,24 @@ int ff_v4l2_buffer_initialize(AVBufferRef ** pbufref, int index, V4L2Context *ct
      } else
          avbuf->num_planes = 1;
  
@@ -38,18 +38,18 @@ index 02a0dc5..559c32b 100644
          avbuf->plane_info[i].bytesperline = V4L2_TYPE_IS_MULTIPLANAR(ctx->type) ?
              ctx->format.fmt.pix_mp.plane_fmt[i].bytesperline :
              ctx->format.fmt.pix.bytesperline;
-@@ -1186,6 +1200,10 @@ int ff_v4l2_buffer_initialize(AVBufferRef ** pbufref, int index, V4L2Context *ct
+@@ -1194,6 +1208,10 @@ int ff_v4l2_buffer_initialize(AVBufferRef ** pbufref, int index, V4L2Context *ct
          }
      }
  
-+    if (ctx->av_codec_id == AV_CODEC_ID_RAWVIDEO && check_semiplanar(avbuf) < 0) {
++    if (ctx->av_codec_id == AV_CODEC_ID_RAWVIDEO && check_yuv420(avbuf) < 0) {
 +        ret = AVERROR_INVALIDDATA;
 +        goto fail;
 +    }
      avbuf->status = V4L2BUF_AVAILABLE;
  
      if (V4L2_TYPE_IS_MULTIPLANAR(ctx->type)) {
-@@ -1193,8 +1211,7 @@ int ff_v4l2_buffer_initialize(AVBufferRef ** pbufref, int index, V4L2Context *ct
+@@ -1201,8 +1219,7 @@ int ff_v4l2_buffer_initialize(AVBufferRef ** pbufref, int index, V4L2Context *ct
          avbuf->buf.length   = avbuf->num_planes;
  
      } else {
