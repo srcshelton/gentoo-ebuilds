@@ -1,0 +1,631 @@
+diff --git a/drivers/misc/armchina-npu/aipu.c b/drivers/misc/armchina-npu/aipu.c
+index 42edb0041de9a4eeb55915e124bd8282ff4ef6f1..b219c219530590e1fe87987057c21dcdef006c42 100644
+--- a/drivers/misc/armchina-npu/aipu.c
++++ b/drivers/misc/armchina-npu/aipu.c
+@@ -592,16 +592,12 @@ static int aipu_mmap(struct file *filp, struct vm_area_struct *vma)
+ 
+ static __poll_t aipu_poll(struct file *filp, struct poll_table_struct *wait)
+ {
+-	__poll_t mask = 0;
+ 	struct aipu_priv *aipu = aipu_file_priv(filp);
+ 
+ 	if (aipu_priv_is_removing(aipu))
+ 		return EPOLLERR | EPOLLHUP;
+ 
+-	if (aipu_job_manager_has_end_job(&aipu->job_manager, filp, wait, task_pid_nr(current)))
+-		mask |= EPOLLIN | EPOLLRDNORM;
+-
+-	return mask;
++	return aipu_job_manager_poll(&aipu->job_manager, filp, wait, task_pid_nr(current));
+ }
+ 
+ static const struct file_operations aipu_fops = {
+diff --git a/drivers/misc/armchina-npu/aipu_job_manager.c b/drivers/misc/armchina-npu/aipu_job_manager.c
+index 913951a6759dc9167b020eed746d6089fac720ea..7ade2894b5e7db292cfc977cd7c4a4b4055f0a64 100644
+--- a/drivers/misc/armchina-npu/aipu_job_manager.c
++++ b/drivers/misc/armchina-npu/aipu_job_manager.c
+@@ -194,103 +194,8 @@ static bool aipu_start_coredump_timeout(struct aipu_job *job)
+ 		msecs_to_jiffies(AIPU_COREDUMP_TIMEOUT_MS));
+ }
+ 
+-static struct aipu_thread_wait_queue *
+-do_create_thread_wait_queue(int uthread_id, struct aipu_file_ctx *owner)
+-{
+-	struct aipu_thread_wait_queue *new_wait_queue =
+-		kzalloc(sizeof(*new_wait_queue), GFP_KERNEL);
+-
+-	if (unlikely(!new_wait_queue))
+-		return ERR_PTR(-ENOMEM);
+-	new_wait_queue->ref_cnt = 0;
+-	new_wait_queue->uthread_id = uthread_id;
+-	new_wait_queue->owner = owner;
+-	init_waitqueue_head(&new_wait_queue->p_wait);
+-	INIT_LIST_HEAD(&new_wait_queue->node);
+-	return new_wait_queue;
+-}
+-
+-static struct aipu_thread_wait_queue *get_thread_wait_queue(struct aipu_thread_wait_queue *head,
+-							    int uthread_id,
+-							    struct aipu_file_ctx *owner)
+-{
+-	struct aipu_thread_wait_queue *curr = NULL;
+-
+-	if (unlikely(!head))
+-		return ERR_PTR(-EINVAL);
+-
+-	list_for_each_entry(curr, &head->node, node) {
+-		if (curr->uthread_id == uthread_id && curr->owner == owner)
+-			return curr;
+-	}
+-	return ERR_PTR(-EINVAL);
+-}
+-
+-static struct aipu_thread_wait_queue *create_thread_wait_queue(struct aipu_thread_wait_queue *head,
+-							       int uthread_id,
+-							       struct aipu_file_ctx *owner)
+-{
+-	struct aipu_thread_wait_queue *queue = get_thread_wait_queue(head, uthread_id, owner);
+-
+-	if (IS_ERR(queue)) {
+-		queue = do_create_thread_wait_queue(uthread_id, owner);
+-		if (!IS_ERR(queue) && head)
+-			list_add_tail(&queue->node, &head->node);
+-		else
+-			return queue;
+-	}
+-	return queue;
+-}
+-
+-static void delete_wait_queue(struct aipu_thread_wait_queue **wait_queue_head)
+-{
+-	struct aipu_thread_wait_queue *curr = NULL;
+-	struct aipu_thread_wait_queue *next = NULL;
+-
+-	if (wait_queue_head && *wait_queue_head) {
+-		list_for_each_entry_safe(curr, next, &(*wait_queue_head)->node, node) {
+-			list_del(&curr->node);
+-			kfree(curr);
+-		}
+-		kfree(*wait_queue_head);
+-		*wait_queue_head = NULL;
+-	}
+-}
+-
+-static void delete_thread_wait_queue(struct aipu_thread_wait_queue *head,
+-				     struct aipu_file_ctx *owner)
+-{
+-	struct aipu_thread_wait_queue *curr = NULL;
+-	struct aipu_thread_wait_queue *next = NULL;
+-
+-	if (unlikely(!head))
+-		return;
+-	list_for_each_entry_safe(curr, next, &head->node, node) {
+-		if (curr && curr->owner == owner && !curr->ref_cnt) {
+-			list_del(&curr->node);
+-			kfree(curr);
+-		}
+-	}
+-}
+-
+-static void delete_wait_node(struct aipu_thread_wait_queue **wait_queue_head,
+-			     wait_queue_head_t *wait_node)
+-{
+-	struct aipu_thread_wait_queue *job_queue = NULL;
+-
+-	if (!wait_queue_head || !*wait_queue_head || !wait_node)
+-		return;
+-
+-	job_queue =
+-		container_of(wait_node, struct aipu_thread_wait_queue, p_wait);
+-
+-	if (WARN_ON(job_queue->ref_cnt <= 0))
+-		return;
+-	job_queue->ref_cnt--;
+-}
+-
+ static int init_aipu_job(struct aipu_job_manager *manager, struct aipu_job *job,
+-			 struct aipu_job_desc *desc, struct aipu_thread_wait_queue *queue,
++			 struct aipu_job_desc *desc,
+ 			 struct aipu_file_ctx *owner)
+ {
+ 	if (unlikely(!job))
+@@ -301,13 +206,7 @@ static int init_aipu_job(struct aipu_job_manager *manager, struct aipu_job *job,
+ 	else
+ 		memset(&job->desc, 0, sizeof(job->desc));
+ 
+-	if (queue) {
+-		job->thread_queue = &queue->p_wait;
+-		queue->ref_cnt++;
+-	} else {
+-		job->thread_queue = NULL;
+-	}
+-
++	INIT_LIST_HEAD(&job->pending);
+ 	job->owner = owner;
+ 	job->uthread_id = task_pid_nr(current);
+ 	job->core_id = -1;
+@@ -343,6 +242,7 @@ static void destroy_aipu_job(struct aipu_job_manager *manager, struct aipu_job *
+ 	if (WARN_ON(!job))
+ 		return;
+ 	cancel_delayed_work_sync(&job->coredump_timeout_work);
++	list_del_init(&job->pending);
+ 
+ 	if (job->curr_hold_tcb) {
+ 		aipu_mm_unlink_tcb(manager->mm, job->curr_hold_tcb, false);
+@@ -377,7 +277,6 @@ static void destroy_aipu_job(struct aipu_job_manager *manager, struct aipu_job *
+ 
+ static struct aipu_job *create_aipu_job(struct aipu_job_manager *manager,
+ 					struct aipu_job_desc *desc,
+-					struct aipu_thread_wait_queue *queue,
+ 					struct aipu_file_ctx *owner)
+ {
+ 	int ret = 0;
+@@ -387,10 +286,8 @@ static struct aipu_job *create_aipu_job(struct aipu_job_manager *manager,
+ 	if (unlikely(!new_aipu_job))
+ 		return ERR_PTR(-ENOMEM);
+ 
+-	ret = init_aipu_job(manager, new_aipu_job, desc, queue, owner);
++	ret = init_aipu_job(manager, new_aipu_job, desc, owner);
+ 	if (unlikely(ret)) {
+-		delete_wait_node(&manager->wait_queue_head,
+-				 new_aipu_job->thread_queue);
+ 		destroy_aipu_job(manager, new_aipu_job);
+ 		new_aipu_job = NULL;
+ 		return ERR_PTR(ret);
+@@ -410,18 +307,6 @@ static struct aipu_job *create_aipu_job(struct aipu_job_manager *manager,
+ 	return new_aipu_job;
+ }
+ 
+-static void destroy_aipu_job_with_wait(struct aipu_job_manager *manager,
+-				       struct aipu_job *job)
+-{
+-	if (!job)
+-		return;
+-
+-	mutex_lock(&manager->wq_lock);
+-	delete_wait_node(&manager->wait_queue_head, job->thread_queue);
+-	destroy_aipu_job(manager, job);
+-	mutex_unlock(&manager->wq_lock);
+-}
+-
+ static void remove_aipu_job(struct aipu_job_manager *manager, struct aipu_job *job)
+ {
+ 	WARN_ON(!job);
+@@ -682,6 +567,8 @@ static int schedule_v3_job_no_lock(struct aipu_job_manager *manager, struct aipu
+ 	 */
+ 	pool->created = true;
+ 	job->state = AIPU_JOB_STATE_RUNNING;
++	list_add_tail(&job->pending, &job->owner->p1.pending);
++	job->owner->p1.active++;
+ 	/* Order the live link and descriptors before the MMIO doorbell. */
+ 	dma_wmb();
+ 	ret = partition->ops->reserve(partition, &job->desc, trigger_type, 0);
+@@ -696,36 +583,42 @@ static int schedule_v3_job_no_lock(struct aipu_job_manager *manager, struct aipu
+ 	return ret;
+ }
+ 
++/*
++ * A failed stop is observable even though the TCB cannot be unpinned.
++ * Wake every affected open, including a foreign owner of a live link.
++ * No completion record, ownership transfer or further MMIO here.
++ */
++static void aipu_report_pool_failure(struct aipu_job_manager *manager, u32 id)
++{
++	struct aipu_job *job;
++	unsigned long flags;
++
++	lockdep_assert_held(&manager->op_lock);
++	spin_lock_irqsave(&manager->lock, flags);
++	list_for_each_entry(job, &manager->scheduled_head->node, node) {
++		if (job->desc.partition_id != id || !aipu_job_is_hw_active(job) ||
++		    job->stop_failed)
++			continue;
++		job->stop_failed = true;
++		wake_up_interruptible_poll(&job->owner->p1.events, EPOLLERR);
++	}
++	spin_unlock_irqrestore(&manager->lock, flags);
++}
++
+ static int schedule_new_job(struct aipu_job_manager *manager, struct aipu_job_desc *user_job,
+ 			    struct file *filp, int do_trigger)
+ {
+ 	struct aipu_file_ctx *owner = aipu_file_ctx(filp);
+ 	int ret = 0;
+ 	struct aipu_job *kern_job = NULL;
+-	struct aipu_thread_wait_queue *queue = NULL;
+ 	unsigned long flags;
+ 	bool listed = false;
+ 
+-	mutex_lock(&manager->wq_lock);
+-	if (user_job->enable_poll_opt)
+-		queue = create_thread_wait_queue(manager->wait_queue_head, 0, owner);
+-	else
+-		queue = create_thread_wait_queue(manager->wait_queue_head,
+-						 task_pid_nr(current), owner);
+-
+-	if (IS_ERR(queue)) {
+-		ret = PTR_ERR(queue);
+-		mutex_unlock(&manager->wq_lock);
+-		return ret;
+-	}
+-
+-	kern_job = create_aipu_job(manager, user_job, queue, owner);
+-	if (IS_ERR(kern_job)) {
+-		ret = PTR_ERR(kern_job);
+-		mutex_unlock(&manager->wq_lock);
+-		return ret;
+-	}
+-	mutex_unlock(&manager->wq_lock);
++	if (!owner)
++		return -EINVAL;
++	kern_job = create_aipu_job(manager, user_job, owner);
++	if (IS_ERR(kern_job))
++		return PTR_ERR(kern_job);
+ 
+ 	ret = pin_job_tcb_allocation(manager, kern_job, filp);
+ 	if (ret)
+@@ -769,12 +662,14 @@ unlock:
+ 		/* Keep the original error. Deferred close owns a failed stop. */
+ 		if (!aipu_pool_has_foreign_job(manager, owner, id))
+ 			aipu_abort_cmd_pool(manager, id);
++		else
++			aipu_report_pool_failure(manager, id);
+ 		return ret;
+ 	}
+ 	return 0;
+ 
+ fail_job:
+-	destroy_aipu_job_with_wait(manager, kern_job);
++	destroy_aipu_job(manager, kern_job);
+ 	return ret;
+ }
+ 
+@@ -804,7 +699,6 @@ int init_aipu_job_manager(struct aipu_job_manager *manager, struct aipu_memory_m
+ 	manager->idle_bmap = NULL;
+ 	manager->faulted_bmap = NULL;
+ 	manager->scheduled_head = NULL;
+-	manager->wait_queue_head = NULL;
+ 	manager->job_cache = NULL;
+ 	manager->prof_cache = NULL;
+ 	manager->grid_id_bmap = NULL;
+@@ -812,7 +706,6 @@ int init_aipu_job_manager(struct aipu_job_manager *manager, struct aipu_memory_m
+ 	INIT_LIST_HEAD(&manager->id_allocations);
+ 	manager->mm = mm;
+ 	manager->priv = priv;
+-	mutex_init(&manager->wq_lock);
+ 	mutex_init(&manager->op_lock);
+ 	mutex_init(&manager->hw_lock);
+ 	mutex_init(&manager->id_lock);
+@@ -831,19 +724,13 @@ int init_aipu_job_manager(struct aipu_job_manager *manager, struct aipu_memory_m
+ 		goto err;
+ 	}
+ #endif
+-	manager->scheduled_head = create_aipu_job(manager, NULL, NULL, NULL);
++	manager->scheduled_head = create_aipu_job(manager, NULL, NULL);
+ 	if (IS_ERR(manager->scheduled_head)) {
+ 		ret = PTR_ERR(manager->scheduled_head);
+ 		manager->scheduled_head = NULL;
+ 		goto err;
+ 	}
+ 	INIT_LIST_HEAD(&manager->scheduled_head->node);
+-	manager->wait_queue_head = create_thread_wait_queue(NULL, 0, NULL);
+-	if (IS_ERR(manager->wait_queue_head)) {
+-		ret = PTR_ERR(manager->wait_queue_head);
+-		manager->wait_queue_head = NULL;
+-		goto err;
+-	}
+ 	manager->exec_flag = 0;
+ 	aipu_mm_get_asid(mm, &cap);
+ 	manager->asid0_base = aipu_mm_get_asid_base(mm, AIPU_BUF_ASID_0);
+@@ -872,7 +759,6 @@ err:
+ 	bitmap_free(manager->grid_id_bmap);
+ 	manager->grid_id_bmap = NULL;
+ 	WARN_ON(!list_empty(&manager->id_allocations));
+-	delete_wait_queue(&manager->wait_queue_head);
+ 	delete_job_queue(manager, &manager->scheduled_head);
+ #if AIPU_CONFIG_ENABLE_INTR_PROFILING
+ 	if (manager->prof_cache)
+@@ -885,7 +771,6 @@ err:
+ 	mutex_destroy(&manager->id_lock);
+ 	mutex_destroy(&manager->hw_lock);
+ 	mutex_destroy(&manager->op_lock);
+-	mutex_destroy(&manager->wq_lock);
+ 	return ret;
+ }
+ 
+@@ -908,8 +793,6 @@ void deinit_aipu_job_manager(struct aipu_job_manager *manager)
+ 	kfree(manager->pools);
+ 	manager->pools = NULL;
+ 	delete_job_queue(manager, &manager->scheduled_head);
+-	delete_wait_queue(&manager->wait_queue_head);
+-	mutex_destroy(&manager->wq_lock);
+ 	mutex_destroy(&manager->hw_lock);
+ 	mutex_destroy(&manager->op_lock);
+ 	kmem_cache_destroy(manager->job_cache);
+@@ -1454,30 +1337,26 @@ static bool aipu_pool_done(struct aipu_job_manager *manager, u32 id)
+ 	return found;
+ }
+ 
+-/* The same owner can have opaque payload references on more than one pool. */
++/*
++ * op_lock serializes dispatch and retirement on all pools. Only the final
++ * active job returns opaque payloads and publishes this owner's statuses.
++ */
+ static void aipu_complete_owner(struct aipu_job_manager *manager, struct aipu_file_ctx *owner)
+ {
+-	struct aipu_job *job;
++	struct aipu_job *job, *next;
+ 	unsigned long flags;
+ 
+-	spin_lock_irqsave(&manager->lock, flags);
+-	list_for_each_entry(job, &manager->scheduled_head->node, node) {
+-		if (job->owner == owner && aipu_job_is_hw_active(job)) {
+-			spin_unlock_irqrestore(&manager->lock, flags);
+-			return;
+-		}
+-	}
+-	spin_unlock_irqrestore(&manager->lock, flags);
+-
++	lockdep_assert_held(&manager->op_lock);
++	if (WARN_ON(!owner->p1.active) || --owner->p1.active)
++		return;
+ 	aipu_mm_acquire_payloads(manager->mm, owner);
+ 	spin_lock_irqsave(&manager->lock, flags);
+-	list_for_each_entry(job, &manager->scheduled_head->node, node) {
+-		if (job->owner == owner && !job->wake_up) {
+-			job->wake_up = 1;
+-			wake_up_interruptible(job->thread_queue);
+-		}
++	list_for_each_entry_safe(job, next, &owner->p1.pending, pending) {
++		list_del_init(&job->pending);
++		job->wake_up = 1;
+ 	}
+ 	spin_unlock_irqrestore(&manager->lock, flags);
++	wake_up_interruptible_poll(&owner->p1.events, EPOLLIN | EPOLLRDNORM);
+ }
+ 
+ static void aipu_retire_pool(struct aipu_job_manager *manager, u32 id,
+@@ -1500,8 +1379,10 @@ static void aipu_retire_pool(struct aipu_job_manager *manager, u32 id,
+ 				ktime_to_ns(ktime_sub(job->done_time, job->sched_time));
+ 		if (job->curr_hold_tcb) {
+ 			if (WARN_ON(aipu_mm_unlink_tcb(manager->mm, job->curr_hold_tcb,
+-						     false)))
++						     false))) {
++				aipu_report_pool_failure(manager, id);
+ 				continue;
++			}
+ 			job->curr_hold_tcb = 0;
+ 		}
+ 		aipu_mm_unpin_job_tcb(manager->mm, &job->tcb_mapping);
+@@ -1514,12 +1395,14 @@ static void aipu_retire_pool(struct aipu_job_manager *manager, u32 id,
+ 			aipu_set_terminal_state_no_lock(manager, job, AIPU_JOB_STATE_CORED);
+ 		else
+ 			aipu_set_terminal_state_no_lock(manager, job, AIPU_JOB_STATE_EXCEP);
+-		if (job->rejected)
++		if (job->rejected) {
++			list_del_init(&job->pending);
+ 			list_del_init(&job->node);
++		}
+ 		spin_unlock_irqrestore(&manager->lock, flags);
+ 		aipu_complete_owner(manager, job->owner);
+ 		if (job->rejected)
+-			destroy_aipu_job_with_wait(manager, job);
++			destroy_aipu_job(manager, job);
+ 	}
+ }
+ 
+@@ -1546,17 +1429,19 @@ static int aipu_stop_pool(struct aipu_job_manager *manager, u32 id,
+ 
+ 	if (event != AIPU_IRQ_EVENT_NONE) {
+ 		/* A software RESET event is not evidence of a hardware reset. */
+-		if (!part->ops || !part->ops->abort_command_pool)
+-			return -EOPNOTSUPP;
++		if (!part->ops || !part->ops->abort_command_pool) {
++			ret = -EOPNOTSUPP;
++			goto fail;
++		}
+ 		mutex_lock(&manager->hw_lock);
+ 		ret = part->ops->abort_command_pool(part, 0);
+ 		mutex_unlock(&manager->hw_lock);
+ 		if (ret)
+-			return ret;
++			goto fail;
+ 	}
+ 	ret = aipu_job_manager_destroy_command_pool(manager, part, false);
+ 	if (ret)
+-		return ret;
++		goto fail;
+ 
+ 	/* Command completion, idle and IRQ drain precede CPU access. */
+ 	dma_rmb();
+@@ -1571,6 +1456,10 @@ static int aipu_stop_pool(struct aipu_job_manager *manager, u32 id,
+ 	manager->faulted_bmap[id] = part->event_type != AIPU_IRQ_EVENT_NONE;
+ 	spin_unlock_irqrestore(&manager->lock, flags);
+ 	return 0;
++
++fail:
++	aipu_report_pool_failure(manager, id);
++	return ret;
+ }
+ 
+ void aipu_job_manager_irq_bottom_half(struct aipu_partition *core)
+@@ -1744,14 +1633,10 @@ int aipu_job_manager_cancel_jobs(struct aipu_job_manager *manager, struct file *
+ 	}
+ 	spin_unlock_irqrestore(&manager->lock, flags);
+ 
+-	mutex_lock(&manager->wq_lock);
+ 	list_for_each_entry_safe(curr, next, &delete_list, node) {
+ 		list_del_init(&curr->node);
+-		delete_wait_node(&manager->wait_queue_head, curr->thread_queue);
+ 		destroy_aipu_job(manager, curr);
+ 	}
+-	delete_thread_wait_queue(manager->wait_queue_head, owner);
+-	mutex_unlock(&manager->wq_lock);
+ 	goto unlock;
+ 
+ clear_canceling:
+@@ -1875,8 +1760,8 @@ void aipu_job_manager_finish_job_status(struct aipu_job_manager *manager,
+ 		for (poll_iter = 0; poll_iter < snapshot->count; poll_iter++) {
+ 			list_add_tail(&snapshot->jobs[poll_iter]->node,
+ 				      &manager->scheduled_head->node);
+-			if (snapshot->jobs[poll_iter]->thread_queue)
+-				wake_up_interruptible(snapshot->jobs[poll_iter]->thread_queue);
++			wake_up_interruptible_poll(&snapshot->jobs[poll_iter]->owner->p1.events,
++						   EPOLLIN | EPOLLRDNORM);
+ 		}
+ 		spin_unlock_irqrestore(&manager->lock, flags);
+ 		goto free_snapshot;
+@@ -1887,13 +1772,8 @@ void aipu_job_manager_finish_job_status(struct aipu_job_manager *manager,
+ 		aipu_job_manager_dump_pdata(manager, snapshot->jobs[poll_iter]);
+ #endif
+ 
+-	mutex_lock(&manager->wq_lock);
+-	for (poll_iter = 0; poll_iter < snapshot->count; poll_iter++) {
+-		delete_wait_node(&manager->wait_queue_head,
+-				 snapshot->jobs[poll_iter]->thread_queue);
++	for (poll_iter = 0; poll_iter < snapshot->count; poll_iter++)
+ 		destroy_aipu_job(manager, snapshot->jobs[poll_iter]);
+-	}
+-	mutex_unlock(&manager->wq_lock);
+ 
+ free_snapshot:
+ 	kfree(snapshot->status);
+@@ -1902,49 +1782,30 @@ free_snapshot:
+ 	mutex_unlock(&manager->op_lock);
+ }
+ 
+-/**
+- * aipu_job_manager_has_end_job - check if a user thread has end job(s) to query
+- * @manager: pointer to the struct job_manager initialized in init_aipu_job_manager()
+- * @filp: file struct pointer
+- * @wait: wait table struct from kernel
+- * @uthread_id: thread ID
+- *
+- * Return: true if there is/are AIPU job(s) done and false otherwise.
+- */
+-bool aipu_job_manager_has_end_job(struct aipu_job_manager *manager, struct file *filp,
+-				  struct poll_table_struct *wait, int uthread_id)
++/* A stable per-open queue also covers poll/epoll registered before dispatch. */
++__poll_t aipu_job_manager_poll(struct aipu_job_manager *manager, struct file *filp,
++			       struct poll_table_struct *wait, int uthread_id)
+ {
+ 	struct aipu_file_ctx *owner = aipu_file_ctx(filp);
+-	bool ret = false;
+-	struct aipu_job *curr = NULL;
+-	struct aipu_thread_wait_queue *wq = NULL;
++	struct aipu_job *job;
+ 	unsigned long flags;
++	__poll_t mask = 0;
+ 
+ 	if (unlikely(!manager || !owner))
+-		return -EINVAL;
+-
+-	mutex_lock(&manager->wq_lock);
+-	list_for_each_entry(wq, &manager->wait_queue_head->node, node) {
+-		if (wq->ref_cnt && wq->owner == owner &&
+-		    (!wq->uthread_id || wq->uthread_id == uthread_id)) {
+-			poll_wait(filp, &wq->p_wait, wait);
+-			break;
+-		}
+-	}
+-	mutex_unlock(&manager->wq_lock);
++		return EPOLLERR;
+ 
++	poll_wait(filp, &owner->p1.events, wait);
+ 	spin_lock_irqsave(&manager->lock, flags);
+-	list_for_each_entry(curr, &manager->scheduled_head->node, node) {
+-		if (curr->owner == owner &&
+-		    curr->wake_up == 1 &&
+-		    (curr->desc.enable_poll_opt || curr->uthread_id == uthread_id)) {
+-			ret = true;
+-			break;
+-		}
++	list_for_each_entry(job, &manager->scheduled_head->node, node) {
++		if (job->owner != owner)
++			continue;
++		if (job->stop_failed && aipu_job_is_hw_active(job))
++			mask |= EPOLLERR;
++		if (job->wake_up && (job->desc.enable_poll_opt || job->uthread_id == uthread_id))
++			mask |= EPOLLIN | EPOLLRDNORM;
+ 	}
+ 	spin_unlock_irqrestore(&manager->lock, flags);
+-
+-	return ret;
++	return mask;
+ }
+ 
+ int aipu_job_manager_get_hw_status(struct aipu_job_manager *manager, struct aipu_hw_status *hw)
+diff --git a/drivers/misc/armchina-npu/aipu_job_manager.h b/drivers/misc/armchina-npu/aipu_job_manager.h
+index 86a8dfb1d9f11ee509eb19d7ddbdabd12275469e..83493246411adb31adf8db83b088f4c5068e45d9 100644
+--- a/drivers/misc/armchina-npu/aipu_job_manager.h
++++ b/drivers/misc/armchina-npu/aipu_job_manager.h
+@@ -31,22 +31,6 @@ enum aipu_state_kern {
+ 	AIPU_JOB_STATE_SUCCESS
+ };
+ 
+-/**
+- * struct waitqueue - maintain the waitqueue for a user thread
+- * @uthread_id: user thread owns this waitqueue
+- * @owner: stable per-open owner context
+- * @ref_cnt: struct reference count
+- * @p_wait: wait queue head for polling
+- * @node: list head struct
+- */
+-struct aipu_thread_wait_queue {
+-	int uthread_id;
+-	struct aipu_file_ctx *owner;
+-	int ref_cnt;
+-	wait_queue_head_t p_wait;
+-	struct list_head node;
+-};
+-
+ /**
+  * struct job_irq_info - maintain data from the interrupt handler (v3)
+  * @cluster_id: ID of the cluster trigger interrupts
+@@ -86,7 +70,8 @@ struct profiler {
+  * @owner: stable per-open owner context
+  * @desc: job descriptor from userland
+  * @core_id: ID of an aipu core this job scheduled on
+- * @thread_queue: wait queue of this job to be waken up
++ * @pending: owner jobs awaiting a common payload handoff
++ * @stop_failed: unresolved published work, report poll error only
+  * @state: job state
+  * @node: list node
+  * @sched_time: job scheduled time (enabled by profiling flag in desc)
+@@ -110,7 +95,8 @@ struct aipu_job {
+ 	struct aipu_file_ctx *owner;
+ 	struct aipu_job_desc desc;
+ 	int core_id;
+-	wait_queue_head_t *thread_queue;
++	struct list_head pending;
++	bool stop_failed;
+ 	int state;
+ 	struct list_head node;
+ 	ktime_t sched_time;
+@@ -193,8 +179,6 @@ struct command_pool {
+  * @lock:            spinlock
+  * @op_lock:         serialize scheduling, cancellation and status consumption
+  * @hw_lock:         serialize reset, abort and other hardware-wide operations
+- * @wait_queue_head: wait queue list head
+- * @wq_lock:         waitqueue lock
+  * @job_cache:       slab cache of aipu_job
+  * @prof_cache:      slab cache of struct profiler
+  * @is_init:         init flag
+@@ -229,8 +213,6 @@ struct aipu_job_manager {
+ 	spinlock_t lock; /* Protect cores and jobs status */
+ 	struct mutex op_lock;
+ 	struct mutex hw_lock;
+-	struct aipu_thread_wait_queue *wait_queue_head;
+-	struct mutex wq_lock; /* Protect thread wait queue */
+ 	struct kmem_cache *job_cache;
+ 	struct kmem_cache *prof_cache;
+ 	int is_init;
+@@ -274,7 +256,7 @@ int aipu_job_manager_take_job_status(struct aipu_job_manager *manager,
+ void aipu_job_manager_finish_job_status(struct aipu_job_manager *manager,
+ 					struct aipu_job_status_snapshot *snapshot,
+ 					bool consume);
+-bool aipu_job_manager_has_end_job(struct aipu_job_manager *manager, struct file *filp,
++__poll_t aipu_job_manager_poll(struct aipu_job_manager *manager, struct file *filp,
+ 				  struct poll_table_struct *wait, int uthread_id);
+ int aipu_job_manager_get_hw_status(struct aipu_job_manager *manager, struct aipu_hw_status *hw);
+ int aipu_job_manager_get_running_job_thread(struct aipu_job_manager *manager, struct aipu_running_job_query *query);

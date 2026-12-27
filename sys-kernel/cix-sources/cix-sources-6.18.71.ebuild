@@ -531,6 +531,10 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/71690-misc-armchina-npu-share-client-lifetime.patch
 		"${FILESDIR}"/71700-misc-armchina-npu-keep-v3-tcbs-in-asid0.patch
 		"${FILESDIR}"/6.18.x/71710-misc-armchina-npu-recover-closing-command-pools.patch
+		"${FILESDIR}"/6.18.x/71720-misc-armchina-npu-fence-r2p1-dma-and-command-pools.patch
+		"${FILESDIR}"/71730-misc-armchina-npu-reject-ambiguous-v3-idle.patch
+		"${FILESDIR}"/71740-misc-armchina-npu-batch-private-dma-ownership.patch
+		"${FILESDIR}"/6.18.x/71750-misc-armchina-npu-streamline-retirement-and-report-held-pools.patch
 		"${FILESDIR}"/72000-media-cix-import-armcb-isp-driver.patch
 		"${FILESDIR}"/72010-media-cix-harden-armcb-isp-platform-subdevices.patch
 		"${FILESDIR}"/72015-media-cix-harden-armcb-isp-v4l2-streaming.patch

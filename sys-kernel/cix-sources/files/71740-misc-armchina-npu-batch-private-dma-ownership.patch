@@ -1,0 +1,379 @@
+diff --git a/drivers/misc/armchina-npu-common/aipu_file.h b/drivers/misc/armchina-npu-common/aipu_file.h
+index 21fad1193ea3cc997e137abb49623afee893ab6e..70f17a22cdfc9fa786d657797b878f3d0328da92 100644
+--- a/drivers/misc/armchina-npu-common/aipu_file.h
++++ b/drivers/misc/armchina-npu-common/aipu_file.h
+@@ -7,6 +7,7 @@
+ #include <linux/kref.h>
+ #include <linux/module.h>
+ #include <linux/workqueue.h>
++#include <linux/wait.h>
+ 
+ struct aipu_file_ctx;
+ 
+@@ -36,6 +37,16 @@ struct aipu_file_ctx {
+ 	unsigned int tick_counter_refs;
+ 	bool closing;
+ 	bool released;
++
++	/* R2P1 only. No P1 semantics in the common close worker or R2P0. */
++	struct {
++		wait_queue_head_t events;
++		struct list_head publishing;      /* current op_lock transaction */
++		struct list_head cpu_payloads;    /* mm->lock */
++		struct list_head device_payloads; /* mm->lock */
++		struct list_head pending;         /* job manager op_lock */
++		unsigned int active;
++	} p1;
+ };
+ 
+ struct aipu_file_ctx *aipu_file_ctx_alloc(void *priv,
+diff --git a/drivers/misc/armchina-npu/aipu_mm.c b/drivers/misc/armchina-npu/aipu_mm.c
+index 59e0e468783367864ac92f9058da726083c180f5..e8062fd57fcbc48a56491fabc13641c24c015b32 100644
+--- a/drivers/misc/armchina-npu/aipu_mm.c
++++ b/drivers/misc/armchina-npu/aipu_mm.c
+@@ -201,7 +201,8 @@ int aipu_mm_hold_tcb_buf_alloc(struct aipu_memory_manager *mm, struct aipu_job *
+ 		dev_dbg(mm->dev, "malloc hold index %d\n", htbuf->index);
+ 	}
+ 
+-	tcb = aipu_mm_get_tcb(mm, htbuf->head);
++	/* A recycled hold keeps the same kernel allocation and TCB metadata. */
++	tcb = malloc_flag ? aipu_mm_get_tcb(mm, htbuf->head) : htbuf->hold_tcb;
+ 	if (!tcb) {
+ 		dev_err(mm->dev, "get hold tcb buffer failed");
+ 		ret = -EFAULT;
+@@ -220,28 +221,31 @@ int aipu_mm_hold_tcb_buf_alloc(struct aipu_memory_manager *mm, struct aipu_job *
+ 	tcb->task.tcbp = lower_32_bits(htbuf->head - aipu_mm_get_asid_base(mm, AIPU_BUF_ASID_0));
+ 	spin_unlock_irqrestore(&mm->shlock, flags);
+ 
+-	reg = aipu_mm_find_region(mm, htbuf->head, "find_tcb hold");
+-	if (!reg) {
+-		dev_err(mm->dev, "Can't found region at iova 0x%llx", htbuf->head);
+-		ret = -EFAULT;
+-		goto VA_FAIL;
+-	}
++	if (malloc_flag) {
++		reg = aipu_mm_find_region(mm, htbuf->head, "find_tcb hold");
++		if (!reg) {
++			dev_err(mm->dev, "Can't found region at iova 0x%llx", htbuf->head);
++			ret = -EFAULT;
++			goto VA_FAIL;
++		}
++
++		spin_lock_irqsave(&mm->slock, flags);
++		curr_tbuf = aipu_mm_find_tbuf_in_region_no_lock(mm, reg, htbuf->head);
++		if (!curr_tbuf) {
++			dev_err(mm->dev, "no TCB buffer is found at iova 0x%llx", htbuf->head);
++			ret = -EFAULT;
++			spin_unlock_irqrestore(&mm->slock, flags);
++			goto VA_FAIL;
++		}
+ 
+-	spin_lock_irqsave(&mm->slock, flags);
+-	curr_tbuf = aipu_mm_find_tbuf_in_region_no_lock(mm, reg, htbuf->head);
+-	if (!curr_tbuf) {
+-		dev_err(mm->dev, "no TCB buffer is found at iova 0x%llx", htbuf->head);
+-		ret = -EFAULT;
+ 		spin_unlock_irqrestore(&mm->slock, flags);
+-		goto VA_FAIL;
+ 	}
+-
+-	spin_unlock_irqrestore(&mm->slock, flags);
+-
+ 	spin_lock_irqsave(&mm->shlock, flags);
+-	curr_tbuf->tail = htbuf->head;
+-	curr_tbuf->tail_tcb = tcb;
+-	curr_tbuf->dep_job_id = 0;
++	if (curr_tbuf) {
++		curr_tbuf->tail = htbuf->head;
++		curr_tbuf->tail_tcb = tcb;
++		curr_tbuf->dep_job_id = 0;
++	}
+ 	prev_tbuf->tail = desc->last_task_tcb_pa;
+ 	prev_tbuf->tail_tcb = prev;
+ 	htbuf->saved_next = prev->next;
+@@ -889,6 +893,7 @@ static struct aipu_mem_region_obj *aipu_mm_create_region_object(struct aipu_memo
+ 	}
+ 
+ 	obj->reg->owner = owner;
++	INIT_LIST_HEAD(&obj->reg->payload);
+ 	INIT_LIST_HEAD(&obj->list);
+ 
+ 	return obj;
+@@ -898,6 +903,7 @@ static void aipu_mm_destroy_region_object(struct aipu_memory_manager *mm,
+ 					  struct aipu_mem_region_obj *obj)
+ {
+ 	if (obj) {
++		list_del(&obj->reg->payload);
+ 		aipu_mm_destroy_region(mm, obj->reg);
+ 		obj->reg = NULL;
+ 		list_del(&obj->list);
+@@ -1440,21 +1446,31 @@ static int aipu_mm_alloc_arena_pages(struct aipu_memory_manager *mm,
+ }
+ 
+ static int aipu_mm_link_arena_region(struct aipu_memory_manager *mm,
+-				     struct aipu_mem_region *reg)
++				     struct aipu_mem_region *reg, bool defer_sync)
+ {
+ 	struct aipu_iova_pool *pool = &mm->iova_pools[reg->arena->asid];
+-	unsigned long i;
++	unsigned long i = 0, limit;
+ 	int ret;
+ 
+-	for (i = 0; i < reg->phys_page_count; i++) {
+-		ret = dma_iova_link(mm->dev, &pool->state,
+-				    page_to_phys(reg->phys_pages[i]),
++	limit = min_t(size_t, dma_max_mapping_size(mm->dev),
++		      dma_get_max_seg_size(mm->dev)) >> PAGE_SHIFT;
++	while (i < reg->phys_page_count) {
++		phys_addr_t phys = page_to_phys(reg->phys_pages[i]);
++		unsigned long count = 1;
++
++		while (count < limit && i + count < reg->phys_page_count &&
++		       page_to_phys(reg->phys_pages[i + count]) == phys + (count << PAGE_SHIFT))
++			count++;
++		ret = dma_iova_link(mm->dev, &pool->state, phys,
+ 				    reg->arena_offset + (i << PAGE_SHIFT),
+-				    PAGE_SIZE, DMA_BIDIRECTIONAL, reg->attrs);
++				    count << PAGE_SHIFT, DMA_BIDIRECTIONAL, reg->attrs);
+ 		if (ret)
+ 			goto rollback;
+-		reg->linked_page_count++;
++		i += count;
++		reg->linked_page_count = i;
+ 	}
++	if (defer_sync)
++		return 0;
+ 	/* Link transfers each segment. Sync commits the IOMMU translations. */
+ 	ret = dma_iova_sync(mm->dev, &pool->state, reg->arena_offset, reg->bytes);
+ 	if (!ret)
+@@ -1473,7 +1489,7 @@ static int aipu_mm_init_arena_pages(struct aipu_memory_manager *mm,
+ 	if (ret)
+ 		return ret;
+ 	/* Drain the cacheable zeroing alias before exposing the CPU vmap. */
+-	ret = aipu_mm_link_arena_region(mm, reg);
++	ret = aipu_mm_link_arena_region(mm, reg, false);
+ 	if (ret)
+ 		return ret;
+ 	aipu_mm_unlink_pages(mm, reg);
+@@ -1570,6 +1586,8 @@ static int aipu_mm_map_iova_arena_no_lock(struct aipu_memory_manager *mm,
+ 
+ 	buf_req->desc.exec_id = arena->exec_id;
+ 	buf_req->desc.asid = arena->asid;
++	if (owner && !reg->is_tcb)
++		list_add_tail(&reg->payload, &owner->p1.cpu_payloads);
+ 	list_add_tail(&obj->list, &mm->mem.head->list);
+ 	if (tbuf) {
+ 		unsigned long flags;
+@@ -2117,6 +2135,8 @@ static int aipu_mm_direct_alloc(struct aipu_memory_manager *mm, struct aipu_buf_
+ 		goto err;
+ 
+ 	mutex_lock(&mm->lock);
++	if (owner && obj->reg->dma_sgt && !obj->reg->is_tcb)
++		list_add_tail(&obj->reg->payload, &owner->p1.cpu_payloads);
+ 	list_add(&obj->list, &mm->mem.head->list);
+ 	mutex_unlock(&mm->lock);
+ 
+@@ -2451,7 +2471,7 @@ static int aipu_mm_sync_region(struct aipu_memory_manager *mm,
+ 		if (for_cpu) {
+ 			aipu_mm_unlink_pages(mm, reg);
+ 		} else {
+-			ret = aipu_mm_link_arena_region(mm, reg);
++			ret = aipu_mm_link_arena_region(mm, reg, false);
+ 			if (ret)
+ 				return ret;
+ 		}
+@@ -2475,28 +2495,96 @@ void aipu_mm_acquire_tcb(struct aipu_memory_manager *mm, struct aipu_tcb_mapping
+ }
+ 
+ /*
+- * P1 does not enumerate payload pointers. Publish each private allocation
+- * once per outstanding batch. Already active data remains device-owned
+- * across linked submits. Publish the edited TCB last. op_lock excludes
+- * cache ioctls, close, free and rebind throughout the transaction.
++ * One run covers only adjacent private IOVAs of this owner in the same
++ * reservation. Never bridge a gap, an alias, another user or an active TCB.
++ * The DMA API still sees every physical extent on link. Only IOTLB sync and
++ * unlink operate on the combined IOVA range. SG allocations stay independent.
+  */
+-int aipu_mm_publish_job(struct aipu_memory_manager *mm, struct aipu_job *job)
++static bool aipu_mm_adjacent(struct aipu_mem_region *first,
++			     struct aipu_mem_region *next, size_t bytes)
+ {
+-	struct aipu_mem_region_obj *obj;
+-	int ret = 0;
++	return next->arena && first->arena->asid == next->arena->asid &&
++		first->attrs == next->attrs &&
++		first->arena_offset + bytes == next->arena_offset;
++}
+ 
+-	mutex_lock(&mm->lock);
+-	list_for_each_entry(obj, &mm->mem.head->list, list) {
+-		struct aipu_mem_region *reg = obj->reg;
++static int aipu_mm_publish_payloads(struct aipu_memory_manager *mm, struct aipu_job *job)
++{
++	struct aipu_file_ctx *owner = job->owner;
++	struct list_head *cpu = &owner->p1.cpu_payloads;
++	struct aipu_mem_region *reg, *first;
++	struct aipu_iova_pool *pool;
++	size_t bytes;
++	int ret;
+ 
+-		if (reg->owner != job->owner || reg->is_tcb || reg->reserved ||
+-		    reg->borrowed_backing || reg->device_owned)
++	while (!list_empty(cpu)) {
++		first = list_first_entry(cpu, struct aipu_mem_region, payload);
++		if (!first->arena) {
++			ret = aipu_mm_sync_region(mm, first, false);
++			if (ret)
++				return ret;
++			list_move_tail(&first->payload, &owner->p1.publishing);
+ 			continue;
+-		ret = aipu_mm_sync_region(mm, reg, false);
++		}
++		pool = &mm->iova_pools[first->arena->asid];
++		bytes = 0;
++		reg = first;
++		do {
++			ret = aipu_mm_link_arena_region(mm, reg, true);
++			if (ret)
++				return ret;
++			bytes += reg->bytes;
++			reg->device_owned = true;
++			list_move_tail(&reg->payload, &owner->p1.publishing);
++			reg = list_first_entry_or_null(cpu, struct aipu_mem_region, payload);
++		} while (reg && aipu_mm_adjacent(first, reg, bytes));
++
++		ret = dma_iova_sync(mm->dev, &pool->state, first->arena_offset, bytes);
+ 		if (ret)
+-			break;
+-		reg->staged = true;
++			return ret;
++	}
++	return 0;
++}
++
++static void aipu_mm_reclaim_payloads(struct aipu_memory_manager *mm, struct list_head *from,
++				     struct list_head *cpu)
++{
++	struct aipu_mem_region *reg, *first;
++	struct aipu_iova_pool *pool;
++	size_t bytes;
++
++	while (!list_empty(from)) {
++		first = list_first_entry(from, struct aipu_mem_region, payload);
++		if (!first->arena) {
++			aipu_mm_sync_region(mm, first, true);
++			list_move_tail(&first->payload, cpu);
++			continue;
++		}
++		pool = &mm->iova_pools[first->arena->asid];
++		bytes = 0;
++		reg = first;
++		do {
++			bytes += reg->bytes;
++			list_move_tail(&reg->payload, cpu);
++			reg->linked_page_count = 0;
++			reg->device_owned = false;
++			reg = list_first_entry_or_null(from, struct aipu_mem_region, payload);
++		} while (reg && aipu_mm_adjacent(first, reg, bytes));
++
++		dma_iova_unlink(mm->dev, &pool->state, first->arena_offset, bytes,
++				DMA_BIDIRECTIONAL, first->attrs);
+ 	}
++}
++
++/* op_lock excludes cache ioctls, free, close and rebind. Concurrent new
++ * allocations join the CPU list for the next dispatch. Publish TCB last.
++ */
++int aipu_mm_publish_job(struct aipu_memory_manager *mm, struct aipu_job *job)
++{
++	int ret;
++
++	mutex_lock(&mm->lock);
++	ret = aipu_mm_publish_payloads(mm, job);
+ 	if (!ret)
+ 		ret = aipu_mm_sync_region(mm, job->tcb_mapping.tbuf->reg, false);
+ 	mutex_unlock(&mm->lock);
+@@ -2506,34 +2594,24 @@ int aipu_mm_publish_job(struct aipu_memory_manager *mm, struct aipu_job *job)
+ void aipu_mm_finish_publish(struct aipu_memory_manager *mm, struct aipu_job *job,
+ 			    bool published)
+ {
+-	struct aipu_mem_region_obj *obj;
++	struct aipu_file_ctx *owner = job->owner;
+ 
++	if (published && list_empty(&owner->p1.publishing))
++		return;
+ 	mutex_lock(&mm->lock);
+-	if (!published)
++	if (published) {
++		list_splice_tail_init(&owner->p1.publishing, &owner->p1.device_payloads);
++	} else {
+ 		aipu_mm_sync_region(mm, job->tcb_mapping.tbuf->reg, true);
+-	list_for_each_entry(obj, &mm->mem.head->list, list) {
+-		struct aipu_mem_region *reg = obj->reg;
+-
+-		if (!reg->staged)
+-			continue;
+-		if (!published)
+-			aipu_mm_sync_region(mm, reg, true);
+-		reg->staged = false;
++		aipu_mm_reclaim_payloads(mm, &owner->p1.publishing, &owner->p1.cpu_payloads);
+ 	}
+ 	mutex_unlock(&mm->lock);
+ }
+ 
+ void aipu_mm_acquire_payloads(struct aipu_memory_manager *mm, struct aipu_file_ctx *owner)
+ {
+-	struct aipu_mem_region_obj *obj;
+-
+ 	mutex_lock(&mm->lock);
+-	list_for_each_entry(obj, &mm->mem.head->list, list) {
+-		struct aipu_mem_region *reg = obj->reg;
+-
+-		if (reg->owner == owner && !reg->is_tcb && !reg->reserved)
+-			aipu_mm_sync_region(mm, reg, true);
+-	}
++	aipu_mm_reclaim_payloads(mm, &owner->p1.device_payloads, &owner->p1.cpu_payloads);
+ 	mutex_unlock(&mm->lock);
+ }
+ 
+@@ -2569,6 +2647,9 @@ int aipu_mm_cache_op(struct aipu_memory_manager *mm, struct aipu_buf_desc *buf,
+ 			ret = -EOPNOTSUPP;
+ 		else
+ 			ret = aipu_mm_sync_region(mm, reg, for_cpu);
++		if (!ret && !list_empty(&reg->payload))
++			list_move_tail(&reg->payload, for_cpu ? &owner->p1.cpu_payloads :
++							       &owner->p1.device_payloads);
+ 	}
+ 	mutex_unlock(&mm->lock);
+ 	return ret;
+@@ -2617,8 +2698,14 @@ static void aipu_mm_owner_cleanup_work(struct work_struct *work)
+ 
+ void aipu_mm_init_file_ctx(struct aipu_file_ctx *owner)
+ {
+-	if (owner)
+-		INIT_WORK(&owner->cleanup_work, aipu_mm_owner_cleanup_work);
++	if (!owner)
++		return;
++	INIT_WORK(&owner->cleanup_work, aipu_mm_owner_cleanup_work);
++	init_waitqueue_head(&owner->p1.events);
++	INIT_LIST_HEAD(&owner->p1.publishing);
++	INIT_LIST_HEAD(&owner->p1.cpu_payloads);
++	INIT_LIST_HEAD(&owner->p1.device_payloads);
++	INIT_LIST_HEAD(&owner->p1.pending);
+ }
+ 
+ static void aipu_mm_schedule_owner_cleanup(struct aipu_file_ctx *owner)
+diff --git a/drivers/misc/armchina-npu/aipu_mm.h b/drivers/misc/armchina-npu/aipu_mm.h
+index a4d9ed545270791e210d8e4b7e42e49fa6dc3816..094b8dc593a9cb7046f08651c27565296d995b7e 100644
+--- a/drivers/misc/armchina-npu/aipu_mm.h
++++ b/drivers/misc/armchina-npu/aipu_mm.h
+@@ -202,7 +202,7 @@ struct aipu_mem_region {
+ 	atomic_t map_count;
+ 	struct sg_table *dma_sgt;
+ 	bool device_owned;
+-	bool staged;
++	struct list_head payload; /* private streaming buffers only */
+ 	bool rebinding;
+ 	bool is_tcb;
+ 	bool coherent_hold;
