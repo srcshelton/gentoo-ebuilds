@@ -253,7 +253,10 @@ pkg_setup() {
 
 src_prepare() {
 	PATCHES+=( "${FILESDIR}"/${P}-panfrost-upload.patch )
-	use gstreamer && PATCHES+=( "${FILESDIR}"/${P}-gstdecode.patch )
+	use gstreamer && PATCHES+=(
+		"${FILESDIR}"/${P}-gstdecode.patch
+		"${FILESDIR}"/${P}-gst-drain.patch
+	)
 
 	default
 
