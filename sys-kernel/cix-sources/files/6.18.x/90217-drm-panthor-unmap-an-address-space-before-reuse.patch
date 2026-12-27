@@ -1,0 +1,52 @@
+From a431d4ec5d938893060f69a018a2c47651c282d9 Mon Sep 17 00:00:00 2001
+From: Boris Brezillon <boris.brezillon@collabora.com>
+Date: Thu, 24 Sep 2026 14:30:44 +0200
+Subject: drm/panthor: Fully disable the AS even if it's going to be
+ re-assigned
+
+We're trying to be smart by skipping the UPDATE(UNMAPPED) step, but
+it remains to be proven it adds any noticeable overhead. Moreover, it's
+breaking the assumption that, once the VM is unbound, no access can
+happen on it.
+
+For instance, say the panthor_mmu_as_enable() call in panthor_vm_active()
+fails after we've called panthor_vm_release_as_locked(), we're now in a
+state where the HW still points to the old page table, but SW slot points
+to the new VM, which is not truly HW-bound.
+
+If, after the as_slots lock is released, the evicted VM itself is
+released, the HW might have access to memory that has been returned
+to the system until the reset we scheduled (because of the faulty
+AS_COMMAND) is effective.
+
+Let's make this bullet-proof by doing a full bound -> unbound -> bound
+cycle on AS slot recycling.
+
+Fixes: 32e593d74c39 ("drm/panthor: Make sure caches are flushed/invalidated when an AS is recycled")
+Signed-off-by: Boris Brezillon <boris.brezillon@collabora.com>
+Reviewed-by: Liviu Dudau <liviu.dudau@arm.com>
+Signed-off-by: Liviu Dudau <liviu.dudau@arm.com>
+Link: https://patch.msgid.link/20260924-panthor-mmu-fixes-v1-2-e25f9b106466@collabora.com
+
+Linux 6.18 already uses the full disable operation for other paths,
+but its LRU eviction path drops the old software owner before the
+replacement is programmed. Require a successful disable there, as in
+Linux 7.4. Keep the existing 6.18 flush and fault handling.
+Upstream: https://gitlab.freedesktop.org/drm/misc/kernel/-/commit/a431d4ec5d938893060f69a018a2c47651c282d9
+
+diff --git a/drivers/gpu/drm/panthor/panthor_mmu.c b/drivers/gpu/drm/panthor/panthor_mmu.c
+index 07b6e018429d..219617d86b80 100644
+--- a/drivers/gpu/drm/panthor/panthor_mmu.c
++++ b/drivers/gpu/drm/panthor/panthor_mmu.c
+@@ -772,6 +772,11 @@ int panthor_vm_active(struct panthor_vm *vm)
+ 
+ 		drm_WARN_ON(&ptdev->base, refcount_read(&lru_vm->as.active_cnt));
+ 		as = lru_vm->as.id;
++
++		ret = panthor_mmu_as_disable(ptdev, as);
++		if (ret)
++			goto out_unlock;
++
+ 		panthor_vm_release_as_locked(lru_vm);
+ 	}
+ 

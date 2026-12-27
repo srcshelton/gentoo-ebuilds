@@ -540,7 +540,9 @@ avoids overflow during conversion to nanoseconds. On Sky1, Panthor
 disables system cache allocation before powering up the GPU L2 cache.
 This keeps shared buffers accessible to display clients outside the
 system cache without changing GPU page attributes. On 7.4 the optional
-shader mask can be absent when NVMEM support is disabled.
+shader mask can be absent when NVMEM support is disabled. Linux 6.18
+now unmaps a GPU address space before reassigning it to another VM,
+matching 7.4. A failed disable leaves the previous owner recorded.
 
 Linux 7.4 rejects DMA-BUF export of buffers created with
 `DRM_PANTHOR_BO_WB_MMAP`. Use ordinary allocations for shared buffers.
@@ -570,6 +572,7 @@ does not expose this flag.
 | 6.18 | `6.18.x/90215-drm-panthor-avoid-sky1-system-cache-allocation.patch` | — |
 | 7.4 | `7.4.x/90215-drm-panthor-avoid-sky1-system-cache-allocation.patch` | — |
 | 7.4 | `7.4.x/90216-drm-panthor-keep-write-back-mappings-private.patch` | — |
+| 6.18 | `6.18.x/90217-drm-panthor-unmap-an-address-space-before-reuse.patch` | — |
 
 </details>
 
