@@ -3,8 +3,8 @@
 
 set -euo pipefail
 
-if (($# != 4)); then
-	printf 'usage: %s SOURCE_DIR BUILD_ROOT KERNEL_LINE NPU_ABI\n' "$0" >&2
+if (($# < 4 || $# > 5)); then
+	printf 'usage: %s SOURCE_DIR BUILD_ROOT KERNEL_LINE NPU_ABI [all|board|strict]\n' "$0" >&2
 	exit 2
 fi
 
@@ -12,6 +12,11 @@ source_dir=$1
 build_root=$2
 kernel_line=$3
 npu_abi=$4
+shard=${5-all}
+case ${shard} in
+	all|board|strict) ;;
+	*) printf 'error: unknown validation shard: %s\n' "${shard}" >&2; exit 2 ;;
+esac
 context_analysis_llvm=${CIX_CONTEXT_ANALYSIS_LLVM:-}
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 kconfig_update=${repo_root}/sys-kernel/cix-sources/files/kconfig_update.py
@@ -58,9 +63,20 @@ fi
 }
 
 jobs=${CIX_CI_JOBS:-$(nproc)}
-if ((jobs > 4)); then
-	jobs=4
+if [[ ! ${jobs} =~ ^[1-9][0-9]{0,5}$ ]]; then
+	printf 'error: invalid CIX_CI_JOBS: %s\n' "${jobs}" >&2
+	exit 2
 fi
+# Hosted matrix entries have independent runners. act runs both kernel
+# lines on one machine, even with a single concurrent job group.
+if [[ ${ACT:-} == true ]]; then
+	per_line=$(( ($(nproc) + 1) / 2 ))
+	((jobs <= per_line)) || jobs=$per_line
+fi
+if [[ ${ACT:-} == true || ${GITHUB_ACTIONS:-} != true ]]; then
+	((jobs <= 4)) || jobs=4
+fi
+printf 'Validating Linux %s (%s), make -j%s\n' "${kernel_line}" "${shard}" "${jobs}"
 
 run_kconfig_target() {
 	local name=$1
@@ -140,6 +156,357 @@ profile_i2c_state() {
 		printf m
 	fi
 }
+
+fw12_full_list=${source_dir}/cix-acpi-table-upgrade/o6/1.2/initramfs-dsdt.list
+
+# Keep each compiler check with the exact configurations it consumes.
+# Hosted jobs use separate source and output trees. Standalone and act
+# runs execute both groups serially in one tree.
+if [[ ${shard} != board ]]; then
+	# The two backends claim the same Sky1 platform device and /dev/aipu node.
+	# Prove the Kconfig ownership contract explicitly: both may be modules for
+	# administrator-selected sequential use, while either built-in backend excludes
+	# the other.  The helper deliberately chooses the first layout for board
+	# profiles, but the other two remain valid direct Kconfig configurations.
+	for npu_layout in both-modules current-builtin r2p0-builtin; do
+		build_dir=${build_root}/npu-layout-${npu_layout}
+		rm -rf -- "${build_dir}"
+		mkdir -p -- "${build_dir}"
+		make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 allnoconfig
+		"${source_dir}/scripts/config" --file "${build_dir}/.config" \
+			--enable MODULES \
+			--enable ARCH_CIX \
+			--enable OF \
+			--enable DMABUF_HEAPS \
+			--enable PM \
+			--enable PM_DEVFREQ
+		provider_option=--enable
+		provider_state=y
+		if [[ ${npu_layout} == both-modules ]]; then
+			provider_option=--module
+			provider_state=m
+		fi
+		"${source_dir}/scripts/config" --file "${build_dir}/.config" \
+			"${provider_option}" ARM_SCMI_PROTOCOL \
+			"${provider_option}" ARM_SCMI_PERF_DOMAIN
+		case ${npu_layout} in
+		both-modules)
+			"${source_dir}/scripts/config" --file "${build_dir}/.config" \
+				--module ARMCHINA_NPU \
+				--module ARMCHINA_NPU_R2P0 \
+				--enable ARMCHINA_NPU_ARCH_V3 \
+				--enable ARMCHINA_NPU_SOC_SKY1
+			;;
+		current-builtin)
+			"${source_dir}/scripts/config" --file "${build_dir}/.config" \
+				--enable ARMCHINA_NPU \
+				--enable ARMCHINA_NPU_R2P0 \
+				--enable ARMCHINA_NPU_ARCH_V3 \
+				--enable ARMCHINA_NPU_SOC_SKY1
+			;;
+		r2p0-builtin)
+			"${source_dir}/scripts/config" --file "${build_dir}/.config" \
+				--disable ARMCHINA_NPU \
+				--enable ARMCHINA_NPU_R2P0
+			;;
+		esac
+		make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 olddefconfig
+		require_config "${build_dir}/.config" 'CONFIG_PM=y'
+		require_config "${build_dir}/.config" 'CONFIG_PM_GENERIC_DOMAINS=y'
+		require_config "${build_dir}/.config" 'CONFIG_PM_DEVFREQ=y'
+		require_config "${build_dir}/.config" \
+			"CONFIG_ARM_SCMI_PROTOCOL=${provider_state}"
+		require_config "${build_dir}/.config" \
+			"CONFIG_ARM_SCMI_PERF_DOMAIN=${provider_state}"
+		require_enabled_config "${build_dir}/.config" DEVFREQ_GOV_USERSPACE
+		case ${npu_layout} in
+		both-modules)
+			require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_COMMON=m'
+			require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU=m'
+			require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_R2P0=m'
+			require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_ARCH_V3=y'
+			require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_SOC_SKY1=y'
+			;;
+		current-builtin)
+			require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_COMMON=y'
+			require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU=y'
+			reject_enabled_config "${build_dir}/.config" ARMCHINA_NPU_R2P0
+			require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_ARCH_V3=y'
+			require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_SOC_SKY1=y'
+			;;
+		r2p0-builtin)
+			require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_COMMON=y'
+			reject_enabled_config "${build_dir}/.config" ARMCHINA_NPU
+			require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_R2P0=y'
+			# The separate legacy backend is source-scoped to Sky1/V3 and does
+			# not consume the R2P1 backend's architecture-selection symbols.
+			reject_enabled_config "${build_dir}/.config" ARMCHINA_NPU_ARCH_V3
+			reject_enabled_config "${build_dir}/.config" ARMCHINA_NPU_SOC_SKY1
+			;;
+		esac
+	done
+
+	if [[ ${kernel_line} == 7.4 ]]; then
+		# SOF uses the native ACPI path when firmware provides the doorbells and
+		# excludes XAF. Exercise modular and built-in owners and check the full
+		# archive selection when the source preparation included one.
+		declare -A sof_native_config=()
+		sof_acpi_modes=(off)
+		if [[ -s ${fw12_full_list} ]]; then
+			sof_acpi_modes+=(dsdt)
+		fi
+		for acpi_mode in "${sof_acpi_modes[@]}"; do
+			sof_acpi_args=(--acpi-table-upgrade "${acpi_mode}")
+			if [[ ${acpi_mode} == dsdt ]]; then
+				sof_acpi_args+=(--firmware 1.2)
+			fi
+			for preference in module builtin; do
+				build_dir=${build_root}/hifi5-sof-kconfig-o6-acpi-${acpi_mode}-${preference}
+				rm -rf -- "${build_dir}"
+				mkdir -p -- "${build_dir}"
+				make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 defconfig
+				python3 "${kconfig_update}" \
+					--mode update \
+					--kernel-tree "${source_dir}" \
+					--board-profile o6-acpi \
+					--cix-patches yes \
+					--driver-preference "${preference}" \
+					--rewrite-existing-driver-states \
+					--require-npu-abi "${npu_abi}" \
+					"${sof_acpi_args[@]}" \
+					--enable-hifi5-dsp sof \
+					--apply \
+					"${build_dir}/.config" >"${build_dir}/kconfig-update.diff"
+				make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 olddefconfig
+				expected=$([[ ${preference} == module ]] && printf m || printf y)
+				require_config "${build_dir}/.config" 'CONFIG_CIX_HIFI5_FIRMWARE_SOF=y'
+				require_config "${build_dir}/.config" "CONFIG_SOUND=${expected}"
+				require_config "${build_dir}/.config" "CONFIG_SND=${expected}"
+				require_config "${build_dir}/.config" "CONFIG_SND_SOC=${expected}"
+				require_config "${build_dir}/.config" "CONFIG_SND_SOC_SOF_CIX_SKY1=${expected}"
+				require_config "${build_dir}/.config" 'CONFIG_CIX_HIFI5_COMMON=y'
+				require_config "${build_dir}/.config" "CONFIG_SND_SOC_SOF=${expected}"
+				require_config "${build_dir}/.config" "CONFIG_SND_SOC_SOF_ACPI_DEV=${expected}"
+				require_config "${build_dir}/.config" \
+					"CONFIG_SND_SOC_SOF_CIX_SKY1_NOCODEC=${expected}"
+				reject_enabled_config "${build_dir}/.config" SND_SOC_SOF_NOCODEC
+				require_config "${build_dir}/.config" "CONFIG_SND_SOC_SOF_XTENSA=${expected}"
+				require_config "${build_dir}/.config" 'CONFIG_SND_SOC_SOF_COMPRESS=y'
+				require_config "${build_dir}/.config" 'CONFIG_SND_SOC_COMPRESS=y'
+				require_config "${build_dir}/.config" "CONFIG_SND_COMPRESS_OFFLOAD=${expected}"
+				reject_enabled_config "${build_dir}/.config" CIX_HIFI5_FIRMWARE_XAF
+				reject_enabled_config "${build_dir}/.config" CIX_DSP_RPROC
+				for symbol in \
+					SND_SOC_SOF_FORCE_PROBE_WORKQUEUE \
+					SND_SOC_SOF_NOCODEC_SUPPORT \
+					SND_SOC_SOF_NOCODEC_DEBUG_SUPPORT \
+					SND_SOC_SOF_STRICT_ABI_CHECKS \
+					SND_SOC_SOF_ALLOW_FALLBACK_TO_NEWER_IPC_VERSION; do
+					reject_enabled_config "${build_dir}/.config" "${symbol}"
+				done
+				if [[ ${acpi_mode} == dsdt ]]; then
+					require_config "${build_dir}/.config" "CONFIG_INITRAMFS_SOURCE=\"${fw12_full_list}\""
+				else
+					reject_enabled_config "${build_dir}/.config" ACPI_TABLE_UPGRADE
+					sof_native_config[$preference]=${build_dir}/.config
+				fi
+			done
+		done
+	fi
+
+	# Keep the retained common/V3/Sky1 path buildable when optional power
+	# management or devfreq support is absent. These are enabled NPU cases, not an
+	# allnoconfig proxy.
+	for power_case in pm-disabled devfreq-disabled; do
+		build_dir=${build_root}/npu-${power_case}
+		rm -rf -- "${build_dir}"
+		mkdir -p -- "${build_dir}"
+		make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 allnoconfig
+		"${source_dir}/scripts/config" --file "${build_dir}/.config" \
+			--enable MODULES \
+			--enable ARCH_CIX \
+			--enable OF \
+			--enable DMABUF_HEAPS \
+			--module ARMCHINA_NPU \
+			--module ARMCHINA_NPU_R2P0
+		if [[ ${power_case} == pm-disabled ]]; then
+			"${source_dir}/scripts/config" --file "${build_dir}/.config" \
+				--disable PM \
+				--disable PM_DEVFREQ
+		else
+			"${source_dir}/scripts/config" --file "${build_dir}/.config" \
+				--enable PM \
+				--disable PM_DEVFREQ
+		fi
+		make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 olddefconfig
+		require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_COMMON=m'
+		require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU=m'
+		require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_R2P0=m'
+		require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_ARCH_V3=y'
+		require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_SOC_SKY1=y'
+		if [[ ${power_case} == pm-disabled ]]; then
+			reject_enabled_config "${build_dir}/.config" PM
+		else
+			require_config "${build_dir}/.config" 'CONFIG_PM=y'
+		fi
+		reject_enabled_config "${build_dir}/.config" PM_DEVFREQ
+		make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 \
+			-j"${jobs}" prepare modules_prepare
+		make -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 \
+			W=1 -j"${jobs}" \
+			drivers/misc/armchina-npu-common/ \
+			drivers/misc/armchina-npu/ \
+			drivers/misc/armchina-npu-r2p0/
+	done
+
+	# Compile each permitted backend ownership layout with both maintained CI
+	# Clang and native GCC. This makes the ABI-layout assertions, mutual exclusion,
+	# and V3-only object composition fatal at the stated acceptance boundary
+	# without promoting unrelated broad-tree warnings to CIX failures.
+	for compiler in clang gcc; do
+		if [[ ${compiler} == clang ]]; then
+			toolchain=(LLVM=1)
+		else
+			toolchain=()
+		fi
+		for npu_layout in both-modules current-builtin r2p0-builtin; do
+			config_source=${build_root}/npu-layout-${npu_layout}/.config
+			build_dir=${build_root}/npu-strict-${compiler}-${npu_layout}
+			rm -rf -- "${build_dir}"
+			mkdir -p -- "${build_dir}"
+			cp -- "${config_source}" "${build_dir}/.config"
+			make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
+				"${toolchain[@]}" olddefconfig
+			make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
+				"${toolchain[@]}" -j"${jobs}" prepare modules_prepare
+			case ${npu_layout} in
+			both-modules)
+				npu_targets=(
+					drivers/misc/armchina-npu-common/
+					drivers/misc/armchina-npu/
+					drivers/misc/armchina-npu-r2p0/
+				)
+				sky1_objects=(
+					drivers/misc/armchina-npu/sky1/sky1.o
+					drivers/misc/armchina-npu-r2p0/sky1/sky1.o
+				)
+				;;
+			current-builtin)
+				npu_targets=(
+					drivers/misc/armchina-npu-common/
+					drivers/misc/armchina-npu/
+				)
+				sky1_objects=(drivers/misc/armchina-npu/sky1/sky1.o)
+				;;
+			r2p0-builtin)
+				npu_targets=(
+					drivers/misc/armchina-npu-common/
+					drivers/misc/armchina-npu-r2p0/
+				)
+				sky1_objects=(drivers/misc/armchina-npu-r2p0/sky1/sky1.o)
+				;;
+			esac
+			make -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
+				"${toolchain[@]}" W=1 -j"${jobs}" \
+				"${npu_targets[@]}"
+			for sky1_object in "${sky1_objects[@]}"; do
+				sky1_object=${build_dir}/${sky1_object}
+				if ! nm -u "${sky1_object}" |
+					grep -E '(^|[[:space:]])U[[:space:]]+dev_pm_genpd_set_performance_state$' >/dev/null; then
+					printf 'error: %s does not use the SCMI generic-power-domain performance-state API\n' \
+						"${sky1_object}" >&2
+					exit 1
+				fi
+				if nm -u "${sky1_object}" |
+					grep -E '(^|[[:space:]])U[[:space:]]+dev_pm_opp_set_rate$' >/dev/null; then
+					printf 'error: %s still routes SCMI performance-domain transitions through the clock-oriented OPP rate API\n' \
+						"${sky1_object}" >&2
+					exit 1
+				fi
+			done
+		done
+	done
+
+	# The Sky1 SOF owner carries generic IPC3 changes as well as its platform
+	# driver.  Compile the whole sound ownership boundary with both maintained
+	# toolchains so the normally dormant compressed-offload object is not hidden
+	# by a successful CIX-only directory build.  Full package builds provide the
+	# final vmlinux and module-link gates.
+	if [[ ${kernel_line} == 7.4 ]]; then
+		for compiler in clang gcc; do
+			if [[ ${compiler} == clang ]]; then
+				toolchain=(LLVM=1)
+			else
+				toolchain=()
+			fi
+			for preference in module builtin; do
+				config_source=${sof_native_config[$preference]:?missing validated SOF configuration}
+				build_dir=${build_root}/hifi5-sof-strict-${compiler}-${preference}
+				rm -rf -- "${build_dir}"
+				mkdir -p -- "${build_dir}"
+				cp -- "${config_source}" "${build_dir}/.config"
+				make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
+					"${toolchain[@]}" olddefconfig
+				make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
+					"${toolchain[@]}" -j"${jobs}" prepare modules_prepare
+				make -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
+					"${toolchain[@]}" W=1e -j"${jobs}" \
+					drivers/soc/cix/ \
+					sound/core/ \
+					sound/soc/ \
+					sound/soc/sof/ \
+					sound/soc/sof/cix/
+				for object in \
+					sound/core/compress_offload.o \
+					sound/soc/soc-compress.o \
+					sound/soc/sof/ipc3-compress.o \
+					sound/soc/sof/cix/cix-sky1.o \
+					sound/soc/sof/cix/cix-sky1-ipc3.o \
+					sound/soc/sof/cix/snd-sof-cix-sky1-nocodec.o; do
+					[[ -f ${build_dir}/${object} ]] || {
+						printf 'error: SOF %s profile did not compile %s with %s\n' \
+							"${preference}" "${object}" "${compiler}" >&2
+						exit 1
+					}
+				done
+
+				if [[ ${preference} == module ]]; then
+					make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
+						"${toolchain[@]}" KBUILD_MODPOST_WARN=1 -j"${jobs}" \
+						sound/soc/sof/cix/snd-sof-cix-sky1.ko
+					modinfo -F softdep \
+						"${build_dir}/sound/soc/sof/cix/snd-sof-cix-sky1.ko" |
+						grep -Fx 'pre: cix_mailbox clk_sky1_audss reset_sky1_audss snd-sof-cix-sky1-nocodec'
+					sof_object=${build_dir}/sound/soc/sof/cix/cix-sky1.o
+					common_object=${build_dir}/drivers/soc/cix/cix-hifi5.o
+					if nm -u "${sof_object}" |
+						grep -E '(^|[[:space:]])U[[:space:]]+dma_(declare|release)_coherent_memory$' >/dev/null; then
+						printf 'error: modular CIX SOF directly uses unexported coherent-DMA internals\n' >&2
+						exit 1
+					fi
+					if ! nm -u "${sof_object}" |
+						grep -E '(^|[[:space:]])U[[:space:]]+devm_cix_hifi5_declare_dma_pool$' >/dev/null; then
+						printf 'error: modular CIX SOF does not use its built-in DMA-pool broker\n' >&2
+						exit 1
+					fi
+					for symbol in dma_declare_coherent_memory dma_release_coherent_memory; do
+						if ! nm -u "${common_object}" |
+							grep -E "(^|[[:space:]])U[[:space:]]+${symbol}$" >/dev/null; then
+							printf 'error: built-in CIX HiFi5 broker does not own %s\n' \
+								"${symbol}" >&2
+							exit 1
+						fi
+					done
+				fi
+			done
+		done
+	fi
+
+	printf 'Strict compiler checks passed for Linux %s (%s)\n' "${kernel_line}" "${npu_abi}"
+	if [[ ${shard} == strict ]]; then
+		exit 0
+	fi
+fi
 
 # The exact p1_v2.0.0 contract collides with the retained private engine on
 # ioctl numbers, payload sizes, V3.2 enum names, and asid_base[4], but it has no
@@ -303,89 +670,6 @@ for name in allmod allyes; do
 		ARMCHINA_NPU_SOC_R329; do
 		reject_enabled_config "${build_root}/${name}/.config" "${symbol}"
 	done
-done
-
-# The two backends claim the same Sky1 platform device and /dev/aipu node.
-# Prove the Kconfig ownership contract explicitly: both may be modules for
-# administrator-selected sequential use, while either built-in backend excludes
-# the other.  The helper deliberately chooses the first layout for board
-# profiles, but the other two remain valid direct Kconfig configurations.
-for npu_layout in both-modules current-builtin r2p0-builtin; do
-	build_dir=${build_root}/npu-layout-${npu_layout}
-	rm -rf -- "${build_dir}"
-	mkdir -p -- "${build_dir}"
-	make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 allnoconfig
-	"${source_dir}/scripts/config" --file "${build_dir}/.config" \
-		--enable MODULES \
-		--enable ARCH_CIX \
-		--enable OF \
-		--enable DMABUF_HEAPS \
-		--enable PM \
-		--enable PM_DEVFREQ
-	provider_option=--enable
-	provider_state=y
-	if [[ ${npu_layout} == both-modules ]]; then
-		provider_option=--module
-		provider_state=m
-	fi
-	"${source_dir}/scripts/config" --file "${build_dir}/.config" \
-		"${provider_option}" ARM_SCMI_PROTOCOL \
-		"${provider_option}" ARM_SCMI_PERF_DOMAIN
-	case ${npu_layout} in
-	both-modules)
-		"${source_dir}/scripts/config" --file "${build_dir}/.config" \
-			--module ARMCHINA_NPU \
-			--module ARMCHINA_NPU_R2P0 \
-			--enable ARMCHINA_NPU_ARCH_V3 \
-			--enable ARMCHINA_NPU_SOC_SKY1
-		;;
-	current-builtin)
-		"${source_dir}/scripts/config" --file "${build_dir}/.config" \
-			--enable ARMCHINA_NPU \
-			--enable ARMCHINA_NPU_R2P0 \
-			--enable ARMCHINA_NPU_ARCH_V3 \
-			--enable ARMCHINA_NPU_SOC_SKY1
-		;;
-	r2p0-builtin)
-		"${source_dir}/scripts/config" --file "${build_dir}/.config" \
-			--disable ARMCHINA_NPU \
-			--enable ARMCHINA_NPU_R2P0
-		;;
-	esac
-	make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 olddefconfig
-	require_config "${build_dir}/.config" 'CONFIG_PM=y'
-	require_config "${build_dir}/.config" 'CONFIG_PM_GENERIC_DOMAINS=y'
-	require_config "${build_dir}/.config" 'CONFIG_PM_DEVFREQ=y'
-	require_config "${build_dir}/.config" \
-		"CONFIG_ARM_SCMI_PROTOCOL=${provider_state}"
-	require_config "${build_dir}/.config" \
-		"CONFIG_ARM_SCMI_PERF_DOMAIN=${provider_state}"
-	require_enabled_config "${build_dir}/.config" DEVFREQ_GOV_USERSPACE
-	case ${npu_layout} in
-	both-modules)
-		require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_COMMON=m'
-		require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU=m'
-		require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_R2P0=m'
-		require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_ARCH_V3=y'
-		require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_SOC_SKY1=y'
-		;;
-	current-builtin)
-		require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_COMMON=y'
-		require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU=y'
-		reject_enabled_config "${build_dir}/.config" ARMCHINA_NPU_R2P0
-		require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_ARCH_V3=y'
-		require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_SOC_SKY1=y'
-		;;
-	r2p0-builtin)
-		require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_COMMON=y'
-		reject_enabled_config "${build_dir}/.config" ARMCHINA_NPU
-		require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_R2P0=y'
-		# The separate legacy backend is source-scoped to Sky1/V3 and does
-		# not consume the R2P1 backend's architecture-selection symbols.
-		reject_enabled_config "${build_dir}/.config" ARMCHINA_NPU_ARCH_V3
-		reject_enabled_config "${build_dir}/.config" ARMCHINA_NPU_SOC_SKY1
-		;;
-	esac
 done
 
 # Prove that the generated 90050 menu is independently useful, rather than
@@ -794,7 +1078,6 @@ done
 
 # Source validation normally runs before AML is compiled. Exercise MPAM
 # against native ACPI there, and check the exact staged list when supplied.
-fw12_full_list=${source_dir}/cix-acpi-table-upgrade/o6/1.2/initramfs-dsdt.list
 mpam_acpi_args=(--acpi-table-upgrade off)
 if [[ -s ${fw12_full_list} ]]; then
 	mpam_acpi_args=(--firmware 1.2 --acpi-table-upgrade dsdt)
@@ -868,72 +1151,6 @@ if [[ ${kernel_line} == 7.4 ]]; then
 	fi
 	reject_enabled_config "${build_dir}/.config" SND_SOC_SOF_TOPLEVEL
 	reject_enabled_config "${build_dir}/.config" SND_SOC_SOF_COMPRESS
-
-	# SOF uses the native ACPI path when firmware provides the doorbells and
-	# excludes XAF. Exercise modular and built-in owners and check the full
-	# archive selection when the source preparation included one.
-	declare -A sof_native_config=()
-	sof_acpi_modes=(off)
-	if [[ -s ${fw12_full_list} ]]; then
-		sof_acpi_modes+=(dsdt)
-	fi
-	for acpi_mode in "${sof_acpi_modes[@]}"; do
-		sof_acpi_args=(--acpi-table-upgrade "${acpi_mode}")
-		if [[ ${acpi_mode} == dsdt ]]; then
-			sof_acpi_args+=(--firmware 1.2)
-		fi
-		for preference in module builtin; do
-			build_dir=${build_root}/hifi5-sof-kconfig-o6-acpi-${acpi_mode}-${preference}
-			rm -rf -- "${build_dir}"
-			mkdir -p -- "${build_dir}"
-			make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 defconfig
-			python3 "${kconfig_update}" \
-				--mode update \
-				--kernel-tree "${source_dir}" \
-				--board-profile o6-acpi \
-				--cix-patches yes \
-				--driver-preference "${preference}" \
-				--rewrite-existing-driver-states \
-				--require-npu-abi "${npu_abi}" \
-				"${sof_acpi_args[@]}" \
-				--enable-hifi5-dsp sof \
-				--apply \
-				"${build_dir}/.config" >"${build_dir}/kconfig-update.diff"
-			make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 olddefconfig
-			expected=$([[ ${preference} == module ]] && printf m || printf y)
-			require_config "${build_dir}/.config" 'CONFIG_CIX_HIFI5_FIRMWARE_SOF=y'
-			require_config "${build_dir}/.config" "CONFIG_SOUND=${expected}"
-			require_config "${build_dir}/.config" "CONFIG_SND=${expected}"
-			require_config "${build_dir}/.config" "CONFIG_SND_SOC=${expected}"
-			require_config "${build_dir}/.config" "CONFIG_SND_SOC_SOF_CIX_SKY1=${expected}"
-			require_config "${build_dir}/.config" 'CONFIG_CIX_HIFI5_COMMON=y'
-			require_config "${build_dir}/.config" "CONFIG_SND_SOC_SOF=${expected}"
-			require_config "${build_dir}/.config" "CONFIG_SND_SOC_SOF_ACPI_DEV=${expected}"
-			require_config "${build_dir}/.config" \
-				"CONFIG_SND_SOC_SOF_CIX_SKY1_NOCODEC=${expected}"
-			reject_enabled_config "${build_dir}/.config" SND_SOC_SOF_NOCODEC
-			require_config "${build_dir}/.config" "CONFIG_SND_SOC_SOF_XTENSA=${expected}"
-			require_config "${build_dir}/.config" 'CONFIG_SND_SOC_SOF_COMPRESS=y'
-			require_config "${build_dir}/.config" 'CONFIG_SND_SOC_COMPRESS=y'
-			require_config "${build_dir}/.config" "CONFIG_SND_COMPRESS_OFFLOAD=${expected}"
-			reject_enabled_config "${build_dir}/.config" CIX_HIFI5_FIRMWARE_XAF
-			reject_enabled_config "${build_dir}/.config" CIX_DSP_RPROC
-			for symbol in \
-				SND_SOC_SOF_FORCE_PROBE_WORKQUEUE \
-				SND_SOC_SOF_NOCODEC_SUPPORT \
-				SND_SOC_SOF_NOCODEC_DEBUG_SUPPORT \
-				SND_SOC_SOF_STRICT_ABI_CHECKS \
-				SND_SOC_SOF_ALLOW_FALLBACK_TO_NEWER_IPC_VERSION; do
-				reject_enabled_config "${build_dir}/.config" "${symbol}"
-			done
-			if [[ ${acpi_mode} == dsdt ]]; then
-				require_config "${build_dir}/.config" "CONFIG_INITRAMFS_SOURCE=\"${fw12_full_list}\""
-			else
-				reject_enabled_config "${build_dir}/.config" ACPI_TABLE_UPGRADE
-				sof_native_config[$preference]=${build_dir}/.config
-			fi
-		done
-	done
 elif [[ ${kernel_line} == 6.18 ]]; then
 	mpam_error=${build_root}/mpam-unsupported.log
 	if python3 "${kconfig_update}" \
@@ -1309,194 +1526,6 @@ for path in \
 	}
 done
 
-# Keep the retained common/V3/Sky1 path buildable when optional power
-# management or devfreq support is absent. These are enabled NPU cases, not an
-# allnoconfig proxy.
-for power_case in pm-disabled devfreq-disabled; do
-	build_dir=${build_root}/npu-${power_case}
-	rm -rf -- "${build_dir}"
-	mkdir -p -- "${build_dir}"
-	make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 allnoconfig
-	"${source_dir}/scripts/config" --file "${build_dir}/.config" \
-		--enable MODULES \
-		--enable ARCH_CIX \
-		--enable OF \
-		--enable DMABUF_HEAPS \
-		--module ARMCHINA_NPU \
-		--module ARMCHINA_NPU_R2P0
-	if [[ ${power_case} == pm-disabled ]]; then
-		"${source_dir}/scripts/config" --file "${build_dir}/.config" \
-			--disable PM \
-			--disable PM_DEVFREQ
-	else
-		"${source_dir}/scripts/config" --file "${build_dir}/.config" \
-			--enable PM \
-			--disable PM_DEVFREQ
-	fi
-	make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 olddefconfig
-	require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_COMMON=m'
-	require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU=m'
-	require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_R2P0=m'
-	require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_ARCH_V3=y'
-	require_config "${build_dir}/.config" 'CONFIG_ARMCHINA_NPU_SOC_SKY1=y'
-	if [[ ${power_case} == pm-disabled ]]; then
-		reject_enabled_config "${build_dir}/.config" PM
-	else
-		require_config "${build_dir}/.config" 'CONFIG_PM=y'
-	fi
-	reject_enabled_config "${build_dir}/.config" PM_DEVFREQ
-	make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 \
-		-j"${jobs}" prepare modules_prepare
-	make -C "${source_dir}" O="${build_dir}" ARCH=arm64 LLVM=1 \
-		W=1 -j"${jobs}" \
-		drivers/misc/armchina-npu-common/ \
-		drivers/misc/armchina-npu/ \
-		drivers/misc/armchina-npu-r2p0/
-done
-
-# Compile each permitted backend ownership layout with both maintained CI
-# Clang and native GCC. This makes the ABI-layout assertions, mutual exclusion,
-# and V3-only object composition fatal at the stated acceptance boundary
-# without promoting unrelated broad-tree warnings to CIX failures.
-for compiler in clang gcc; do
-	if [[ ${compiler} == clang ]]; then
-		toolchain=(LLVM=1)
-	else
-		toolchain=()
-	fi
-	for npu_layout in both-modules current-builtin r2p0-builtin; do
-		config_source=${build_root}/npu-layout-${npu_layout}/.config
-		build_dir=${build_root}/npu-strict-${compiler}-${npu_layout}
-		rm -rf -- "${build_dir}"
-		mkdir -p -- "${build_dir}"
-		cp -- "${config_source}" "${build_dir}/.config"
-		make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
-			"${toolchain[@]}" olddefconfig
-		make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
-			"${toolchain[@]}" -j"${jobs}" prepare modules_prepare
-		case ${npu_layout} in
-		both-modules)
-			npu_targets=(
-				drivers/misc/armchina-npu-common/
-				drivers/misc/armchina-npu/
-				drivers/misc/armchina-npu-r2p0/
-			)
-			sky1_objects=(
-				drivers/misc/armchina-npu/sky1/sky1.o
-				drivers/misc/armchina-npu-r2p0/sky1/sky1.o
-			)
-			;;
-		current-builtin)
-			npu_targets=(
-				drivers/misc/armchina-npu-common/
-				drivers/misc/armchina-npu/
-			)
-			sky1_objects=(drivers/misc/armchina-npu/sky1/sky1.o)
-			;;
-		r2p0-builtin)
-			npu_targets=(
-				drivers/misc/armchina-npu-common/
-				drivers/misc/armchina-npu-r2p0/
-			)
-			sky1_objects=(drivers/misc/armchina-npu-r2p0/sky1/sky1.o)
-			;;
-		esac
-		make -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
-			"${toolchain[@]}" W=1 -j"${jobs}" \
-			"${npu_targets[@]}"
-		for sky1_object in "${sky1_objects[@]}"; do
-			sky1_object=${build_dir}/${sky1_object}
-			if ! nm -u "${sky1_object}" |
-				grep -Eq '(^|[[:space:]])U[[:space:]]+dev_pm_genpd_set_performance_state$'; then
-				printf 'error: %s does not use the SCMI generic-power-domain performance-state API\n' \
-					"${sky1_object}" >&2
-				exit 1
-			fi
-			if nm -u "${sky1_object}" |
-				grep -Eq '(^|[[:space:]])U[[:space:]]+dev_pm_opp_set_rate$'; then
-				printf 'error: %s still routes SCMI performance-domain transitions through the clock-oriented OPP rate API\n' \
-					"${sky1_object}" >&2
-				exit 1
-			fi
-		done
-	done
-done
-
-# The Sky1 SOF owner carries generic IPC3 changes as well as its platform
-# driver.  Compile the whole sound ownership boundary with both maintained
-# toolchains so the normally dormant compressed-offload object is not hidden
-# by a successful CIX-only directory build.  Full package builds provide the
-# final vmlinux and module-link gates.
-if [[ ${kernel_line} == 7.4 ]]; then
-	for compiler in clang gcc; do
-		if [[ ${compiler} == clang ]]; then
-			toolchain=(LLVM=1)
-		else
-			toolchain=()
-		fi
-		for preference in module builtin; do
-			config_source=${sof_native_config[$preference]:?missing validated SOF configuration}
-			build_dir=${build_root}/hifi5-sof-strict-${compiler}-${preference}
-			rm -rf -- "${build_dir}"
-			mkdir -p -- "${build_dir}"
-			cp -- "${config_source}" "${build_dir}/.config"
-			make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
-				"${toolchain[@]}" olddefconfig
-			make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
-				"${toolchain[@]}" -j"${jobs}" prepare modules_prepare
-			make -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
-				"${toolchain[@]}" W=1e -j"${jobs}" \
-				drivers/soc/cix/ \
-				sound/core/ \
-				sound/soc/ \
-				sound/soc/sof/ \
-				sound/soc/sof/cix/
-			for object in \
-				sound/core/compress_offload.o \
-				sound/soc/soc-compress.o \
-				sound/soc/sof/ipc3-compress.o \
-				sound/soc/sof/cix/cix-sky1.o \
-				sound/soc/sof/cix/cix-sky1-ipc3.o \
-				sound/soc/sof/cix/snd-sof-cix-sky1-nocodec.o; do
-				[[ -f ${build_dir}/${object} ]] || {
-					printf 'error: SOF %s profile did not compile %s with %s\n' \
-						"${preference}" "${object}" "${compiler}" >&2
-					exit 1
-				}
-			done
-
-			if [[ ${preference} == module ]]; then
-				make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
-					"${toolchain[@]}" KBUILD_MODPOST_WARN=1 -j"${jobs}" \
-					sound/soc/sof/cix/snd-sof-cix-sky1.ko
-				modinfo -F softdep \
-					"${build_dir}/sound/soc/sof/cix/snd-sof-cix-sky1.ko" |
-					grep -Fx 'pre: cix_mailbox clk_sky1_audss reset_sky1_audss snd-sof-cix-sky1-nocodec'
-				sof_object=${build_dir}/sound/soc/sof/cix/cix-sky1.o
-				common_object=${build_dir}/drivers/soc/cix/cix-hifi5.o
-				if nm -u "${sof_object}" |
-					grep -Eq '(^|[[:space:]])U[[:space:]]+dma_(declare|release)_coherent_memory$'; then
-					printf 'error: modular CIX SOF directly uses unexported coherent-DMA internals\n' >&2
-					exit 1
-				fi
-				if ! nm -u "${sof_object}" |
-					grep -Eq '(^|[[:space:]])U[[:space:]]+devm_cix_hifi5_declare_dma_pool$'; then
-					printf 'error: modular CIX SOF does not use its built-in DMA-pool broker\n' >&2
-					exit 1
-				fi
-				for symbol in dma_declare_coherent_memory dma_release_coherent_memory; do
-					if ! nm -u "${common_object}" |
-						grep -Eq "(^|[[:space:]])U[[:space:]]+${symbol}$"; then
-						printf 'error: built-in CIX HiFi5 broker does not own %s\n' \
-							"${symbol}" >&2
-						exit 1
-					fi
-				done
-			fi
-		done
-	done
-fi
-
 # Compile a focused cross-subsystem slice from both modular and built-in board
 # profiles. W=1 is intentionally diagnostic rather than KBUILD_WERROR:
 # inherited vendor warnings must be reviewed semantically before individual
@@ -1547,13 +1576,13 @@ for preference in module builtin; do
 	}
 	if ! grep -Fqx 'CONFIG_DEBUG_FS=y' "${build_dir}/.config" &&
 		nm -u "${dptx_object}" |
-		grep -Eq '(^|[[:space:]])U[[:space:]]+trilin_dp_connector_debugfs_init$'; then
+		grep -E '(^|[[:space:]])U[[:space:]]+trilin_dp_connector_debugfs_init$' >/dev/null; then
 		printf 'error: DPTX retains a debugfs callback reference with CONFIG_DEBUG_FS disabled\n' >&2
 		exit 1
 	fi
 	if ! grep -Fqx 'CONFIG_BPF_STRUCT_OPS=y' "${build_dir}/.config" &&
 		nm -u "${build_dir}/kernel/bpf/bpf_struct_ops.o" |
-		grep -Eq '(^|[[:space:]])U[[:space:]]+bpf_struct_ops_test_run$'; then
+		grep -E '(^|[[:space:]])U[[:space:]]+bpf_struct_ops_test_run$' >/dev/null; then
 		printf 'error: BPF core retains its disabled struct-ops test-provider callback\n' >&2
 		exit 1
 	fi
@@ -1637,7 +1666,7 @@ for preference in module builtin; do
 		}
 		if ! modinfo -F alias \
 			"${build_dir}/drivers/misc/armchina-npu/armchina_npu.ko" |
-			grep -Fq 'CIXH4000'; then
+			grep -F 'CIXH4000' >/dev/null; then
 			printf 'error: default R2P1 NPU module has no CIXH4000 modalias\n' >&2
 			exit 1
 		fi
@@ -1679,7 +1708,7 @@ dptx_object=${build_dir}/drivers/gpu/drm/cix/dptx/trilin-dpsub.o
 	exit 1
 }
 if nm -u "${dptx_object}" |
-	grep -Eq '(^|[[:space:]])U[[:space:]]+trilin_dp_connector_debugfs_init$'; then
+	grep -E '(^|[[:space:]])U[[:space:]]+trilin_dp_connector_debugfs_init$' >/dev/null; then
 	printf 'error: DEBUG_KERNEL-disabled DPTX retains its debugfs callback\n' >&2
 	exit 1
 fi

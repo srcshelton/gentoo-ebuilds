@@ -43,6 +43,10 @@ def parse_args() -> argparse.Namespace:
                         help="also build the firmware 1.2 O6 64 KiB supplemental qualification images")
     parser.add_argument("--o6n-full-qualification", action="store_true",
                         help="also validate firmware 1.3 O6N 64 KiB full-profile images")
+    parser.add_argument("--only-line", choices=MAINTAINED_LINES,
+                        help="limit incremental work to a proven line-specific change")
+    parser.add_argument("--shard-validation", action="store_true",
+                        help="split independent compiler checks onto separate runners")
     return parser.parse_args()
 
 
@@ -147,17 +151,29 @@ def expand_ubuntu_config_matrix(
     return {"include": include}
 
 
-def main() -> None:
-    args = parse_args()
+def build_matrices(args):
     selected = select_ebuilds(args.package_dir)
-    matrices = {
-        "build": expand_build_matrix(
-            selected, o6_ssdt_qualification=args.o6_ssdt_qualification,
-            o6n_full_qualification=args.o6n_full_qualification,
-        ),
-        "validation": {"include": selected},
+    # Check the complete policy before narrowing any incremental matrix.
+    builds = expand_build_matrix(
+        selected, o6_ssdt_qualification=args.o6_ssdt_qualification,
+        o6n_full_qualification=args.o6n_full_qualification,
+    )
+    if args.only_line:
+        selected = [row for row in selected if row["line"] == args.only_line]
+        builds["include"] = [row for row in builds["include"] if row["line"] == args.only_line]
+    validations = selected
+    if args.shard_validation:
+        validations = [dict(row, shard=group) for row in selected for group in ("board", "strict")]
+    return {
+        "build": builds,
+        "validation": {"include": validations},
         "ubuntu_config": expand_ubuntu_config_matrix(selected),
     }
+
+
+def main() -> None:
+    args = parse_args()
+    matrices = build_matrices(args)
     print(json.dumps(matrices, indent=2))
 
     if args.github_output:

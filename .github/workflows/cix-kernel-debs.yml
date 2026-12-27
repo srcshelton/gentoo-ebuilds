@@ -47,6 +47,7 @@ permissions:
 
 env:
   DEBIAN_FRONTEND: noninteractive
+  # Clean qualification. No compiler objects from other jobs or revisions.
   CCACHE_DISABLE: "1"
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   KBUILD_BUILD_USER: cix
@@ -79,10 +80,19 @@ jobs:
         shell: bash
         env:
           PACKAGES: ${{ inputs.packages }}
+          ONLY_LINE: ${{ steps.changes.outputs.only_line }}
         run: |
           args=()
+          if [[ ${ACT:-} != true ]]; then
+            args+=(--shard-validation)
+          fi
           if [[ $PACKAGES != true ]]; then
             args+=(--o6-ssdt-qualification --o6n-full-qualification)
+            # Dispatch and production always retain both maintained lines.
+            if [[ -n $ONLY_LINE && ( ( $GITHUB_EVENT_NAME == pull_request && $GITHUB_BASE_REF == cix-sources-dev ) ||
+                  ( $GITHUB_EVENT_NAME == push && $GITHUB_REF == refs/heads/cix-sources-dev ) ) ]]; then
+              args+=(--only-line "$ONLY_LINE")
+            fi
           fi
           .github/scripts/discover-cix-matrix.py "${args[@]}" --github-output "${GITHUB_OUTPUT}"
 
@@ -130,6 +140,12 @@ jobs:
               if not isinstance(parsed, dict) or "jobs" not in parsed:
                   raise SystemExit(f"{workflow}: missing jobs mapping")
               workflows[workflow] = parsed
+
+          # Builds can finish before validation. Only the join may accept them.
+          assembly = workflows[Path(".github/workflows/cix-kernel-debs.yml")]["jobs"]["assemble"]
+          if (assembly.get("if") != "inputs.packages" or
+                  not {"source-validation", "build"}.issubset(assembly.get("needs", []))):
+              raise SystemExit("Package assembly must require successful validation and builds")
 
           # Official act's local artifact server still needs upload v5 and download v7.
           local = {
@@ -401,7 +417,7 @@ jobs:
 
   source-validation:
     if: needs.discover.outputs.build_required == 'true'
-    name: Validate ${{ matrix.version }} CIX configs
+    name: Validate ${{ matrix.version }} CIX configs (${{ matrix.shard || 'all' }})
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     needs:
@@ -417,6 +433,7 @@ jobs:
       KERNEL_LINE: ${{ matrix.line }}
       KERNEL_VERSION: ${{ matrix.version }}
       NPU_ABI: ${{ matrix.npu_abi }}
+      VALIDATION_SHARD: ${{ matrix.shard || 'all' }}
       UAPI_PREIMAGE_BOUNDARY: ${{ matrix.uapi_preimage_boundary }}
     steps:
       - name: Install prepare and focused-build dependencies
@@ -463,7 +480,7 @@ jobs:
           python3 --version
 
       - name: Install context-analysis LLVM
-        if: ${{ matrix.line != '6.18' }}
+        if: ${{ matrix.line != '6.18' && matrix.shard != 'strict' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -512,6 +529,17 @@ jobs:
             --distdir "${distdir}" \
             "${KERNEL_EBUILD}" \
             "${source_dir}"
+
+          validate_configs() {
+            .github/scripts/validate-cix-configs.sh \
+              "${source_dir}" "${build_root}" "${KERNEL_LINE}" "${NPU_ABI}" "${VALIDATION_SHARD}"
+          }
+
+          # Run UAPI and source-wide tests exactly once per line.
+          if [[ $VALIDATION_SHARD == strict ]]; then
+            validate_configs
+            exit 0
+          fi
 
           .github/scripts/cix-sources/create-patched-kernel.sh \
             --force \
@@ -601,11 +629,7 @@ jobs:
             "${expected_uapi[@]}"
 
           rm -rf "${work_root}/prepare"
-          .github/scripts/validate-cix-configs.sh \
-            "${source_dir}" \
-            "${build_root}" \
-            "${KERNEL_LINE}" \
-            "${NPU_ABI}"
+          validate_configs
 
   build:
     name: Build ${{ matrix.version }} ${{ matrix.board_package }} debs
@@ -616,7 +640,6 @@ jobs:
       - external-inputs
       - preflight
       - ubuntu-configs
-      - source-validation
     if: ${{ needs.discover.outputs.build_matrix != '{"include":[]}' }}
     strategy:
       fail-fast: false
@@ -1165,6 +1188,7 @@ jobs:
             jobs=$(( (jobs + 3) / 4 ))
           fi
 
+          started=$(date +%s)
           make -C "${source_dir}" \
             O="${build_dir}" \
             ARCH=arm64 \
@@ -1173,6 +1197,12 @@ jobs:
             KDEB_PKGVERSION="${KERNEL_DEB_VERSION}" \
             -j"${jobs}" \
             bindeb-pkg
+          built=$(date +%s)
+
+          # Both maintained debian/rules create these lists on entry to
+          # binary-*, after build-arch. No extra make pass or flags. Use
+          # combined time if the filesystem does not report birth times.
+          boundary=$(stat -c %W "${build_dir}"/debian/*.files 2>/dev/null | sort -n | sed -n '1p') || boundary=0
 
           find "${work_root}" -maxdepth 2 -type f -name "*.deb" -print -exec mv {} "${artifact_dir}/" \;
 
@@ -1189,7 +1219,7 @@ jobs:
             dpkg-deb -R "${image_deb}" "${package_root}"
 
             if grep -Fq -- '-arm64-preserve-orion-hifi5-aperture-compatibly.patch' "${KERNEL_EBUILD}"; then
-              if ! find "${package_root}" -type f -path '*/lib/modules/*/kernel/drivers/remoteproc/cix_dsp_rproc.ko*' -print -quit | grep -q .; then
+              if ! find "${package_root}" -type f -path '*/lib/modules/*/kernel/drivers/remoteproc/cix_dsp_rproc.ko*' -print -quit | grep . >/dev/null; then
                 echo "::error::Missing XAF remoteproc module in ${image_deb}" >&2
                 exit 1
               fi
@@ -1297,6 +1327,19 @@ jobs:
             if [[ ${{ inputs.packages || false }} != true ]]; then rm -- *.deb; fi
           )
 
+          checked=$(date +%s)
+          {
+            echo "### ${KERNEL_VERSION} ${BOARD_PACKAGE} ($jobs workers)"
+            if (( boundary > started && boundary <= built )); then
+              echo "- Kernel build including setup: $((boundary - started)) s"
+              echo "- Debian packaging: $((built - boundary)) s"
+            else
+              echo "- Combined bindeb-pkg: $((built - started)) s"
+            fi
+            echo "- Image repack and checksums: $((checked - built)) s"
+            echo "- Compiler cache disabled, no cache transfers"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
           rm -rf "${source_dir}" "${build_dir}" "${work_root}"
 
       - name: Upload package checksums
@@ -1340,7 +1383,9 @@ jobs:
     name: Share common headers and verify userspace packages
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
-    needs: [discover, build]
+    # Per-variant artifacts are intermediate. Accept packages only after
+    # every source-validation shard and every build has succeeded.
+    needs: [discover, source-validation, build]
     env:
       BUILD_MATRIX: ${{ needs.discover.outputs.build_matrix }}
     steps:

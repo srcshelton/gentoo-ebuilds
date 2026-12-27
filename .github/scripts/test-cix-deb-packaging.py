@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+from types import SimpleNamespace
 import unittest
 import uuid
 
@@ -192,6 +193,32 @@ class PackageTests(unittest.TestCase):
             MATRIX.select_ebuilds(package), o6_ssdt_qualification=o6_ssdt_qualification,
             o6n_full_qualification=o6n_full_qualification,
         )
+
+    def test_incremental_and_sharded_matrices(self):
+        args = SimpleNamespace(package_dir=ROOT / "sys-kernel/cix-sources",
+                               o6_ssdt_qualification=False, o6n_full_qualification=False,
+                               only_line=None, shard_validation=False)
+        local = MATRIX.build_matrices(args)
+        self.assertEqual(len(local["build"]["include"]), 16)
+        self.assertEqual(local["validation"]["include"], MATRIX.select_ebuilds(args.package_dir))
+        args.shard_validation = True
+        hosted = MATRIX.build_matrices(args)
+        self.assertEqual(hosted["build"], local["build"])
+        self.assertEqual(hosted["ubuntu_config"], local["ubuntu_config"])
+        self.assertEqual(hosted["validation"]["include"], [
+            dict(row, shard=shard) for row in local["validation"]["include"]
+            for shard in ("board", "strict")
+        ])
+        args.o6_ssdt_qualification = args.o6n_full_qualification = True
+        full = MATRIX.build_matrices(args)
+        for line in MATRIX.MAINTAINED_LINES:
+            args.only_line = line
+            partial = MATRIX.build_matrices(args)
+            for key in ("build", "validation"):
+                self.assertEqual(partial[key]["include"],
+                                 [r for r in full[key]["include"] if r["line"] == line])
+            self.assertEqual(len(partial["build"]["include"]), 10)
+            self.assertEqual([r["consumers"] for r in partial["ubuntu_config"]["include"]], [line])
 
     def test_revision_mapping(self):
         package = self.work / "ebuilds"

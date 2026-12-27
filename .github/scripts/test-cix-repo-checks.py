@@ -440,6 +440,27 @@ PATCHES=''')
         self.assertTrue(changes.requires_build(['.github/scripts/check-cix-patch-layout.py']))
         self.assertTrue(changes.requires_build(['sys-kernel/cix-sources/cix-sources-7.2.15.ebuild']))
 
+    def test_incremental_build_needs_exclusive_inputs(self):
+        ebuilds = {'6.18': PACKAGE / 'cix-sources-6.18.62.ebuild',
+                   '7.2': PACKAGE / 'cix-sources-7.2.15.ebuild'}
+        patch = '6.18.x/10010-local.patch'
+        paths = [PACKAGE / 'files' / patch, PACKAGE / 'Manifest', self.doc]
+        before = f'AUX {patch} 1'
+        after = f'AUX {patch} 2'
+
+        def select(files, manifest=after):
+            return changes.private_line(list(map(str, files)), before, manifest, ebuilds, self.root)
+
+        self.assertEqual(select(paths), '6.18')
+        self.assertEqual(select(paths + [ebuilds['6.18']], after + '\nEBUILD cix-sources-6.18.62.ebuild 2'), '6.18')
+        for other in (ebuilds['7.2'], PACKAGE / 'files/10000-shared.patch',
+                      PACKAGE / 'files/6.18.x/removed.patch', '.github/Makefile'):
+            self.assertFalse(select(paths + [other]))
+        for row in ('DIST linux.tar.xz 2', 'AUX 10000-shared.patch 2', 'MISC mystery 2'):
+            self.assertFalse(select(paths, after + '\n' + row))
+        self.edit_ebuild('7.2.x/10010-local.patch', patch, v='7.2.15')
+        self.assertFalse(select(paths))
+
 
 if __name__ == '__main__':
     unittest.main()
