@@ -612,6 +612,8 @@ static void zy_rebind(struct kunit *test)
 	KUNIT_EXPECT_FALSE(test, zy_mapped(z, move.pa));
 }
 
+#include "test-zhouyi-overlap.h"
+
 static struct kunit_case zy_cases[] = {
 	KUNIT_CASE(zy_link_reuse),
 	KUNIT_CASE(zy_stall_close),
@@ -625,6 +627,10 @@ static struct kunit_case zy_cases[] = {
 	KUNIT_CASE(zy_rollback),
 	KUNIT_CASE(zy_export),
 	KUNIT_CASE(zy_rebind),
+	KUNIT_CASE(zy_single_cost),
+	KUNIT_CASE(zy_shared_cost),
+	KUNIT_CASE(zy_independent_cost),
+	KUNIT_CASE(zy_concurrent),
 	{}
 };
 

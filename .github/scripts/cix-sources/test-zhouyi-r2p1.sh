@@ -37,7 +37,7 @@ for option in "ARM64_${3}K_PAGES" KUNIT DMA_API_DEBUG PCI_HOST_GENERIC ARMCHINA_
 	grep -qx "CONFIG_$option=y" "$cfg" || { echo "missing CONFIG_$option" >&2; exit 1; }
 done
 # No source edits or Kconfig hooks in the shipped kernel.
-cases=12
+cases=16
 flags="-include $suite"
 if grep -Fq 'bool (*dma_drained)' "$src/drivers/misc/armchina-npu/aipu_partition.h"; then
 	cases=8
