@@ -251,6 +251,7 @@ PATCHES=(
 	"${FILESDIR}"/${P}-ffmpeg9.patch
 	"${FILESDIR}"/${P}-ffmpeg-frames.patch
 	"${FILESDIR}"/${P}-panfrost-upload.patch
+	"${FILESDIR}"/${P}-single-picture.patch
 )
 
 pkg_setup() {
