@@ -37,13 +37,19 @@ esac
 rm -rf -- "${work_dir}"
 mkdir -p -- "${work_dir}"
 
+# Parallelise the individual header exports on dedicated hosted runners.
+jobs=1
+if [[ ${GITHUB_ACTIONS:-} == true && ${ACT:-} != true ]]; then
+	jobs=$(nproc)
+fi
+
 generate_headers() {
 	local label=$1
 	local tree=$2
 	local arch
 
 	for arch in arm arm64; do
-		make -s -C "${tree}" \
+		make -s -j"${jobs}" -C "${tree}" \
 			O="${work_dir}/${label}-build-${arch}" \
 			ARCH="${arch}" \
 			headers_install \
