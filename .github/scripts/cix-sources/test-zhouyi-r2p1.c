@@ -38,8 +38,8 @@ struct zy_fixture {
 	struct aipu_job_desc desc[2];
 #ifdef ZY_ADMISSION_TEST
 	struct aipu_operations ops;
-	unsigned int witnesses;
-	bool drained;
+	unsigned int destroys;
+	bool duplicate;
 	bool command_error;
 	bool late_signal;
 #endif

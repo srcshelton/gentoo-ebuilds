@@ -1,11 +1,13 @@
-# Sky1 X2 R2P1 physical admission — held
+# Sky1 X2 R2P1 — one ordinary ADD proposed, physical HOLD
 
-Neither the packaged driver through 71750 nor this offline model is cleared
-for physical submission. The model has **no hardware drain provider**.
-Do not install it, connect its test callback to a real partition, or
-substitute a delay, a userspace assertion or a pool bit.
+**No hardware action is authorized.** This is a candidate for independent
+kernel, NPU and Labs review, followed by explicit owner authorization.
+Keep patch 71750 and its predecessors in the normal driver. Keep the
+one-shot overlay and KUnit fixtures out of the ebuilds. This replaces the
+old model-only drain callback for the ordinary success case. Packaged
+recovery permits abort-based retirement and is outside this first trial.
 
-## Evidence and missing contract
+## What the evidence supports
 
 * CIX P1 public TRM v1.0 (2026-05-20, PDF pp. 18, 30, 40, 89–91)
   identifies local RCSU 0x14250000, NPU 0x14260000, TBU0/1 interrupts
@@ -33,21 +35,47 @@ substitute a delay, a userspace assertion or a pool bit.
   The independent image requests and polls writeback via control 0x82
   bit 2. Its exception vectors spin. No bus completion guarantee follows.
 
-71730 rejects pool idle bit 6 with error/fault/exception bits 4–2.
-The packaged path still assumes a successful stop and idle suffice.
-[IRQ synchronization](https://docs.kernel.org/core-api/genericirq.html)
-waits for handlers. [DMA ownership transfer](https://docs.kernel.org/core-api/dma-api-howto.html),
-[ordering](https://docs.kernel.org/core-api/wrappers/memory-barriers.html)
-and strict translation invalidation serve different purposes. None drains
-the device. Removing translations can expose a later owner to old traffic.
+The V3 import in 71500 (`aipu_job_manager_irq_bottom_half`) unlinks
+completed TCBs before deciding whether to destroy the pool, then wakes
+waiters. Ordinary inference already depends on completion allowing CPU
+access. This is evidence for testing the convention. We have no recorded
+case of a late X2 transaction after a clean stop, nor a measurement of
+when every write becomes visible.
 
-## Normal path and assumptions under test
+* **Corrected software defects.** Userspace can flush before the KMD
+  edits descriptors. Older completion and failure paths could unlink
+  early. 71720 publishes the final chain and fences ownership. 71730
+  rejects idle bit 6 with error, fault or exception bits 4–2. Invalid
+  reads and timeouts also fail. These are software findings and guest
+  regressions. No physical DMA corruption was demonstrated.
+* **Linux requirement.** Finish device use before returning streaming
+  memory to the CPU or unmapping it. The [DMA guide](https://docs.kernel.org/6.18/core-api/dma-api-howto.html)
+  allows drivers to rely on a device's completion IRQ. The driver must
+  justify what completion means here. [IOVA sync](https://docs.kernel.org/6.18/core-api/dma-api.html)
+  updates translations. DMA barriers order accesses and IRQ synchronization
+  waits for handlers. None of them establishes that a device has stopped.
+* **Testable normal assumption.** On this revision and workload, a matching
+  final DONE, accepted DESTROY, consistent idle and drained IRQs with no
+  contradictory event mean no future fetch and completed payload reads,
+  writeback and visible writes through both paths. A posted write or a
+  cached descriptor could violate that assumption. An observer can falsify
+  it. A clean test supports only the conditions exercised. An independent
+  bus witness would improve confidence but is optional for this experiment.
+  Abort, failed commands, timeouts and reset are outside the assumption.
 
-71740 and 71750 optimize the existing P1 implementation. The separate
-one-shot overlay below is an instrument for reviewing the first attempt.
-Never use its fake witness to enable the packaged driver.
+## Software admission through 71750
 
-* Each private streaming allocation belongs to one open. New allocations
+Recommend the ordered 71720–71750 changes for shared development review
+on 6.18.71 and 7.4.0. Rebuild the common file context and matched engines
+together. The UAPI and R2P0 behavior are unchanged. Guest evidence covers
+the software contract. Physical qualification, exceptional recovery and
+release decisions remain separate. Keep 71720 and 71730 together for
+correctness. Review 71740's per-open batching with 71750's pending job
+lists and error readiness. Lower DMA call counts and guest overhead
+justify evaluating them. Some 7.4 guest submit times also increased.
+Avoid a general latency claim before measuring on silicon.
+
+* Each private streaming payload belongs to one open. New allocations
   and CPU reacquisitions enter its CPU list. At dispatch the KMD publishes
   only that list and the pinned, edited TCB. A new live link follows a
   DMA write barrier. Another barrier precedes the doorbell. On failure
@@ -58,13 +86,10 @@ Never use its fake witness to enable the packaged driver.
   and ownership transition. No holes, borrowed aliases, other owners or
   TCBs are swept into the run. Consistent holds retain their allocation.
   The driver still serializes publication and retirement under op_lock.
-* The candidate assumes last-task DONE for every member, accepted DESTROY,
-  successful idle and IRQ checks imply the end of command fetch and all
-  DMA. Separate pools additionally require that stopping one excludes any
-  remaining access from another to the retiring owner's memory. Live
-  linking requires a coherent aligned 32-bit link store to be observed
-  after publication, including when zero was prefetched. None of these
-  assumptions has been established on X2. No routine reset is required.
+* A live link assumes the device observes a coherent aligned 32-bit store
+  after publication, even when zero was prefetched. Independent pool
+  retirement assumes no remaining access from another pool. Neither
+  assumption is needed for the first single job.
 * The client must submit valid, non-aliasing descriptors. Separate opens
   own their allocations within a shared SMMU domain. One pool can link jobs
   from different opens. It retires as a unit. Across pools an open gets
@@ -128,98 +153,137 @@ and use `kunit.filter_glob=zhouyi-r2p1.*_cost` on the same images. Require
 three passes. In this mode the guest timer reflects virtual instruction
 time with timer quantization. Never compare those values as elapsed time.
 
-The second suite uses real KMD and SMMUv3 mappings with RAM registers,
-a modeled CREATE transition, the V3 IRQ decoder and a fake witness.
-It logs the saved pre-acknowledgement IRQ fields after the acknowledgement
-write. RAM has no W1C behavior. The test supplies the resulting state.
-It checks VMA counts and blocked mmap, status rollback, single dispatch,
-late signals, wrong tails, abort, deferred close and the removal reference.
-It does not run the accelerator, a real interrupt line, platform removal
-or a userspace ioctl sequence. Fixture disposal runs only after assertions
-and worker cancellation. The lab patches stay outside both ebuilds.
+The second suite exercises the same KMD with the one-shot guard. Its RAM
+registers model CREATE and W1C. It runs the real V3 decoder and destroy
+operation. Only the positive case returns ownership. Failures include a
+rejected destroy, wrong or duplicate tail, late signal, expired budget,
+closing owner, failed submission and abort, deferred close and removal.
+Only the guest can dispose of the fixture after failure. No test runs
+the accelerator, real interrupt line, full ioctl client or platform removal.
 
-## Gates for one separately approved attempt
+## First attempt subject to separate approval
 
-1. **Kernel and silicon owners** must establish the revision-specific
-   normal stop sequence and implement a bounded, independently reviewed
-   witness. Require command acceptance, matching last-task DONE without
-   error, safe DESTROY, clean idle and drained IRQs, plus positive proof
-   of no future descriptor/hold fetch, completed reads, accelerator cache
-   writeback and globally visible writes across both translation paths and
-   the fabric. Establish status latching, W1C precedence and any required
-   readbacks, including whether a signal-only IRQ can occur (the vendor
-   0xf1f mask excludes bit 5). Obtain a silicon contract or equivalent independent bus
-   evidence covering those conditions. A correct output alone is insufficient.
-   Only then order CPU reads, reacquire mappings, unlink, unpin and report
-   completion. Keep failed submissions, timeout, abort, reset and uncertain
-   retirement quarantined even on later idle. Releasing those in software
-   requires separate proof for the specific stop or isolation mechanism.
-2. **Labs** must reserve exclusive ownership and a disposable RAM boot,
-   protect persistent storage and approve a change to the recovery procedure.
-   Before release, independently arm a non-extendible cutoff. Proposed
-   maximum from arm to **sensed rail-off is 10 s**, including actuation
-   and discharge, even on success. Prove the bound and latched restart
-   inhibition separately on a safe load, including target hang, lost
-   management, failed BLE and power restoration. Require independent
-   UART2, timing and rail records. ATX telemetry, buttons, BLE commands
-   and the present watchdog return to Ubuntu do not meet this gate.
-   Inhibit automatic restart, suspend, unbind, domain detach and reboot.
-   Require positive isolation and fresh owner approval before any restart.
-3. **NPU and kernel coordinators** must pin the board/revision, firmware,
-   tables, strict non-bypass domain and stream, page size, KMD, direct
-   binary and image hashes. Verify exclusive access, no stale pool/IRQ or
-   SMMU/RAS fault, and external capture of publication, dispatch, raw IRQ
-   and tail before acknowledgement, stop samples, witness and reacquisition.
-   Review the actual client and observation path offline. Use one open,
-   private ASID0 buffers, one fresh file-owned GRID ID, no aliases, debug,
-   sharing or cache ioctls. Drop **all** VMAs before SCHEDULE. The frozen
-   legacy client retains mappings and cannot be used unchanged.
-4. **First attempt only after explicit clearance.** Use the retained
-   development/qual.cpp single signed ADD, two 64-word inputs, one result,
-   INIT + two SEGMMU + four tasks, job 0x51310001. Pin add_text SHA256
+1. **Review and pin the exact pair.** Prefer one 64 KiB 7.4.0 RAM image,
+   matching the historical page size. Pin board, firmware, ACPI, kernel,
+   profile, client and workload hashes. Include initial probe and its V3
+   global soft reset (`zhouyi/v3_priv.c`) in the approval. No reset during
+   ordinary retirement or as an improvised recovery. Verify the one-open
+   client offline against the profile. The frozen `development/qual.cpp`
+   keeps VMAs and uses ioctls 25/24, so cannot be used unchanged.
+2. **Labs preflight.** Reserve exclusive control, protected persistent
+   storage, known cooling and power, independent COM2/UART2 capture and
+   an attended recovery path as below. Verify the actual R2P1 binding,
+   partition/cluster capabilities, live IRQ, strict non-bypass domain with
+   SID 0x1e, private ASID0 ranges, clean pool and baseline IRQ/SMMU/RAS
+   logs. No parallel clients, shared DMA-BUFs, debug tooling or PM changes.
+   Never probe the single-open device with a second program.
+3. **One dispatch.** Use two 64-word signed inputs, one result, 15 private
+   allocations, INIT + two SEGMMU + four tasks, job `0x51310001` and one
+   fresh file-owned GRID. Keep INIT GRID in bits 31:16 at +20. Pin
+   `add_text` SHA256
    `76145fcff332630a12453e62bac916c3384c126675b043e7f82c1579606b19e5`.
-   Keep INIT GRID ID in bits 31:16 at +20 as emitted by Compass and the
-   encoder. The kernel does not consume the low member. Allow 2000 ms
-   for poll and 8 s process lifetime within the independent deadline.
-   Neither timeout stops the NPU. No launch if the remaining window is short.
-   Only after proven retirement and successful copyout of the sole matching
-   DONE remap the output, compare every word to the CPU reference and check
-   all 0xa5 padding. Require a clean trace with no missing events, SMMU
-   faults, RAS events or extra completions and the independent off record.
-   Any anomaly ends the session. No retry, further buffer access, explicit
-   free, reset or warm recovery. Preserve mappings, pins, PM and file/device
-   references while quiescence is uncertain. Process exit may defer close
-   indefinitely. Missing off confirmation is a Labs emergency, never
-   permission to restart.
+   Prepare all buffers, then drop all user VMAs before SCHEDULE. Keep
+   the allocations and device addresses. No cache ioctls 24/25.
+   Record final publication, command result, saved IRQ fields before W1C
+   (printed after acknowledgement), expected last-task offset, stop
+   samples, ownership transition, copied status and result. Retain logs
+   externally. Rate limiting can hide repeated events.
+4. **Accept only normal completion.** Require one matching final DONE
+   without fault, signal, duplicate or exception, no command failure,
+   accepted DESTROY, valid clean idle, IRQ synchronization, clean
+   pool/interrupt/TSM recheck including signal bit 5 and no pending event.
+   The one-shot KMD requires a nonclosing owner and checks elapsed
+   time from dispatch entry to the stop decision against two seconds.
+   Expiry only vetoes handback. No timer forces reclaim.
+   Once accepted, apply DMA read ordering, reacquire the TCB,
+   restore the chain and return payload ownership before waking pollers.
+   After the sole matching DONE copies out, remap only the result, compare
+   all 64 words to the CPU oracle and check every 0xa5 padding byte.
+   Require no late anomaly, unexpected reset, SMMU/RAS error or missing
+   essential evidence. End the run without another submission.
+5. **Stop on any deviation.** Poll once for up to 2000 ms, with error flags
+   taking priority over readability. Keep the 8 s process alarm. Neither
+   bounds MMIO nor stops the NPU. No retry, result access on ambiguity,
+   manual free, detach, suspend or warm recovery. A potentially published
+   job without accepted normal retirement stays pinned across ABORT,
+   late IRQ, exit and a removal request. Keep translations, hold, TCB,
+   payload, PM and file/device references. A known pre-publication
+   rollback is safe.
+   External diagnostics can arrive after kernel handback. A bad result,
+   fault or evidence gap invalidates the run even then. Do not infer that
+   the kernel can retroactively quarantine an already returned buffer.
 
-## Directed follow-up cases — separately gated
+## Recovery and timing
 
-Require the first attempt and review its external record before any
-expansion. Use a reviewed profile for each stage. Retain the retirement
-and independent isolation gates for every run.
+The first hazard is immediate reuse of a page or address while an old
+transaction is possible. Protect it at the transition by withholding
+ownership. Strict translation limits reach but cannot cancel in-flight
+accesses. The next hazard is warm reboot or domain teardown destroying
+that protection. Disable and independently check automatic watchdog
+return, panic reboot, restart on power restoration and wake paths before
+dispatch. Keep the target isolated on any uncertainty.
 
-1. Reuse one allocation set twice after matching DONE, change the inputs
-   and use fresh job and GRID IDs. Verify CPU references, padding, restored
-   tail and idle hold reuse. Trace one stop per dispatch and no reset.
-2. With a proven refetch protocol, prebuild a pair on one open. Capture
-   final TCB publication, the aligned hold store, doorbell, descriptor
-   fetch and both completions. Require evidence that the first chain
-   remained live at publication. Include the prefetched-zero case. Two
-   sequential CREATEs or queued ioctls alone do not count as a live link.
-3. Repeat with distinct opens and disjoint data, both status orders and
-   simultaneous submitters. Check status identity, no intermediate reuse
-   in a linked pool and no unrelated DMA maintenance. Test independent
-   pool retirement only on an established multi-pool topology.
-4. Compare depth one and two with the same verified ADD images, memory
-   layout and clock policy, inside a separately approved run budget.
-   Capture jobs/s, submit and completion latency distributions, CPU time,
-   lock wait, DMA calls/bytes and IRQ/fault deltas. Bound each series
-   independently. Reject silent resets, starvation or output divergence.
-5. Deliberate hangs, lost IRQs, failed abort/reset and fault injection
-   require a further explicit containment and recovery decision. Until
-   then exercise these only in the guest. Check bounded error reporting,
-   no foreign abort and persistence of pins, mappings, PM and removal
-   references across late IRQs and process exit.
+The previous ten seconds budgeted intervention and discharge. No retained
+measurement establishes a ten-second damage threshold or a safe grace
+period. A deadline after premature reuse would be too late. For this
+attended benign trial require the owner to verify a way to interrupt all
+feeds independently of the target, Pi and BLE, keep them disconnected,
+and agree on cooling limits, escalation and positive cold-state checks
+before restart. Rehearse the recovery procedure without NPU activity under
+separate authority. Start intervention immediately on lost supervision,
+hang, thermal alarm or uncertain ownership. No retry loop or automatic
+return to Ubuntu. If power removal is uncertain, keep restart prohibited.
+No forced cutoff on clean success. No fixed autonomous cut is proposed
+for this stage. Remote-only operation needs its own assessed controls.
+
+Labs confirms RAM boot, strict translation and COM2 are feasible. Current
+Pi/SSH/BLE recovery can take minutes and can automatically restart. Labs
+has not accepted this empirical handback or qualified the attended
+alternative. Both require independent review.
+
+## Optional observation
+
+Labs `zhouyi27/experiments.md` and `runtime.log` for firmware 5b037032af67,
+PM XBIN 513a208528d6, show simulated setup writes consistent with TCU,
+TBU0 and TBU1 event 1 / SID 0x1e. No counter reads appeared in the sampled
+windows. These may be firmware-owned. No IORT PMCG or verified lossless
+Linux export was identified. NI700 QoS labels at 0x0d05a000 and 0x0d05b000
+and shared CI700 XP6 are leads only. Do not program or reset monitors.
+
+Use an approved existing read-only export if available. Record idle
+baseline, dispatch, stop and post-stop windows with timing uncertainty,
+event definition, filter, wrap, competing traffic and loss. Investigate
+unexplained activity before advancing. Separate new requests from delayed
+responses where possible. A quiet counter, aggregate SID or missing
+sample cannot prove retirement, payload visibility or descriptor refetch.
+
+## Progression after independent review of each stage
+
+1. Repeat with fresh disjoint buffers, then reuse A/B/C after clean stop
+   and matching status. Use new IDs and changed inputs (result changes by
+   `3072 - i` per lane). Check every word, padding, hold reuse, restored
+   tail and mapping generations. Repeat on the second line and page size.
+2. With a separately reviewed multi-job profile, prebuild 30 disjoint
+   allocations on one open. Compare sequential CREATEs with early and late
+   publication of the second chain while the first is live. Require the
+   ordered link store, notification, both correct jobs without another
+   CREATE, and no handback until the whole chain stops. Vary natural timing.
+   This tests functional linking. Claim refetch of a prefetched zero only
+   with evidence of that zero, the subsequent link value and consumption.
+3. Repeat with independent opens, simultaneous producers, reversed orders
+   and distinct data. Check exactly-once owner attribution and no unrelated
+   sync or release. Distinguish outstanding lifetimes from hardware overlap.
+   Test separate pool retirement only on an established isolated topology.
+4. Compare depths one and two at fixed workload and clock policy. Capture
+   correct jobs/s, latency distributions, CPU and lock time, IRQs, DMA
+   calls/bytes, thermal state and starvation. Compare the normal driver
+   with instrumented results before extrapolating. Then qualify single
+   Compass ADD, followed by a pinned ResNet50 graph, input and reference
+   output with a declared comparison rule before batching. Tiled GEMM
+   remains separately held.
+5. Deliberate stalls, lost interrupts, failed abort/reset and isolation
+   experiments require separate containment and authorization. Keep these
+   in software until then. Normal success cannot validate failed recovery.
 
 Compass 4.1 writes a job-specific RO address to a shared TEXT trailer.
 The userspace coordinator's offline pair uses a private TEXT copy for

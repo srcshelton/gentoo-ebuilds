@@ -97,19 +97,6 @@ index 094b8dc593a9cb7046f08651c27565296d995b7e..132a8c570c49cba15b88e838f74237e8
  	int version;
  	bool has_iommu;
  	bool page_backed;
-diff --git a/drivers/misc/armchina-npu/aipu_partition.h b/drivers/misc/armchina-npu/aipu_partition.h
-index 07b74b6e3ae6af1cb8c774101c4ae916b894c76b..4282f6deded51a4f93f1ca24b8e420be16f4ced3 100644
---- a/drivers/misc/armchina-npu/aipu_partition.h
-+++ b/drivers/misc/armchina-npu/aipu_partition.h
-@@ -41,6 +41,8 @@ struct aipu_priv;
-  * @enable_core_cnt:      enable cores (the number is core_cnt) in a cluster (v3 only)
-  */
- struct aipu_operations {
-+	/* Qualification only. No hardware provider until the X2 contract is known. */
-+	bool (*dma_drained)(struct aipu_partition *part);
- 	int (*get_config)(struct aipu_partition *aipu);
- 	void (*enable_interrupt)(struct aipu_partition *aipu, bool en_tec_intr);
- 	void (*disable_interrupt)(struct aipu_partition *aipu);
 diff --git a/drivers/misc/armchina-npu/aipu_priv.h b/drivers/misc/armchina-npu/aipu_priv.h
 index 786fa66573864518a65aa23258113bc0e9d10a92..e89bc9385d8a628c3ee89ac31bc8274afe814315 100644
 --- a/drivers/misc/armchina-npu/aipu_priv.h

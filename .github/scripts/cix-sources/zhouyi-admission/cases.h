@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Only this RAM-register fixture has a provider. No callback on a real part. */
-static bool zy_witness(struct aipu_partition *part)
+/* Drive the real stop. Inject only adverse events into the RAM model. */
+static int zy_destroy(struct aipu_partition *part, int pool)
 {
 	struct zy_fixture *z = container_of(part, struct zy_fixture, part);
+	int ret = get_zhouyi_v3_ops()->destroy_command_pool(part, pool);
 
-	z->witnesses++;
+	z->destroys++;
 	if (z->late_signal)
 		aipu_write32(part->reg, CMD_POOL_INTR_STATUS_REG(0), BIT(5));
-	return z->drained;
+	if (z->duplicate) {
+		struct job_irq_info info = {
+			.tail_tcbp = lower_32_bits(z->desc[0].last_task_tcb_pa -
+						  z->desc[0].asid0_base),
+		};
+
+		aipu_job_manager_irq_upper_half(part, BIT(0), &info);
+	}
+	return ret;
 }
 
 static int zy_reserve(struct aipu_partition *part, struct aipu_job_desc *d, int trigger, int pool)
@@ -52,7 +61,7 @@ static void zy_arm(struct zy_fixture *z)
 	z->priv.partition_cnt = 1;
 	z->priv.partitions = &z->part;
 	z->ops = *get_zhouyi_v3_ops();
-	z->ops.dma_drained = zy_witness;
+	z->ops.destroy_command_pool = zy_destroy;
 	z->ops.reserve = zy_reserve;
 	z->part.ops = &z->ops;
 	zy_idle(z, true);
@@ -127,10 +136,14 @@ static void zy_preflight(struct kunit *test)
 	int i;
 
 	zy_prepare(test, 0, 0);
-	zy_idle(z, true);
-	KUNIT_ASSERT_NULL(test, z->part.ops->dma_drained);
-	KUNIT_EXPECT_EQ(test, zy_submit(z, 0, 0), -EOPNOTSUPP);
 	zy_arm(z);
+	/* Common validation rejects profiling on this fixture before trial_begin. */
+	z->desc[0].enable_prof = 1;
+	KUNIT_EXPECT_EQ(test, zy_submit(z, 0, 0), -EINVAL);
+	z->desc[0].enable_prof = 0;
+	z->desc[0].is_coredump_en = 1;
+	KUNIT_EXPECT_EQ(test, zy_submit(z, 0, 0), -EOPNOTSUPP);
+	z->desc[0].is_coredump_en = 0;
 	mm->iova_arenas_ready = false;
 	KUNIT_EXPECT_EQ(test, zy_submit(z, 0, 0), -EOPNOTSUPP);
 	mm->iova_arenas_ready = true;
@@ -163,15 +176,14 @@ static void zy_positive(struct kunit *test)
 
 	zy_prepare(test, 0, 0);
 	zy_arm(z);
-	z->drained = true;
 	KUNIT_ASSERT_EQ(test, zy_submit(z, 0, 0), 0);
 	zy_blocked(test);
 	zy_idle(z, true);
 	aipu_job_manager_irq_bottom_half(&z->part); /* spurious work, no DONE */
-	KUNIT_EXPECT_EQ(test, z->witnesses, 0U);
+	KUNIT_EXPECT_EQ(test, z->destroys, 0U);
 	zy_status(test, 0, 0);
 	zy_register_irq(test, 0, BIT(0));
-	KUNIT_EXPECT_EQ(test, z->witnesses, 1U);
+	KUNIT_EXPECT_EQ(test, z->destroys, 1U);
 	KUNIT_EXPECT_FALSE(test, zy_mapped(z, z->payload[0].desc.pa));
 	KUNIT_EXPECT_FALSE(test, zy_mapped(z, z->tcbs[0].desc.pa));
 	KUNIT_ASSERT_EQ(test, aipu_job_manager_take_job_status(m, &q, &snap, &z->file[0]), 0);
@@ -185,7 +197,7 @@ static void zy_positive(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, zy_submit(z, 0, 0), -EBUSY);
 }
 
-static void zy_no_proof(struct kunit *test)
+static void zy_failed_destroy(struct kunit *test)
 {
 	struct zy_fixture *z = test->priv;
 	struct aipu_job_manager *m = &z->priv.job_manager;
@@ -194,18 +206,59 @@ static void zy_no_proof(struct kunit *test)
 	zy_arm(z);
 	KUNIT_ASSERT_EQ(test, zy_submit(z, 0, 0), 0);
 	zy_idle(z, true);
+	aipu_write32(z->part.reg, TSM_STATUS_REG, BIT(31));
 	zy_register_irq(test, 0, BIT(0));
 	zy_pinned(test);
-	z->drained = true;
+	aipu_write32(z->part.reg, TSM_STATUS_REG, 0);
 	zy_register_irq(test, 0, BIT(0));
 	z->part.event_type = AIPU_IRQ_EVENT_RESET;
 	aipu_job_manager_irq_bottom_half(&z->part);
 	KUNIT_EXPECT_EQ(test, aipu_job_manager_cancel_jobs(m, &z->file[0]), -EIO);
-	KUNIT_EXPECT_EQ(test, z->witnesses, 1U);
+	KUNIT_EXPECT_EQ(test, z->destroys, 1U);
 	zy_blocked(test);
 	zy_status(test, 0, 0);
 	zy_pinned(test);
 	zy_dispose_model(z);
+}
+
+enum zy_veto { ZY_LATE, ZY_CLOSING, ZY_DUPLICATE };
+
+static void zy_veto_completion(struct kunit *test, enum zy_veto veto)
+{
+	struct zy_fixture *z = test->priv;
+	struct aipu_job_manager *m = &z->priv.job_manager;
+
+	zy_prepare(test, 0, 0);
+	zy_arm(z);
+	KUNIT_ASSERT_EQ(test, zy_submit(z, 0, 0), 0);
+	zy_idle(z, true);
+	if (veto == ZY_LATE)
+		m->trial_deadline_ns = 0;
+	if (veto == ZY_CLOSING)
+		WRITE_ONCE(z->ctx[0].closing, true);
+	z->duplicate = veto == ZY_DUPLICATE;
+	zy_register_irq(test, 0, BIT(0));
+	KUNIT_EXPECT_EQ(test, z->destroys, 1U);
+	KUNIT_EXPECT_EQ(test, aipu_job_manager_cancel_jobs(m, &z->file[0]), -EIO);
+	zy_status(test, 0, 0);
+	zy_blocked(test);
+	zy_pinned(test);
+	zy_dispose_model(z);
+}
+
+static void zy_late_done(struct kunit *test)
+{
+	zy_veto_completion(test, ZY_LATE);
+}
+
+static void zy_close_race(struct kunit *test)
+{
+	zy_veto_completion(test, ZY_CLOSING);
+}
+
+static void zy_duplicate_done(struct kunit *test)
+{
+	zy_veto_completion(test, ZY_DUPLICATE);
 }
 
 static void zy_late_signal(struct kunit *test)
@@ -214,11 +267,11 @@ static void zy_late_signal(struct kunit *test)
 
 	zy_prepare(test, 0, 0);
 	zy_arm(z);
-	z->drained = z->late_signal = true;
+	z->late_signal = true;
 	KUNIT_ASSERT_EQ(test, zy_submit(z, 0, 0), 0);
 	zy_idle(z, true);
 	zy_register_irq(test, 0, BIT(0));
-	KUNIT_EXPECT_EQ(test, z->witnesses, 1U);
+	KUNIT_EXPECT_EQ(test, z->destroys, 1U);
 	zy_status(test, 0, 0);
 	zy_pinned(test);
 	zy_dispose_model(z);
@@ -230,12 +283,12 @@ static void zy_dispatch_error(struct kunit *test)
 
 	zy_prepare(test, 0, 0);
 	zy_arm(z);
-	z->command_error = z->drained = true;
+	z->command_error = true;
 	KUNIT_EXPECT_EQ(test, zy_submit(z, 0, 0), -EFAULT);
 	KUNIT_EXPECT_EQ(test, aipu_read32(z->part.reg, TSM_CMD_SCHD_CTRL_HANDLE_REG),
 			(u32)TSM_ABORT_CMD_POOL(0));
 	zy_register_irq(test, 0, BIT(0));
-	KUNIT_EXPECT_EQ(test, z->witnesses, 0U);
+	KUNIT_EXPECT_EQ(test, z->destroys, 0U);
 	zy_status(test, 0, 0);
 	zy_pinned(test);
 	zy_dispose_model(z);
@@ -253,7 +306,7 @@ static void zy_abort_timeout(struct kunit *test)
 	zy_idle(z, true);
 	zy_register_irq(test, 0, BIT(0));
 	KUNIT_EXPECT_EQ(test, aipu_job_manager_cancel_jobs(m, &z->file[0]), -EIO);
-	KUNIT_EXPECT_EQ(test, z->witnesses, 0U);
+	KUNIT_EXPECT_EQ(test, z->destroys, 0U);
 	zy_pinned(test);
 	zy_dispose_model(z);
 }
@@ -264,13 +317,12 @@ static void zy_wrong_tail(struct kunit *test)
 
 	zy_prepare(test, 0, 0);
 	zy_arm(z);
-	z->drained = true;
 	KUNIT_ASSERT_EQ(test, zy_submit(z, 0, 0), 0);
 	zy_idle(z, true);
 	z->desc[1].last_task_tcb_pa = z->desc[0].first_task_tcb_pa + sizeof(struct aipu_tcb);
 	zy_register_irq(test, 1, BIT(0));
 	zy_register_irq(test, 0, BIT(0));
-	KUNIT_EXPECT_EQ(test, z->witnesses, 0U);
+	KUNIT_EXPECT_EQ(test, z->destroys, 0U);
 	zy_status(test, 0, 0);
 	zy_pinned(test);
 	zy_dispose_model(z);
@@ -314,7 +366,7 @@ static void zy_remove_held(struct kunit *test)
 	KUNIT_EXPECT_FALSE(test, aipu_file_ctx_is_released(ctx));
 	KUNIT_EXPECT_FALSE(test, completion_done(&z->priv.released));
 	KUNIT_EXPECT_GT(test, kref_read(&ctx->kref), 1U);
-	KUNIT_EXPECT_EQ(test, z->witnesses, 0U);
+	KUNIT_EXPECT_EQ(test, z->destroys, 0U);
 	zy_pinned(test);
 	zy_dispose_model(z);
 	cleanup.quiesce = zy_model_gone;
@@ -330,8 +382,11 @@ static void zy_remove_held(struct kunit *test)
 static struct kunit_case zy_cases[] = {
 	KUNIT_CASE(zy_preflight),
 	KUNIT_CASE(zy_positive),
-	KUNIT_CASE(zy_no_proof),
+	KUNIT_CASE(zy_failed_destroy),
 	KUNIT_CASE(zy_late_signal),
+	KUNIT_CASE(zy_late_done),
+	KUNIT_CASE(zy_close_race),
+	KUNIT_CASE(zy_duplicate_done),
 	KUNIT_CASE(zy_dispatch_error),
 	KUNIT_CASE(zy_abort_timeout),
 	KUNIT_CASE(zy_wrong_tail),

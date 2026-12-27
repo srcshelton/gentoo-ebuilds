@@ -39,8 +39,8 @@ done
 # No source edits or Kconfig hooks in the shipped kernel.
 cases=21
 flags="-include $suite"
-if grep -Fq 'bool (*dma_drained)' "$src/drivers/misc/armchina-npu/aipu_partition.h"; then
-	cases=8
+if grep -Fq 'bool trial_started;' "$src/drivers/misc/armchina-npu/aipu_job_manager.h"; then
+	cases=11
 	flags+=" -DZY_ADMISSION_TEST"
 fi
 "${kmake[@]}" "CFLAGS_aipu_mm.o=$flags" Image
