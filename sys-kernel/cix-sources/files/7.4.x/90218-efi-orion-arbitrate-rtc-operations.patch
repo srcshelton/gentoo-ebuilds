@@ -787,7 +787,7 @@ index 96626f8068f9..264b307f67bc 100644
  		return;
  	}
 diff --git a/drivers/rtc/rtc-efi.c b/drivers/rtc/rtc-efi.c
-index 2e2294aa26aa..6b8d0365490c 100644
+index 2e2294aa26aa..08ec987c2e8c 100644
 --- a/drivers/rtc/rtc-efi.c
 +++ b/drivers/rtc/rtc-efi.c
 @@ -18,6 +18,7 @@
@@ -856,7 +856,7 @@ index 2e2294aa26aa..6b8d0365490c 100644
  	clear_bit(RTC_FEATURE_UPDATE_INTERRUPT, rtc->features);
  
  	/*
-@@ -318,9 +321,56 @@ static int __init efi_rtc_probe(struct platform_device *dev)
+@@ -318,9 +321,60 @@ static int __init efi_rtc_probe(struct platform_device *dev)
  	return devm_rtc_register_device(rtc);
  }
  
@@ -898,6 +898,10 @@ index 2e2294aa26aa..6b8d0365490c 100644
 +		ret = rtc_valid_tm(&now);
 +	if (ret)
 +		return ret;
++
++	/* No month or year comparator: an earlier match could wake us. */
++	if (target.tm_year != now.tm_year || target.tm_mon != now.tm_mon)
++		return -EBUSY;
 +
 +	return rtc_tm_to_time64(&target) <= rtc_tm_to_time64(&now) ? -EBUSY : 0;
 +}

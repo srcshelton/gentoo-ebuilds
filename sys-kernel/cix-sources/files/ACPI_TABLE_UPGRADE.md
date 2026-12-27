@@ -433,7 +433,10 @@ named `RTMX` exists, AML can still race alarm changes there.
 The new contract covers arbitration only. It cannot add firmware wake
 services, repair a legacy EFI implementation or establish wake from
 suspend or shutdown. A missed or inconsistent queued wake alarm
-blocks suspend on a paired clock. Check the deadline and explicitly
+blocks suspend on a paired clock. The deadline must be a future
+minute in the current month and year. HYM8563 has no month or year
+comparator. EFI does not expose the weekday mask, so locking alone
+cannot qualify a legacy alarm driver for wake. Check the deadline and explicitly
 disarm expired alarms before another attempt.
 
 ## Kernel configuration reference

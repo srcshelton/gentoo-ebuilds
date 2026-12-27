@@ -90,11 +90,12 @@ struct device { int unused; };
 struct timerqueue_node { int expires; };
 struct rtc_timer { struct timerqueue_node node; int enabled; };
 struct rtc_device { struct rtc_timer aie_timer; int timerqueue, flags, ops_lock, features[1]; };
-struct rtc_time { int tm_mday, tm_hour, tm_min, tm_sec; };
+struct rtc_time { int tm_mday, tm_hour, tm_min, tm_sec, tm_mon, tm_year; };
 static struct rtc_device clockdev;
 static struct timerqueue_node deadline;
 static efi_time_t observed;
-static int read_error, arm_error, sampled, pending_flag, armed, restored;
+static struct rtc_time sampled;
+static int read_error, arm_error, pending_flag, armed, restored;
 #define dev_get_drvdata(dev) (&clockdev)
 #define device_may_wakeup(dev) true
 #define RTC_FEATURE_ALARM_RES_MINUTE 0
@@ -103,10 +104,10 @@ static int invalid_time;
 #define rtc_valid_tm(tm) invalid_time
 #define guard(x) (void)
 #define timerqueue_getnext(q) (deadline.expires ? &deadline : NULL)
-#define rtc_ktime_to_tm(t) ((struct rtc_time) { 1, 0, (t)/60, (t)%60 })
+#define rtc_ktime_to_tm(t) ((struct rtc_time) { 1, 0, (t)/60, (t)%60, 11, 126 })
 #define rtc_tm_to_time64(t) ((t)->tm_min * 60 + (t)->tm_sec)
 #define efi_status_to_err(err) (-(err))
-#define efi_read_time(dev, t) (*(t) = rtc_ktime_to_tm(sampled), read_error)
+#define efi_read_time(dev, t) (*(t) = sampled, read_error)
 #define rtc_timer_remove(r, t) ((t)->enabled = 0, arm_error)
 #define timerqueue_add(q, n) (restored++)
 #define trace_rtc_timer_enqueue(t) assert((t)->enabled)
@@ -227,14 +228,22 @@ static void check_pm(void)
 	assert(!efi_rtc_suspend_late(NULL));
 	deadline.expires = 125;
 	observed = (efi_time_t){1, 0, 2};
-	sampled = 119;
+	sampled = rtc_ktime_to_tm(119);
 	assert(efi_rtc_suspend_late(NULL) == -EBUSY);
 	armed = 1;
+	assert(!efi_rtc_suspend_late(NULL));
+	/* A matching day and minute can also fire in an earlier month. */
+	sampled.tm_mon--;
+	assert(efi_rtc_suspend_late(NULL) == -EBUSY);
+	sampled.tm_mon++;
+	sampled.tm_year--;
+	assert(efi_rtc_suspend_late(NULL) == -EBUSY);
+	sampled.tm_year++;
 	assert(!efi_rtc_suspend_late(NULL));
 	pending_flag = 1;
 	assert(efi_rtc_suspend_late(NULL) == -EBUSY);
 	pending_flag = 0;
-	sampled = 120;
+	sampled = rtc_ktime_to_tm(120);
 	assert(efi_rtc_suspend_late(NULL) == -EBUSY);
 	invalid_time = -EINVAL;
 	assert(efi_rtc_suspend_late(NULL) == -EINVAL);
