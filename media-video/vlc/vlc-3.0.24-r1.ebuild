@@ -257,6 +257,7 @@ src_prepare() {
 		"${FILESDIR}"/${P}-gstdecode.patch
 		"${FILESDIR}"/${P}-gst-drain.patch
 	)
+	PATCHES+=( "${FILESDIR}"/${P}-vout-drain.patch )
 
 	default
 
