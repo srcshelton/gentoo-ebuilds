@@ -549,6 +549,20 @@ Linux 7.4 rejects DMA-BUF export of buffers created with
 Write-back mappings remain available for private buffers. Linux 6.18
 does not expose this flag.
 
+On the Orion O6, Linux 7.4 with 4 KiB pages and Panthor 1.9 passed
+headless rendering, NV12 and P010 uploads, Rusticl OpenCL 3.0 numerical
+tests and PanVK Vulkan 1.4 compute with Mesa 26.3.2 and the upstream
+Mali arch12.8 firmware. These checks did not exercise protected content,
+display scanout or direct VPU buffer import.
+
+When interpreting GPU clocks on this O6, the ACPI name `gpu_clk_core`
+selects SCMI clock 31 (`gpu_top`). Clock 32 (`gpu_core`) is named
+`gpu_clk_stacks`. Panthor logs the former at probe. Devfreq instead
+uses the nominal frequencies of performance domain 0. In an offline
+replay of the tested firmware, levels 72, 216 and 350 all returned
+350 MHz for both clocks. Check both clock providers separately when
+measuring rates. Devfreq load reflects scheduler busy time.
+
 <details>
 <summary>Patch files and applicability</summary>
 
