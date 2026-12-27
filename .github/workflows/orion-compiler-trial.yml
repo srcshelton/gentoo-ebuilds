@@ -1,0 +1,587 @@
+# Measurement only, never merge this ref. Steps copied from 400e2064e.
+name: Disposable arm64 compiler cache measurement
+on:
+  push:
+    branches: [codex/orion-ci28-ccache]
+permissions:
+  contents: read
+env:
+  DEBIAN_FRONTEND: noninteractive
+  KBUILD_BUILD_USER: cix
+  KBUILD_BUILD_HOST: github-actions
+  KBUILD_BUILD_TIMESTAMP: "2026-12-26 00:00:00 UTC"
+  KBUILD_BUILD_VERSION: "1"
+  CCACHE_COMPILERCHECK: content
+  CCACHE_MAXSIZE: 256M
+  CCACHE_CONFIGPATH: /dev/null
+jobs:
+  measure:
+    name: Compiler trial ${{ matrix.version }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{"line": "6.18", "pv": "6.18.71", "version": "6.18.71", "pr": "r0", "deb_revision": 1, "deb_version": "6.18.71-1", "ebuild": "sys-kernel/cix-sources/cix-sources-6.18.71.ebuild", "npu_abi": "separate", "uapi_preimage_boundary": "vendor-0001-mailbox-cix-add-audited-acpi-support.patch", "ubuntu_config_seed": "6.17", "ubuntu_config_artifact": "cix-ubuntu-config-6.17", "board_profile": "o6-acpi", "board_package": "o6-acpi-fw1.2-arm64", "firmware": "1.2", "firmware_package": "fw1.2", "acpi_table_upgrade": "dsdt", "acpi_initramfs_profile": "initramfs-dsdt", "config_flavour": "generic", "config_package": "arm64"}, {"line": "7.4", "pv": "7.4.0", "version": "7.4.0", "pr": "r0", "deb_revision": 1, "deb_version": "7.4.0-1", "ebuild": "sys-kernel/cix-sources/cix-sources-7.4.0.ebuild", "npu_abi": "separate", "uapi_preimage_boundary": "vendor-0001-mailbox-cix-add-audited-acpi-support.patch", "ubuntu_config_seed": "7.0", "ubuntu_config_artifact": "cix-ubuntu-config-7.0", "board_profile": "o6-acpi", "board_package": "o6-acpi-fw1.2-arm64", "firmware": "1.2", "firmware_package": "fw1.2", "acpi_table_upgrade": "dsdt", "acpi_initramfs_profile": "initramfs-dsdt", "config_flavour": "generic", "config_package": "arm64"}]
+    env:
+      KERNEL_EBUILD: ${{ matrix.ebuild }}
+      KERNEL_LINE: ${{ matrix.line }}
+      KERNEL_PV: ${{ matrix.pv }}
+      KERNEL_DEB_VERSION: ${{ matrix.deb_version }}
+      KERNEL_VERSION: ${{ matrix.version }}
+      BOARD_PROFILE: ${{ matrix.board_profile }}
+      BOARD_PACKAGE: ${{ matrix.board_package }}
+      FIRMWARE_PROFILE: ${{ matrix.firmware }}
+      ACPI_TABLE_UPGRADE_MODE: ${{ matrix.acpi_table_upgrade }}
+      ACPI_INITRAMFS_PROFILE: ${{ matrix.acpi_initramfs_profile }}
+      KERNEL_CONFIG_FLAVOUR: ${{ matrix.config_flavour }}
+      NPU_ABI: ${{ matrix.npu_abi }}
+      UBUNTU_CONFIG_SEED: ${{ matrix.ubuntu_config_seed }}
+    steps:
+      - name: Check out overlay
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # A fresh arm64 runner normally has 106 GiB available. Avoid
+      # purging unrelated packages and images on those runners.
+      - name: Check build space and set compiler parallelism
+        id: space
+        shell: bash
+        run: |
+          set -euo pipefail
+          jobs=$(nproc)
+          # act runs up to four entries of a matrix on the same machine.
+          # Each hosted build has its own runner.
+          if [[ ${ACT:-} == true ]]; then
+            jobs=$(( (jobs + 3) / 4 ))
+          fi
+          echo "CIX_BUILD_JOBS=$jobs" >> "${GITHUB_ENV}"
+          df -h / "${RUNNER_TEMP}" "${GITHUB_WORKSPACE}"
+          if df -Pk / "${RUNNER_TEMP}" "${GITHUB_WORKSPACE}" |
+              awk 'NR > 1 && $4 < 96 * 1024 * 1024 { low=1 } END { exit low || NR < 2 }'; then
+            echo "ample=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Use the checked retained inputs
+        run: |
+          set -euo pipefail
+          CIX_EXTERNAL_INPUTS_OFFLINE=1 .github/scripts/restore-cix-external-inputs.sh .github/fallbacks/cix-external-inputs "$RUNNER_TEMP/cix-external-inputs"
+          cp -a "$RUNNER_TEMP/cix-external-inputs/ubuntu-configs/$UBUNTU_CONFIG_SEED" "$RUNNER_TEMP/ubuntu-config-$UBUNTU_CONFIG_SEED"
+      - name: Install kernel build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          apt_options=(
+            -o Acquire::Retries=5
+            -o Acquire::http::No-Cache=true
+            -o Acquire::https::No-Cache=true
+            -o Dpkg::Use-Pty=0
+          )
+
+          disable_third_party_apt_sources() {
+            local source
+
+            shopt -s nullglob
+            for source in /etc/apt/sources.list.d/*; do
+              case "$(basename "${source}")" in
+                ubuntu.sources|ubuntu.list)
+                  continue
+                  ;;
+              esac
+
+              echo "Disabling non-Ubuntu apt source ${source}"
+              sudo mv "${source}" "${source}.disabled"
+            done
+            shopt -u nullglob
+          }
+
+          apt_get_update() {
+            local attempt
+
+            for attempt in 1 2 3; do
+              if sudo apt-get "${apt_options[@]}" update; then
+                return 0
+              fi
+
+              echo "::warning::apt-get update failed on attempt ${attempt}; retrying with fresh package lists"
+              sudo apt-get clean
+              sudo rm -rf /var/lib/apt/lists/*
+              sleep "$((attempt * 10))"
+            done
+
+            sudo apt-get "${apt_options[@]}" update
+          }
+
+          apt_get_install() {
+            local attempt
+
+            for attempt in 1 2 3; do
+              if sudo apt-get "${apt_options[@]}" install -y --no-install-recommends "$@"; then
+                return 0
+              fi
+
+              echo "::warning::apt-get install failed on attempt ${attempt}; refreshing package lists before retrying"
+              sudo apt-get clean
+              sudo rm -rf /var/lib/apt/lists/*
+              sleep "$((attempt * 10))"
+              apt_get_update
+            done
+
+            sudo apt-get "${apt_options[@]}" install -y --no-install-recommends "$@"
+          }
+
+          disable_third_party_apt_sources
+          apt_get_update
+          apt_get_install \
+            bc \
+            bison \
+            build-essential \
+            ca-certificates \
+            ccache \
+            cpio \
+            curl \
+            debhelper-compat \
+            dwarves \
+            fakeroot \
+            flex \
+            git \
+            kmod \
+            libdw-dev \
+            libelf-dev \
+            libssl-dev \
+            lsb-release \
+            openssl \
+            patch \
+            python3 \
+            rsync \
+            xz-utils \
+            zstd
+
+          gcc_major="$(gcc -dumpversion | cut -d. -f1)"
+          apt_get_install "gcc-${gcc_major}-plugin-dev" || true
+
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+
+      - name: Install selected ACPICA iasl
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          acpica_source=$(PYTHONPATH=.github/scripts python3 - \
+            "${RUNNER_TEMP}/cix-external-inputs" <<'PY'
+          import sys
+          from pathlib import Path
+
+          from cix_external_inputs import acpica_source
+
+          print(*acpica_source(Path(sys.argv[1])))
+          PY
+          )
+          read -r acpica_version acpica_archive acpica_url <<< "${acpica_source}"
+
+          echo "Building ACPICA iasl ${acpica_version}"
+          curl -fL --retry 5 --retry-connrefused --connect-timeout 30 \
+            --output "${RUNNER_TEMP}/${acpica_archive}" \
+            "${acpica_url}"
+
+          mkdir -p "${RUNNER_TEMP}/acpica-${acpica_version}"
+          tar -xf "${RUNNER_TEMP}/${acpica_archive}" \
+            -C "${RUNNER_TEMP}/acpica-${acpica_version}" \
+            --strip-components=1
+          make -j"${CIX_BUILD_JOBS}" -C "${RUNNER_TEMP}/acpica-${acpica_version}" iasl
+          sudo install -m 0755 \
+            "${RUNNER_TEMP}/acpica-${acpica_version}/generate/unix/bin/iasl" \
+            /usr/local/bin/iasl
+          iasl -v
+
+      - name: Prepare patched kernel source from ebuild
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          work_root="${RUNNER_TEMP}/cix-kernel-${KERNEL_VERSION}-${BOARD_PACKAGE}"
+          source_dir="${work_root}/source/linux-${KERNEL_LINE}"
+          build_dir="${work_root}/build"
+
+          rm -rf "${work_root}"
+          mkdir -p "${build_dir}"
+
+          PATH="${GITHUB_WORKSPACE}/.github/scripts/cix-sources/strict-iasl:${PATH}" \
+            CIX_REAL_IASL=/usr/local/bin/iasl \
+            .github/scripts/cix-sources/create-patched-kernel.sh \
+            --force \
+            --compile-acpi-tables \
+            --acpi-table-profile "${ACPI_TABLE_UPGRADE_MODE}" \
+            --board-profile "${BOARD_PROFILE}" \
+            --firmware "${FIRMWARE_PROFILE}" \
+            --work-dir "${work_root}/prepare" \
+            --distdir "${work_root}/distfiles" \
+            "${KERNEL_EBUILD}" \
+            "${source_dir}"
+
+          if [[ $BOARD_PROFILE == o6-acpi && $FIRMWARE_PROFILE == 1.2 &&
+                $KERNEL_CONFIG_FLAVOUR == generic ]] && grep -Fq '/30140-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-orion-acpi-firmware-veto.py --archives "${source_dir}"
+          fi
+
+          acpi_table_upgrade_initramfs_source=""
+          if [[ "${BOARD_PROFILE}" == "o6-acpi" || "${BOARD_PROFILE}" == "o6n-acpi" ]]; then
+            board="${BOARD_PROFILE%%-*}"
+            acpi_table_upgrade_initramfs_source="${source_dir}/cix-acpi-table-upgrade/${board}/${FIRMWARE_PROFILE}/${ACPI_INITRAMFS_PROFILE}.list"
+            acpi_table_upgrade_dir="${source_dir}/cix-acpi-table-upgrade/${board}/${FIRMWARE_PROFILE}/${ACPI_INITRAMFS_PROFILE}/kernel/firmware/acpi"
+
+            test -s "${acpi_table_upgrade_initramfs_source}"
+            test -n "$(find "${acpi_table_upgrade_dir}" -maxdepth 1 -type f -name '*.aml' -print -quit)"
+          fi
+
+          rm -rf "${work_root}/distfiles" "${work_root}/prepare"
+
+          {
+            echo "work_root=${work_root}"
+            echo "source_dir=${source_dir}"
+            echo "build_dir=${build_dir}"
+            echo "acpi_table_upgrade_initramfs_source=${acpi_table_upgrade_initramfs_source}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Apply frozen Ubuntu arm64 config and Radxa updates
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          source_dir="${{ steps.prepare.outputs.source_dir }}"
+          build_dir="${{ steps.prepare.outputs.build_dir }}"
+          ubuntu_config_dir="${RUNNER_TEMP}/ubuntu-config-${UBUNTU_CONFIG_SEED}"
+          ubuntu_config_source="${ubuntu_config_dir}/arm64-${KERNEL_CONFIG_FLAVOUR}.config"
+          ubuntu_config_metadata="${ubuntu_config_dir}/metadata.json"
+          ubuntu_config="${build_dir}/.config"
+
+          python3 - \
+            "${ubuntu_config_metadata}" \
+            "${ubuntu_config_source}" \
+            "${UBUNTU_CONFIG_SEED}" \
+            "${KERNEL_LINE}" \
+            "${KERNEL_CONFIG_FLAVOUR}" \
+            "${GITHUB_STEP_SUMMARY}" <<'PY'
+          import hashlib
+          import json
+          import sys
+          from pathlib import Path
+
+          metadata_path = Path(sys.argv[1])
+          config_path = Path(sys.argv[2])
+          expected_seed = sys.argv[3]
+          kernel_line = sys.argv[4]
+          flavour = sys.argv[5]
+          summary_path = Path(sys.argv[6])
+          sys.path.insert(0, ".github/scripts")
+          from cix_repo import UBUNTU_CONFIG_SEED_BY_LINE as expected_seed_by_line
+
+          if expected_seed_by_line.get(kernel_line) != expected_seed:
+              raise SystemExit(
+                  f"Linux {kernel_line} must use Ubuntu seed "
+                  f"{expected_seed_by_line.get(kernel_line)}, not {expected_seed}"
+              )
+          metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+          if metadata["declared_seed"] != expected_seed:
+              raise SystemExit("downloaded Ubuntu config metadata has the wrong seed")
+          if metadata["source_kernel_series"] != expected_seed:
+              raise SystemExit("downloaded Ubuntu config has the wrong kernel series")
+          if kernel_line not in metadata["consumer_lines"]:
+              raise SystemExit(
+                  f"Ubuntu config seed {expected_seed} does not declare Linux "
+                  f"{kernel_line} as a consumer"
+              )
+
+          config_name = f"arm64-{flavour}.config"
+          if config_path.name != config_name:
+              raise SystemExit(f"unexpected Ubuntu config filename: {config_path}")
+          digest = hashlib.sha256(config_path.read_bytes()).hexdigest()
+          expected_digest = metadata["configs"][config_name]["sha256"]
+          if digest != expected_digest:
+              raise SystemExit(
+                  f"{config_name}: sha256 {digest} != {expected_digest}"
+              )
+
+          with summary_path.open("a", encoding="utf-8") as summary:
+              summary.write("### Ubuntu kernel configuration input\n\n")
+              summary.write(f"- Source: {metadata['source']}\n")
+              summary.write(f"- Repository: `{metadata['repository']}`\n")
+              summary.write(f"- Requested ref: `{metadata['requested_ref']}`\n")
+              summary.write(f"- Resolved commit: `{metadata['resolved_commit']}`\n")
+              summary.write(
+                  f"- Resolved commit date: `{metadata['resolved_commit_date']}`\n"
+              )
+              summary.write(
+                  f"- Ubuntu seed/source version: "
+                  f"`{metadata['declared_seed']}` / "
+                  f"`{metadata['source_kernel_version']}`\n"
+              )
+              summary.write(f"- Target CIX line: `{kernel_line}`\n")
+              summary.write(f"- Architecture/flavour: `arm64/{flavour}`\n")
+              summary.write(
+                  f"- Debian packaging directory: "
+                  f"`{metadata['debian_directory']}`\n"
+              )
+              summary.write(f"- Scope: {metadata['compatibility_note']}\n")
+              summary.write(f"- Frozen config SHA-256: `{digest}`\n")
+          PY
+
+          install -m 0644 "${ubuntu_config_source}" "${ubuntu_config}"
+
+          acpi_table_upgrade_initramfs_source="${{ steps.prepare.outputs.acpi_table_upgrade_initramfs_source }}"
+          kconfig_update_args=(
+            --mode update
+            --kernel-tree "${source_dir}"
+            --board-profile "${BOARD_PROFILE}"
+            --hardware-profile full
+            --cix-patches yes
+            --with-npu
+            --with-edp
+            --require-npu-abi "${NPU_ABI}"
+            --apply
+          )
+          # The Ubuntu seed predates the split of resctrl from the MPAM driver.
+          # Building the filesystem leaves allocation policy to the administrator.
+          if [[ ${KERNEL_LINE} == 7.4 ]]; then
+            kconfig_update_args+=(--mpam on)
+          fi
+          if grep -Fq -- '-arm64-preserve-orion-hifi5-aperture-compatibly.patch' "${KERNEL_EBUILD}"; then
+            kconfig_update_args+=(--enable-hifi5-dsp xaf)
+          fi
+          if [[ -n "${acpi_table_upgrade_initramfs_source}" ]]; then
+            kconfig_update_args+=(
+              --firmware "${FIRMWARE_PROFILE}"
+              --acpi-table-upgrade "${ACPI_TABLE_UPGRADE_MODE}"
+              --acpi-table-upgrade-initramfs-source "${acpi_table_upgrade_initramfs_source}"
+            )
+          fi
+
+          python3 "${GITHUB_WORKSPACE}/sys-kernel/cix-sources/files/kconfig_update.py" \
+            "${kconfig_update_args[@]}" \
+            "${build_dir}/.config"
+
+          "${source_dir}/scripts/config" --file "${build_dir}/.config" \
+            --disable ARM_SCMI_RAW_MODE_SUPPORT \
+            --disable ARM_SCMI_RAW_MODE_SUPPORT_COEX \
+            --disable DEBUG_INFO \
+            --disable DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT \
+            --disable DEBUG_INFO_DWARF4 \
+            --disable DEBUG_INFO_DWARF5 \
+            --disable DEBUG_INFO_BTF \
+            --disable DEBUG_INFO_BTF_MODULES \
+            --disable DEBUG_INFO_REDUCED \
+            --enable DEBUG_INFO_NONE \
+            --set-str SYSTEM_TRUSTED_KEYS "" \
+            --set-str SYSTEM_REVOCATION_KEYS ""
+
+          make -C "${source_dir}" O="${build_dir}" ARCH=arm64 olddefconfig
+
+          require_config() {
+            local expected=$1
+
+            if ! grep -qxF "${expected}" "${build_dir}/.config"; then
+              echo "::error::Resolved Ubuntu config is missing required ${expected}" >&2
+              exit 1
+            fi
+          }
+
+          require_enabled_config() {
+            local symbol=$1
+
+            if ! grep -Eq "^CONFIG_${symbol}=[ym]$" "${build_dir}/.config"; then
+              echo "::error::Resolved Ubuntu config does not enable CONFIG_${symbol}" >&2
+              exit 1
+            fi
+          }
+
+          reject_enabled_config() {
+            local symbol=$1
+
+            if grep -Eq "^CONFIG_${symbol}=[ym]$" "${build_dir}/.config"; then
+              echo "::error::Resolved Ubuntu config unexpectedly enables CONFIG_${symbol}" >&2
+              exit 1
+            fi
+          }
+
+          case "${BOARD_PROFILE}" in
+            o6-acpi)
+              board_symbol=CIX_RADXA_ORION_O6
+              opposite_board_symbol=CIX_RADXA_ORION_O6N
+              ethernet_symbol=R8126
+              opposite_ethernet_symbol=R8169
+              ;;
+            o6n-acpi)
+              board_symbol=CIX_RADXA_ORION_O6N
+              opposite_board_symbol=CIX_RADXA_ORION_O6
+              ethernet_symbol=R8169
+              opposite_ethernet_symbol=R8126
+              ;;
+            *)
+              echo "::error::Unsupported package-build board profile: ${BOARD_PROFILE}" >&2
+              exit 1
+              ;;
+          esac
+
+          guards=()
+          board=${BOARD_PROFILE%%-*}
+          for family in 12 13; do
+            for model in O6 O6N; do
+              guards+=("ACPI_CIX_${model}_FW${family}_UPGRADE_GUARD"
+                       "ACPI_CIX_${model}_FW${family}_SUPPLEMENTAL_GUARD")
+            done
+          done
+          case "${ACPI_TABLE_UPGRADE_MODE}" in
+            dsdt) kind=UPGRADE ;;
+            ssdt) kind=SUPPLEMENTAL ;;
+            *) echo "::error::Unknown packaged ACPI mode" >&2; exit 1 ;;
+          esac
+          expected_guard="ACPI_CIX_${board^^}_FW${FIRMWARE_PROFILE/./}_${kind}_GUARD"
+          require_config 'CONFIG_ACPI_CIX_ORION_NATIVE_GUARD=y'
+          require_config 'CONFIG_CRYPTO_LIB_SHA256=y'
+          require_config "CONFIG_${expected_guard}=y"
+          for guard in "${guards[@]}"; do
+            if [[ "${guard}" != "${expected_guard}" ]]; then
+              reject_enabled_config "${guard}"
+            fi
+          done
+
+          if [[ ${KERNEL_LINE} == 7.4 ]]; then
+            require_config 'CONFIG_ARM64_MPAM=y'
+            require_config 'CONFIG_ACPI_MPAM=y'
+            require_config 'CONFIG_ARM64_MPAM_DRIVER=y'
+            require_config 'CONFIG_RESCTRL_FS=y'
+            require_config 'CONFIG_ARM64_MPAM_RESCTRL_FS=y'
+          fi
+
+          if grep -Fq '30120-acpi-honor-orion-firmware-veto.patch' "${KERNEL_EBUILD}"; then
+            require_config "CONFIG_INITRAMFS_SOURCE=\"${acpi_table_upgrade_initramfs_source}\""
+            require_config 'CONFIG_ACPI_CIX_ORION_PACKAGED_UPGRADE=y'
+          fi
+
+          if grep -Fq -- '-arm64-preserve-orion-hifi5-aperture-compatibly.patch' "${KERNEL_EBUILD}"; then
+            require_config 'CONFIG_CIX_DSP_RPROC=m'
+            if [[ ${KERNEL_LINE} == 7.4 ]]; then
+              require_config 'CONFIG_CIX_HIFI5_FIRMWARE_XAF=y'
+              reject_enabled_config SND_SOC_SOF_CIX_SKY1
+            fi
+          fi
+
+          for expected in \
+            CONFIG_ARCH_CIX=y \
+            CONFIG_CIX_ORION_HIFI5_EARLY_RESERVE=y \
+            "CONFIG_${board_symbol}=y" \
+            CONFIG_CIX_RADXA_ORION_ACPI=y \
+            CONFIG_CIX_RADXA_ESSENTIAL=y \
+            CONFIG_CIX_RADXA_OPTIONAL_ACCELERATORS=m \
+            CONFIG_DMA_SHARED_BUFFER=y \
+            CONFIG_I2C=y \
+            CONFIG_PM=y \
+            CONFIG_PM_SLEEP=y \
+            CONFIG_PM_SLEEP_SMP=y \
+            CONFIG_SUSPEND=y \
+            CONFIG_SUSPEND_FREEZER=y \
+            CONFIG_RESET_CONTROLLER=y \
+            CONFIG_COMMON_CLK=y \
+            CONFIG_REGULATOR=y \
+            CONFIG_PM_DEVFREQ=y \
+            CONFIG_ARMCHINA_NPU=m \
+            CONFIG_ARMCHINA_NPU_R2P0=m \
+            CONFIG_ARMCHINA_NPU_ARCH_V3=y \
+            CONFIG_ARMCHINA_NPU_SOC_SKY1=y \
+            CONFIG_MEDIA_CAMERA_SUPPORT=y \
+            CONFIG_MEDIA_PLATFORM_SUPPORT=y \
+            CONFIG_MEDIA_PLATFORM_DRIVERS=y \
+            CONFIG_MEDIA_CONTROLLER=y \
+            CONFIG_VIDEO_LINLON=m \
+            CONFIG_VIDEO_CIX_ARMCB_ISP=m \
+            CONFIG_THERMAL=y \
+            CONFIG_THERMAL_GOV_POWER_ALLOCATOR=y \
+            CONFIG_THERMAL_GOV_STEP_WISE=y \
+            CONFIG_CPU_FREQ=y \
+            CONFIG_ENERGY_MODEL=y \
+            CONFIG_ACPI_PROCESSOR=y \
+            CONFIG_ACPI_CPPC_CPUFREQ=y \
+            "CONFIG_${ethernet_symbol}=m" \
+            CONFIG_CIX_THERMAL=y; do
+            require_config "${expected}"
+          done
+          # The frozen Ubuntu configs deliberately build this tristate in,
+          # while a newly selected modular CIX consumer can resolve it to m.
+          # Both states provide the required userspace governor.
+          require_enabled_config DEVFREQ_GOV_USERSPACE
+          for symbol in \
+            PWM_SKY1 \
+            BACKLIGHT_PWM \
+            REGULATOR_FIXED_VOLTAGE \
+            MEDIA_SUPPORT \
+            VIDEO_DEV \
+            ACPI_THERMAL; do
+            require_enabled_config "${symbol}"
+          done
+          for symbol in \
+            ARM_SCMI_RAW_MODE_SUPPORT \
+            ARM_SCMI_RAW_MODE_SUPPORT_COEX \
+            "${opposite_board_symbol}" \
+            CIX_RADXA_ORION_DT \
+            ARMCHINA_NPU_ARCH_V1 \
+            ARMCHINA_NPU_ARCH_V2 \
+            ARMCHINA_NPU_ARCH_V3_2 \
+            ARMCHINA_NPU_SOC_DEFAULT \
+            ARMCHINA_NPU_SOC_R329 \
+            CIX_SCMI_ENERGY_MODEL \
+            "${opposite_ethernet_symbol}"; do
+            reject_enabled_config "${symbol}"
+          done
+
+      - name: Set up the isolated test
+        run: |
+          set -euo pipefail
+          ccache --version | head -1
+          gcc --version | head -1
+          nproc
+          echo "CCACHE_DIR=$RUNNER_TEMP/probe" >> "$GITHUB_ENV"
+          echo "SRC=${{ steps.prepare.outputs.source_dir }}" >> "$GITHUB_ENV"
+          echo "OBJ=${{ steps.prepare.outputs.build_dir }}" >> "$GITHUB_ENV"
+          cp "${{ steps.prepare.outputs.build_dir }}/.config" "$RUNNER_TEMP/seed"
+          cat > "$RUNNER_TEMP/trial" <<'SCRIPT'
+          set -euo pipefail
+          mode=$1
+          mv "$OBJ" "$OBJ.before-$mode"
+          mkdir "$OBJ"
+          cp "$RUNNER_TEMP/seed" "$OBJ/.config"
+          make_args=(-C "$SRC" -j"$CIX_BUILD_JOBS" -s ARCH=arm64 O="$OBJ" LOCALVERSION="-cix-$BOARD_PACKAGE")
+          make "${make_args[@]}" prepare modules_prepare
+          cc=gcc
+          if [[ $mode != direct ]]; then
+            cc='ccache gcc'
+            ccache --zero-stats
+          fi
+          TIMEFORMAT="COMPILE $mode %3R"
+          time make "${make_args[@]}" CC="$cc" drivers/gpu/drm/panthor/ drivers/clk/cix/ drivers/net/ethernet/realtek/r8126/ drivers/media/platform/cix/ drivers/soc/cix/ fs/ext4/ drivers/nvme/host/ drivers/usb/host/
+          (cd "$OBJ"; find drivers fs -name '*.o' -type f -print0 | sort -z | xargs -0 sha256sum) > "$RUNNER_TEMP/$mode.sha"
+          wc -l "$RUNNER_TEMP/$mode.sha"
+          test "$(wc -l < "$RUNNER_TEMP/$mode.sha")" -ge 30
+          cmp "$RUNNER_TEMP/direct.sha" "$RUNNER_TEMP/$mode.sha"
+          if [[ $mode != direct ]]; then ccache -s; du -sh "$CCACHE_DIR"; fi
+          SCRIPT
+      - name: Direct
+        run: bash "$RUNNER_TEMP/trial" direct
+      - name: Cold
+        run: bash "$RUNNER_TEMP/trial" cold
+      - name: Save
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          key: timing-only-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.version }}-${{ github.sha }}
+          path: ${{ runner.temp }}/probe
+      - name: Set aside the cold cache
+        run: mv "$CCACHE_DIR" "$CCACHE_DIR.cold"
+      - name: Restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          key: timing-only-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.version }}-${{ github.sha }}
+          path: ${{ runner.temp }}/probe
+          fail-on-cache-miss: true
+      - name: Warm
+        run: bash "$RUNNER_TEMP/trial" warm
