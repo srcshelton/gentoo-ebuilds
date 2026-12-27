@@ -263,6 +263,7 @@ src_prepare() {
 	use gstreamer && PATCHES+=(
 		"${FILESDIR}"/${P}-gstdecode.patch
 		"${FILESDIR}"/${P}-gst-drain.patch
+		"${FILESDIR}"/${P}-gst-memory.patch
 	)
 	default
 
