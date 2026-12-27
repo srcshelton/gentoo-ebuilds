@@ -286,6 +286,8 @@ def main() -> None:
                 upstream_key = tuple(map(int, upstream_base.split(".")))
                 summary = "out of date" if local_key < upstream_key else "ahead of Gentoo metadata"
                 mismatches.append(f"{summary}: {status}")
+
+    advisories = []
     for path in packages:
         match = SOURCE_EBUILD.fullmatch(path.name)
         if not match:
@@ -296,8 +298,19 @@ def main() -> None:
         # The selected ebuild already received a version or missing-line diagnostic.
         if base == local.get(line, "").partition("-r")[0]:
             continue
-        if base not in upstream.get(line, {}):
-            mismatches.append(f"absent from Gentoo metadata: {path.name}")
+        available = upstream.get(line, {})
+        if base not in available:
+            latest = next(reversed(available.values()), None)
+            status = f"latest Gentoo {latest}" if latest else f"no Linux {line} series listed"
+            advisories.append(f"{path.name} is absent from Gentoo metadata ({status}). Review retention.")
+
+    for message in advisories:
+        print(f"::warning title=Retained CIX kernel::{message}")
+    if advisories and (summary_path := os.environ.get("GITHUB_STEP_SUMMARY")):
+        with open(summary_path, "a", encoding="utf-8") as output:
+            print("### Retained CIX kernels\n", file=output)
+            for message in advisories:
+                print(f"- {message}", file=output)
 
     if mismatches:
         print("\n".join(mismatches))

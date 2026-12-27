@@ -643,7 +643,9 @@ class VersionCheckTests(unittest.TestCase):
         maintained = ("6.18.60", "7.4.7")
         cases = (
             ((*base, "7.3.10"), (*maintained, "7.3.10", "7.3.11"), 0, "Linux 7.4:"),
-            ((*base, "7.3.10"), (*maintained, "7.3.11"), 1, "absent from Gentoo metadata: cix-sources-7.3.10.ebuild"),
+            ((*base, "7.3.10"), (*maintained, "7.3.11"), 0, "cix-sources-7.3.10.ebuild is absent", "Gentoo 7.3.11"),
+            ((*base, "7.3.10"), maintained, 0, "Linux 7.4:", "no Linux 7.3 series listed"),
+            ((*base, "7.3.10"), ("6.18.61", "7.4.7", "7.3.11"), 1, "out of date: Linux 6.18", "Gentoo 7.3.11"),
             (base, ("6.18.61", "7.4.7"), 1, "out of date: Linux 6.18"),
             (base, ("7.2.15",), 1, "missing Gentoo series: Linux 7.4: cix-sources 7.4.7, upstream absent"),
             (base[:1], maintained, 1, "Missing required maintained cix-sources line(s): 7.4"),
@@ -654,21 +656,28 @@ class VersionCheckTests(unittest.TestCase):
             (("6.18.60-r9", "7.4.7"), ("6.18.60-r10", "7.4.7"), 0, "cix-sources 6.18.60-r9, Gentoo 6.18.60-r10"),
             (("6.18.60-r10", "7.4.7"), ("6.18.60-r9", "7.4.7"), 0, "cix-sources 6.18.60-r10, Gentoo 6.18.60-r9"),
             (("6.18.60-r0", "7.4.7-r1"), ("6.18.60", "7.4.7-r3"), 0, "cix-sources 7.4.7-r1, Gentoo 7.4.7-r3"),
-            ((*base, "6.18.59-r2"), maintained, 1, "absent from Gentoo metadata: cix-sources-6.18.59-r2.ebuild"),
+            ((*base, "6.18.59-r2"), maintained, 0, "Linux 6.18:", "cix-sources-6.18.59-r2.ebuild is absent"),
             ((*base, "6.18.59-r2"), (*maintained, "6.18.59-r1"), 0, "cix-sources 6.18.60, Gentoo 6.18.60"),
         )
-        for local, upstream, code, diagnostic in cases:
+        for local, upstream, code, diagnostic, *warnings in cases:
             with self.subTest(local=local, upstream=upstream), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 for v in local:
                     (root / f"cix-sources-{v}.ebuild").touch()
                 metadata = root / "upstream.json"
                 metadata.write_text(json.dumps([{"name": f"gentoo-sources-{v}.ebuild"} for v in upstream]))
+                summary = root / "summary"
                 result = subprocess.run([sys.executable, SCRIPTS / "check-cix-source-versions.py",
                                          "--package-dir", root, "--upstream-json", metadata],
+                                        env={**os.environ, "GITHUB_STEP_SUMMARY": str(summary)},
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertIn(diagnostic, result.stdout + result.stderr)
+                self.assertEqual(result.stdout.count("::warning title=Retained CIX kernel::"), len(warnings))
+                self.assertEqual(summary.exists(), bool(warnings))
+                for warning in warnings:
+                    self.assertIn(warning, result.stdout)
+                    self.assertIn(warning, summary.read_text())
                 if code == 0:
                     self.assertNotIn("out of date", result.stdout)
 
