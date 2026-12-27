@@ -561,6 +561,7 @@ jobs:
             "${uapi_preimage_dir}"
           if [[ ${KERNEL_LINE} == 6.18 || ${KERNEL_LINE} == 7.4 ]]; then
             python3 .github/scripts/cix-sources/test-linlondp-acpi-components.py "${source_dir}"
+            python3 .github/scripts/cix-sources/test-panthor-sky1.py "${source_dir}"
             python3 .github/scripts/test-cix-dpu-sequencing.py \
               --kernel-tree "${source_dir}" --work-dir "${work_root}/dpu-tests"
             python3 .github/scripts/test-cix-trm-restrictions.py \

@@ -1,0 +1,53 @@
+From a4aab69428326b81bec087235b386aa7d9b7c932 Mon Sep 17 00:00:00 2001
+From: Haoming Gao <Naixumogu@whut.edu.cn>
+Date: Sat, 21 Nov 2026 23:27:28 +0800
+Subject: drm/panthor: Fix overflow in fdinfo engine time conversion
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The timestamp counter accumulates GPU ticks per DRM client. Multiplying
+that counter by NSEC_PER_SEC in u64 can overflow before the division by
+the timer frequency, even when the result in nanoseconds fits in u64.
+
+On an RK3588 with a 24 MHz timer, drm-engine-panthor dropped from
+768569012750 ns to 422647638 ns between two reads of the same client's
+fdinfo. The GPU cycle counter continued to advance.
+
+Use mul_u64_u64_div_u64_roundup() to preserve the full product and keep
+the existing rounding. The helper was checked against a 128-bit
+reference on the board, including at the first wrap boundary.
+
+Fixes: e16635d88fa0 ("drm/panthor: add DRM fdinfo support")
+Signed-off-by: Haoming Gao <Naixumogu@whut.edu.cn>
+Reviewed-by: Adrián Larumbe <adrian.larumbe@collabora.com>
+Reviewed-by: Steven Price <steven.price@arm.com>
+Reviewed-by: Liviu Dudau <liviu.dudau@arm.com>
+Reviewed-by: Boris Brezillon <boris.brezillon@collabora.com>
+Link: https://patch.msgid.link/20261121152728.210765-1-Naixumogu@whut.edu.cn
+Signed-off-by: Adrián Larumbe <adrian.larumbe@collabora.com>
+Upstream: https://gitlab.freedesktop.org/drm/misc/kernel/-/commit/a4aab69428326b81bec087235b386aa7d9b7c932
+
+diff --git a/drivers/gpu/drm/panthor/panthor_drv.c b/drivers/gpu/drm/panthor/panthor_drv.c
+index 292893b9f87c..f77299878a08 100644
+--- a/drivers/gpu/drm/panthor/panthor_drv.c
++++ b/drivers/gpu/drm/panthor/panthor_drv.c
+@@ -8,6 +8,7 @@
+ #endif
+ 
+ #include <linux/list.h>
++#include <linux/math64.h>
+ #include <linux/module.h>
+ #include <linux/of_platform.h>
+ #include <linux/pagemap.h>
+@@ -1710,8 +1711,8 @@ static void panthor_gpu_show_fdinfo(struct panthor_device *ptdev,
+ 	if (ptdev->profile_mask & PANTHOR_DEVICE_PROFILING_TIMESTAMP) {
+ #ifdef CONFIG_ARM_ARCH_TIMER
+ 		drm_printf(p, "drm-engine-panthor:\t%llu ns\n",
+-			   DIV_ROUND_UP_ULL((pfile->stats.time * NSEC_PER_SEC),
+-					    arch_timer_get_cntfrq()));
++			   mul_u64_u64_div_u64_roundup(pfile->stats.time, NSEC_PER_SEC,
++						       arch_timer_get_cntfrq()));
+ #endif
+ 	}
+ 	if (ptdev->profile_mask & PANTHOR_DEVICE_PROFILING_CYCLES)

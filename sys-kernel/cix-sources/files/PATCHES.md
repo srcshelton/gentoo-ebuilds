@@ -534,6 +534,35 @@ On matching Sky1 systems Linux performs CPU cache maintenance for the
 CIXH5000 GPU, including with older native firmware. Panthor selects
 ACE-Lite signalling separately when the GPU supports it.
 
+On 6.18 and 7.4, heap growth returns the chunk allocated by that request,
+GPU fault messages omit physical addresses, and engine time accounting
+avoids overflow during conversion to nanoseconds. On Sky1, Panthor
+disables system cache allocation before powering up the GPU L2 cache.
+This keeps shared buffers accessible to display clients outside the
+system cache without changing GPU page attributes. On 7.4 the optional
+shader mask can be absent when NVMEM support is disabled. Linux 6.18
+now unmaps a GPU address space before reassigning it to another VM,
+matching 7.4. A failed disable leaves the previous owner recorded.
+
+Linux 7.4 rejects DMA-BUF export of buffers created with
+`DRM_PANTHOR_BO_WB_MMAP`. Use ordinary allocations for shared buffers.
+Write-back mappings remain available for private buffers. Linux 6.18
+does not expose this flag.
+
+On the Orion O6, Linux 7.4 with 4 KiB pages and Panthor 1.9 passed
+headless rendering, NV12 and P010 uploads, Rusticl OpenCL 3.0 numerical
+tests and PanVK Vulkan 1.4 compute with Mesa 26.3.2 and the upstream
+Mali arch12.8 firmware. These checks did not exercise protected content,
+display scanout or direct VPU buffer import.
+
+When interpreting GPU clocks on this O6, the ACPI name `gpu_clk_core`
+selects SCMI clock 31 (`gpu_top`). Clock 32 (`gpu_core`) is named
+`gpu_clk_stacks`. Panthor logs the former at probe. Devfreq instead
+uses the nominal frequencies of performance domain 0. In an offline
+replay of the tested firmware, levels 72, 216 and 350 all returned
+350 MHz for both clocks. Check both clock providers separately when
+measuring rates. Devfreq load reflects scheduler busy time.
+
 <details>
 <summary>Patch files and applicability</summary>
 
@@ -547,6 +576,17 @@ ACE-Lite signalling separately when the GPU supports it.
 | 7.4 | `7.4.x/70200-drm-panthor-declare-scmi-perf-softdep.patch` | — |
 | 6.18 | `6.18.x/90210-drm-panthor-correct-sky1-acpi-dma-coherency.patch` | — |
 | 7.3.11, 7.4.0 | `90210-drm-panthor-correct-sky1-acpi-dma-coherency.patch` | — |
+| 6.18 | `6.18.x/90211-drm-panthor-return-the-allocated-heap-chunk.patch` | — |
+| 7.4 | `7.4.x/90211-drm-panthor-return-the-allocated-heap-chunk.patch` | — |
+| 6.18 | `6.18.x/90212-drm-panthor-omit-global-fault-addresses.patch` | — |
+| 7.4 | `7.4.x/90212-drm-panthor-omit-global-fault-addresses.patch` | — |
+| 6.18 | `6.18.x/90213-drm-panthor-avoid-engine-time-overflow.patch` | — |
+| 7.4 | `7.4.x/90213-drm-panthor-avoid-engine-time-overflow.patch` | — |
+| 7.4 | `7.4.x/90214-drm-panthor-allow-absent-nvmem-provider.patch` | — |
+| 6.18 | `6.18.x/90215-drm-panthor-avoid-sky1-system-cache-allocation.patch` | — |
+| 7.4 | `7.4.x/90215-drm-panthor-avoid-sky1-system-cache-allocation.patch` | — |
+| 7.4 | `7.4.x/90216-drm-panthor-keep-write-back-mappings-private.patch` | — |
+| 6.18 | `6.18.x/90217-drm-panthor-unmap-an-address-space-before-reuse.patch` | — |
 
 </details>
 
