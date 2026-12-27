@@ -17,9 +17,9 @@ the firmware's ACPI tables and the selected kernel configuration.
   one-boot return to native ACPI.
 
 Linux 7.4 is the primary development target and 6.18 is the long-term
-support alternative. The 7.3.10 ebuild remains available during the
+support alternative. The 7.3.11 ebuild remains available during the
 transition. Earlier 7.3 and 6.18 builds ran on O6 with stock Radxa 1.2.4.
-Linux 7.4 has yet to be tested on the board.
+Linux 7.4.0 has also booted on O6 with both 4 KiB and 64 KiB pages.
 O6N support is best-effort. Driver availability alone cannot establish
 whether a specific sensor, panel or audio route works on your board.
 

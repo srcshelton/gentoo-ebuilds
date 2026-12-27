@@ -223,7 +223,7 @@ diff --git a/sound/hda/codecs/realtek/alc269.c b/sound/hda/codecs/realtek/alc269
  };
  
  static const struct hda_quirk alc269_fixup_tbl[] = {
-@@ -8786,6 +8946,9 @@ static const struct hda_model_fixup alc269_fixup_models[] = {
+@@ -8791,6 +8951,9 @@ static const struct hda_model_fixup alc269_fixup_models[] = {
  	{.id = ALC245_FIXUP_BASS_HP_DAC, .name = "alc245-fixup-bass-hp-dac"},
  	{.id = ALC256_FIXUP_HONOR_MRB_XXX_M1020_AUDIO, .name = "alc256-honor-mrb-xxx-m1020-audio"},
  	{.id = ALC287_FIXUP_LENOVO_LEGION_AW88399, .name = "alc287-lenovo-legion-aw88399"},
