@@ -256,6 +256,7 @@ src_prepare() {
 	use gstreamer && PATCHES+=(
 		"${FILESDIR}"/${P}-gstdecode.patch
 		"${FILESDIR}"/${P}-gst-drain.patch
+		"${FILESDIR}"/${P}-gst-plane-copy.patch
 	)
 	PATCHES+=(
 		"${FILESDIR}"/${P}-vout-drain.patch

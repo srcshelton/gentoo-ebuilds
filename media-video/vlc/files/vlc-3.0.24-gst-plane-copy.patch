@@ -1,0 +1,49 @@
+--- a/modules/codec/gstreamer/gstvlcpictureplaneallocator.c
++++ b/modules/codec/gstreamer/gstvlcpictureplaneallocator.c
+@@ -45,9 +45,7 @@
+         GstMemory *p_gmem);
+ static gpointer gst_vlc_picture_plane_map( GstMemory *p_gmem,
+         gsize i_maxsize, GstMapFlags flags );
+-static gboolean gst_vlc_picture_plane_unmap( GstVlcPicturePlane *p_mem );
+-static GstMemory* gst_vlc_picture_plane_copy(
+-        GstVlcPicturePlane *p_mem, gssize i_offset, gssize i_size );
++static void gst_vlc_picture_plane_unmap( GstMemory *p_mem );
+ 
+ #define GST_VLC_PICTURE_PLANE_ALLOCATOR_NAME "vlcpictureplane"
+ 
+@@ -73,9 +71,10 @@
+ 
+     p_alloc->mem_type = GST_VLC_PICTURE_PLANE_ALLOCATOR_NAME;
+     p_alloc->mem_map = (GstMemoryMapFunction) gst_vlc_picture_plane_map;
+-    p_alloc->mem_unmap = (GstMemoryUnmapFunction) gst_vlc_picture_plane_unmap;
+-    p_alloc->mem_copy = (GstMemoryShareFunction) gst_vlc_picture_plane_copy;
+-    /* fallback is_span */
++    p_alloc->mem_unmap = gst_vlc_picture_plane_unmap;
++    /* Keep GstAllocator's mem_copy fallback. The decoder may need a
++     * writable metadata copy while another frame still holds these
++     * NO_SHARE planes. CUSTOM_ALLOC selects ordinary memory for it. */
+ 
+     GST_OBJECT_FLAG_SET( p_allocator, GST_ALLOCATOR_FLAG_CUSTOM_ALLOC );
+ }
+@@ -119,20 +118,9 @@
+         return NULL;
+ }
+ 
+-static gboolean gst_vlc_picture_plane_unmap(
+-        GstVlcPicturePlane *p_mem )
++static void gst_vlc_picture_plane_unmap( GstMemory *p_mem )
+ {
+     VLC_UNUSED( p_mem );
+-    return TRUE;
+-}
+-
+-static GstMemory* gst_vlc_picture_plane_copy(
+-        GstVlcPicturePlane *p_mem, gssize i_offset, gssize i_size )
+-{
+-    VLC_UNUSED( p_mem );
+-    VLC_UNUSED( i_offset );
+-    VLC_UNUSED( i_size );
+-    return NULL;
+ }
+ 
+ static vlc_fourcc_t gst_vlc_to_map_format( const char* psz_fourcc )

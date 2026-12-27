@@ -265,6 +265,7 @@ src_prepare() {
 		"${FILESDIR}"/${P}-gstdecode.patch
 		"${FILESDIR}"/${P}-gst-drain.patch
 		"${FILESDIR}"/${P}-gst-memory.patch
+		"${FILESDIR}"/${P}-gst-plane-copy.patch
 	)
 	default
 
