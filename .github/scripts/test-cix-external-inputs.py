@@ -113,7 +113,7 @@ class MetadataTests(unittest.TestCase):
     def test_7_4_inherits_seed_and_excludes_standby(self):
         with tempfile.TemporaryDirectory(prefix="cix-matrix-test-") as directory:
             package = Path(directory)
-            for version in ("6.18.62", "7.3.10", "7.4.7", "7.4.6-r10"):
+            for version in ("6.18.62", "7.3.11", "7.4.7", "7.4.6-r10"):
                 (package / f"cix-sources-{version}.ebuild").touch()
             selected = MATRIX.select_ebuilds(package)
             entry = selected[-1]
@@ -642,8 +642,13 @@ class VersionCheckTests(unittest.TestCase):
         base = ("6.18.60", "7.4.7")
         maintained = ("6.18.60", "7.4.7")
         cases = (
-            ((*base, "7.3.10"), (*maintained, "7.3.10", "7.3.11"), 0, "Linux 7.4:"),
-            ((*base, "7.3.10"), (*maintained, "7.3.11"), 0, "cix-sources-7.3.10.ebuild is absent", "Gentoo 7.3.11"),
+            ((*base, "7.3.11"), (*maintained, "7.3.11"), 0, "Linux 7.3 (retained): cix-sources 7.3.11, Gentoo 7.3.11"),
+            ((*base, "7.3.10"), (*maintained, "7.3.10", "7.3.11"), 0, "is out of date. Gentoo 7.3.11 is available"),
+            ((*base, "7.3.10"), (*maintained, "7.3.11"), 0, "Linux 7.3 (retained):",
+             "cix-sources 7.3.10 is out of date. Gentoo 7.3.11 is available."),
+            ((*base, "7.3.10"), (*maintained, "7.3.9"), 0, "Linux 7.3 (retained):", "is ahead of Gentoo 7.3.9"),
+            ((*base, "7.3.9-r3"), (*maintained, "7.3.10-r1"), 0, "Linux 7.3 (retained):", "Gentoo 7.3.10-r1 is available"),
+            ((*base, "7.3.11-r1"), (*maintained, "7.3.11-r2"), 0, "cix-sources 7.3.11-r1, Gentoo 7.3.11-r2"),
             ((*base, "7.3.10"), maintained, 0, "Linux 7.4:", "no Linux 7.3 series listed"),
             ((*base, "7.3.10"), ("6.18.61", "7.4.7", "7.3.11"), 1, "out of date: Linux 6.18", "Gentoo 7.3.11"),
             (base, ("6.18.61", "7.4.7"), 1, "out of date: Linux 6.18"),
@@ -656,7 +661,7 @@ class VersionCheckTests(unittest.TestCase):
             (("6.18.60-r9", "7.4.7"), ("6.18.60-r10", "7.4.7"), 0, "cix-sources 6.18.60-r9, Gentoo 6.18.60-r10"),
             (("6.18.60-r10", "7.4.7"), ("6.18.60-r9", "7.4.7"), 0, "cix-sources 6.18.60-r10, Gentoo 6.18.60-r9"),
             (("6.18.60-r0", "7.4.7-r1"), ("6.18.60", "7.4.7-r3"), 0, "cix-sources 7.4.7-r1, Gentoo 7.4.7-r3"),
-            ((*base, "6.18.59-r2"), maintained, 0, "Linux 6.18:", "cix-sources-6.18.59-r2.ebuild is absent"),
+            ((*base, "6.18.59-r2"), maintained, 0, "Linux 6.18:", "cix-sources 6.18.59-r2 is out of date"),
             ((*base, "6.18.59-r2"), (*maintained, "6.18.59-r1"), 0, "cix-sources 6.18.60, Gentoo 6.18.60"),
         )
         for local, upstream, code, diagnostic, *warnings in cases:
@@ -679,7 +684,7 @@ class VersionCheckTests(unittest.TestCase):
                     self.assertIn(warning, result.stdout)
                     self.assertIn(warning, summary.read_text())
                 if code == 0:
-                    self.assertNotIn("out of date", result.stdout)
+                    self.assertNotIn("out of date: Linux", result.stdout)
 
     def test_broken_upstream_is_not_retirement(self):
         for payload in ("[]", "{}", "[null]", "not JSON"):

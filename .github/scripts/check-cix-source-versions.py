@@ -13,6 +13,7 @@ from pathlib import Path
 
 from cix_external_inputs import GENTOO_EBUILD, compact_gentoo_metadata
 from cix_repo import MAINTAINED_LINES, SOURCE_EBUILD, release_ebuilds
+from cix_repo import version as version_key
 
 
 UPSTREAM_API = (
@@ -282,9 +283,8 @@ def main() -> None:
             print(status)
             upstream_base = upstream_version.partition("-r")[0]
             if local_base != upstream_base:
-                local_key = tuple(map(int, local_base.split(".")))
-                upstream_key = tuple(map(int, upstream_base.split(".")))
-                summary = "out of date" if local_key < upstream_key else "ahead of Gentoo metadata"
+                older = version_key(local_base) < version_key(upstream_base)
+                summary = "out of date" if older else "ahead of Gentoo metadata"
                 mismatches.append(f"{summary}: {status}")
 
     advisories = []
@@ -299,10 +299,21 @@ def main() -> None:
         if base == local.get(line, "").partition("-r")[0]:
             continue
         available = upstream.get(line, {})
-        if base not in available:
-            latest = next(reversed(available.values()), None)
-            status = f"latest Gentoo {latest}" if latest else f"no Linux {line} series listed"
-            advisories.append(f"{path.name} is absent from Gentoo metadata ({status}). Review retention.")
+        status = f"Linux {line} (retained): cix-sources {version}"
+        latest = next(reversed(available.values()), None)
+        if not latest:
+            advisories.append(f"{status}, no Linux {line} series listed in Gentoo metadata. Review retention.")
+            continue
+        if version_key(base) < version_key(latest.partition("-r")[0]):
+            status += f" is out of date. Gentoo {latest} is available."
+        elif base not in available:
+            status += f" is ahead of Gentoo {latest}."
+        else:
+            status += f", Gentoo {latest}"
+        if base in available:
+            print(status)
+        else:
+            advisories.append(status)
 
     for message in advisories:
         print(f"::warning title=Retained CIX kernel::{message}")
