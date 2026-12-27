@@ -88,6 +88,8 @@ static void zy_pinned(struct kunit *test)
 	struct aipu_job *job;
 
 	KUNIT_EXPECT_TRUE(test, m->trial_held);
+	if (aipu_file_ctx(&z->file[0]))
+		KUNIT_EXPECT_EQ(test, aipu_job_manager_poll(m, &z->file[0], NULL, -1), EPOLLERR);
 	KUNIT_EXPECT_TRUE(test, m->pools[0].created);
 	KUNIT_EXPECT_TRUE(test, m->mm->trial_sealed);
 	KUNIT_ASSERT_FALSE(test, list_empty(&m->scheduled_head->node));

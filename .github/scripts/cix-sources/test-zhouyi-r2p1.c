@@ -297,8 +297,11 @@ static void zy_stall_close(struct kunit *test)
 	KUNIT_ASSERT_EQ(test, zy_submit(z, 1, 1), 0);
 	WRITE_ONCE(z->ctx[0].closing, true);
 	KUNIT_EXPECT_EQ(test, aipu_job_manager_cancel_jobs(m, &z->file[0]), -EBUSY);
+	KUNIT_EXPECT_EQ(test, aipu_job_manager_poll(m, &z->file[1], NULL, -1), 0U);
 	WRITE_ONCE(z->ctx[1].closing, true);
 	KUNIT_EXPECT_EQ(test, aipu_job_manager_cancel_jobs(m, &z->file[0]), -ETIMEDOUT);
+	KUNIT_EXPECT_EQ(test, aipu_job_manager_poll(m, &z->file[0], NULL, -1), EPOLLERR);
+	KUNIT_EXPECT_EQ(test, aipu_job_manager_poll(m, &z->file[1], NULL, -1), EPOLLERR);
 	zy_irq(z, 0, BIT(0));
 	zy_irq(z, 1, BIT(0));
 	zy_status(test, 0, 0);
@@ -631,6 +634,11 @@ static struct kunit_case zy_cases[] = {
 	KUNIT_CASE(zy_shared_cost),
 	KUNIT_CASE(zy_independent_cost),
 	KUNIT_CASE(zy_concurrent),
+	KUNIT_CASE(zy_independent_pools),
+	KUNIT_CASE(zy_shared_pools),
+	KUNIT_CASE(zy_sync_rollback),
+	KUNIT_CASE(zy_error_poll),
+	KUNIT_CASE(zy_stop_poll),
 	{}
 };
 

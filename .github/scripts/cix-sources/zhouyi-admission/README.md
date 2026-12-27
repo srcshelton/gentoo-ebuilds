@@ -1,6 +1,6 @@
 # Sky1 X2 R2P1 physical admission — held
 
-Neither the packaged driver through 71730 nor this offline model is cleared
+Neither the packaged driver through 71750 nor this offline model is cleared
 for physical submission. The model has **no hardware drain provider**.
 Do not install it, connect its test callback to a real partition, or
 substitute a delay, a userspace assertion or a pool bit.
@@ -41,10 +41,50 @@ waits for handlers. [DMA ownership transfer](https://docs.kernel.org/core-api/dm
 and strict translation invalidation serve different purposes. None drains
 the device. Removing translations can expose a later owner to old traffic.
 
+## Normal path and assumptions under test
+
+71740 and 71750 optimize the existing P1 implementation. The separate
+one-shot overlay below is an instrument for reviewing the first attempt.
+Never use its fake witness to enable the packaged driver.
+
+* Each private streaming allocation belongs to one open. New allocations
+  and CPU reacquisitions enter its CPU list. At dispatch the KMD publishes
+  only that list and the pinned, edited TCB. A new live link follows a
+  DMA write barrier. Another barrier precedes the doorbell. On failure
+  before link publication only this transaction rolls back. An ambiguous
+  dispatch retains the whole reachable chain until successful pool stop.
+* DMA link performs the cache handoff for each physical extent. Translation
+  sync and unlink combine adjacent private IOVAs within a single ASID pool
+  and ownership transition. No holes, borrowed aliases, other owners or
+  TCBs are swept into the run. Consistent holds retain their allocation.
+  The driver still serializes publication and retirement under op_lock.
+* The candidate assumes last-task DONE for every member, accepted DESTROY,
+  successful idle and IRQ checks imply the end of command fetch and all
+  DMA. Separate pools additionally require that stopping one excludes any
+  remaining access from another to the retiring owner's memory. Live
+  linking requires a coherent aligned 32-bit link store to be observed
+  after publication, including when zero was prefetched. None of these
+  assumptions has been established on X2. No routine reset is required.
+* The client must submit valid, non-aliasing descriptors. Separate opens
+  own their allocations within a shared SMMU domain. One pool can link jobs
+  from different opens. It retires as a unit. Across pools an open gets
+  its opaque payloads back only after its last active job retires. Prepare
+  shared-open batches fully and match every status before touching data,
+  including when the first job stops before the second is submitted.
+* An unsuccessful stop or an ambiguous link with a live foreign owner
+  wakes affected opens with POLLERR, including polls registered before
+  dispatch. It stays observable while the failed work is active. No
+  synthetic status is emitted. A rejected dispatch never returns a late
+  job status. A separately successful abort may return exception statuses
+  for accepted jobs under the packaged stop assumption. The one-shot
+  overlay never releases a failed stop in software. Use finite user waits
+  for silent hangs. Poll cannot bound a stuck bus access, IRQ handler,
+  close worker, removal or recovery time.
+
 ## Reproduce offline
 
 Use disposable, fully replayed 6.18.71 or 7.4.0 sources from
-`create-patched-kernel.sh` at f254f0f61978. Set `src` to that absolute path,
+`create-patched-kernel.sh` at the same revision as this suite. Set `src` to that absolute path,
 `line` to 6.18 or 7.4, `out` to a separate guest build root. From the overlay root:
 
 ```bash
@@ -65,6 +105,28 @@ for p in 4 64; do
     bash "$scripts/test-zhouyi-r2p1.sh" "$src" "$out/lab-$p" "$p"
 done
 ```
+
+For a comparison, use becedc542 with its matching kernel and runner as
+the unoptimized control. The first suite counts DMA IOVA link, sync and
+unlink calls, and pages. It measures 31 warm guest samples after three
+warm-ups per workload with 14 private payloads and one TCB per job.
+Submit and link include DMA work. Retire measures the last IRQ through
+ownership handoff, excluding status queries. DMA time is included in
+those intervals. A separate race binds two submitters to different guest
+CPUs and records the span from first entry to final return plus intersecting
+call intervals. QEMU scheduling and instrumentation affect all timings.
+The two-partition test is synthetic. No result measures NPU throughput.
+
+For the GCC 14.2.0 / QEMU 10.0.13 comparison, boot the standard images
+in control, candidate, candidate, control, control, candidate order per
+configuration. Compare medians of the three medians. Check sync and unlink
+counts separately. Each fell from 15 to 3 for one job, from 30 to 5 for
+a shared open and from 30 to 6 for two opens in this allocation layout.
+The same 17 or 34 pages changed ownership. For a separate instruction
+estimate, replace `-smp 2` with `-smp 1 -accel tcg,thread=single -icount shift=0`
+and use `kunit.filter_glob=zhouyi-r2p1.*_cost` on the same images. Require
+three passes. In this mode the guest timer reflects virtual instruction
+time with timer quantization. Never compare those values as elapsed time.
 
 The second suite uses real KMD and SMMUv3 mappings with RAM registers,
 a modeled CREATE transition, the V3 IRQ decoder and a fake witness.
@@ -130,18 +192,39 @@ and worker cancellation. The lab patches stay outside both ebuilds.
    indefinitely. Missing off confirmation is a Labs emergency, never
    permission to restart.
 
-Review each stage before separate approval. Next use two sequential,
-fully retired jobs with fresh IDs. Before live linking, require documented
-atomic link visibility, prefetch invalidation/refetch and doorbell ordering,
-plus a reviewed multi-job profile. Prove actual overlap with a trace of
-the second publication before the first retires. Retain the whole chain
-through final drain. Shared data, concurrent owners and negative tests
-need separate containment review. Never deliberately stall or fail recovery
-under this plan.
+## Directed follow-up cases — separately gated
 
-Compass is a separate path. In 4.1 the default batch can rewrite the shared
-TEXT trailer with a job-specific RO address. Require serialization across
-the shared file through matching status delivery, callbacks and output
-lifetime. The userspace coordinator reports private d6dd6d102 and eb87593e9
-cover serialization and offline checks without ioctls 24/25. This provides
-no hardware evidence and grants no Compass admission.
+Require the first attempt and review its external record before any
+expansion. Use a reviewed profile for each stage. Retain the retirement
+and independent isolation gates for every run.
+
+1. Reuse one allocation set twice after matching DONE, change the inputs
+   and use fresh job and GRID IDs. Verify CPU references, padding, restored
+   tail and idle hold reuse. Trace one stop per dispatch and no reset.
+2. With a proven refetch protocol, prebuild a pair on one open. Capture
+   final TCB publication, the aligned hold store, doorbell, descriptor
+   fetch and both completions. Require evidence that the first chain
+   remained live at publication. Include the prefetched-zero case. Two
+   sequential CREATEs or queued ioctls alone do not count as a live link.
+3. Repeat with distinct opens and disjoint data, both status orders and
+   simultaneous submitters. Check status identity, no intermediate reuse
+   in a linked pool and no unrelated DMA maintenance. Test independent
+   pool retirement only on an established multi-pool topology.
+4. Compare depth one and two with the same verified ADD images, memory
+   layout and clock policy, inside a separately approved run budget.
+   Capture jobs/s, submit and completion latency distributions, CPU time,
+   lock wait, DMA calls/bytes and IRQ/fault deltas. Bound each series
+   independently. Reject silent resets, starvation or output divergence.
+5. Deliberate hangs, lost IRQs, failed abort/reset and fault injection
+   require a further explicit containment and recovery decision. Until
+   then exercise these only in the guest. Check bounded error reporting,
+   no foreign abort and persistence of pins, mappings, PM and removal
+   references across late IRQs and process exit.
+
+Compass 4.1 writes a job-specific RO address to a shared TEXT trailer.
+The userspace coordinator's offline pair uses a private TEXT copy for
+the second job, distinct mutable data and prebuilt TCBs. Only immutable
+data may be shared. Keep the single-job path free of this copy. Drain
+all matching statuses before callbacks or output access. A duplicated
+fd still shares an owner. Compare true independent opens separately.
+There is no new payload ABI or need for ioctls 24/25.

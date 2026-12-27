@@ -1,5 +1,5 @@
 diff --git a/drivers/misc/armchina-npu/aipu.c b/drivers/misc/armchina-npu/aipu.c
-index 42edb0041de9a4eeb55915e124bd8282ff4ef6f1..eda26e8f74e13c49e2df6a38657dcb4be9c089fa 100644
+index b219c219530590e1fe87987057c21dcdef006c42..9d22c4a9110eeb271ef302f52f67bc9f4e628db2 100644
 --- a/drivers/misc/armchina-npu/aipu.c
 +++ b/drivers/misc/armchina-npu/aipu.c
 @@ -121,6 +121,11 @@ static int aipu_open(struct inode *inode, struct file *filp)
@@ -62,10 +62,10 @@ index 42edb0041de9a4eeb55915e124bd8282ff4ef6f1..eda26e8f74e13c49e2df6a38657dcb4b
  			if (!ret && copy_to_user((struct aipu_buf_request __user *)arg,
  						 &buf_req, sizeof(buf_req))) {
 diff --git a/drivers/misc/armchina-npu/aipu_mm.c b/drivers/misc/armchina-npu/aipu_mm.c
-index 59e0e468783367864ac92f9058da726083c180f5..6ef600d3fec374156d0eb307ef8976d29bd36544 100644
+index e8062fd57fcbc48a56491fabc13641c24c015b32..21640b89e31d1239ccfe47e69a702dcb719d0bcc 100644
 --- a/drivers/misc/armchina-npu/aipu_mm.c
 +++ b/drivers/misc/armchina-npu/aipu_mm.c
-@@ -1602,6 +1602,10 @@ static int aipu_mm_alloc_from_iova_pools(struct aipu_memory_manager *mm,
+@@ -1620,6 +1620,10 @@ static int aipu_mm_alloc_from_iova_pools(struct aipu_memory_manager *mm,
  	alignment = (u64)buf_req->align_in_page << PAGE_SHIFT;
  
  	mutex_lock(&mm->lock);
@@ -76,7 +76,7 @@ index 59e0e468783367864ac92f9058da726083c180f5..6ef600d3fec374156d0eb307ef8976d2
  	switch (buf_req->alloc_mode) {
  	case AIPU_DMA_BUF_MALLOC_DEFAULT:
  		if (buf_req->exec_id || buf_req->reserve_iova_size) {
-@@ -2685,7 +2689,7 @@ int aipu_mm_mmap_buf(struct aipu_memory_manager *mm, struct vm_area_struct *vma,
+@@ -2772,7 +2776,7 @@ int aipu_mm_mmap_buf(struct aipu_memory_manager *mm, struct vm_area_struct *vma,
  		goto unlock;
  	}
  
@@ -86,7 +86,7 @@ index 59e0e468783367864ac92f9058da726083c180f5..6ef600d3fec374156d0eb307ef8976d2
  		goto unlock;
  	}
 diff --git a/drivers/misc/armchina-npu/aipu_mm.h b/drivers/misc/armchina-npu/aipu_mm.h
-index a4d9ed545270791e210d8e4b7e42e49fa6dc3816..0c19568e5d6a51c843e6fc4a538cbcfa3a63e8af 100644
+index 094b8dc593a9cb7046f08651c27565296d995b7e..132a8c570c49cba15b88e838f74237e8e324c1d9 100644
 --- a/drivers/misc/armchina-npu/aipu_mm.h
 +++ b/drivers/misc/armchina-npu/aipu_mm.h
 @@ -286,6 +286,7 @@ struct aipu_sram_disable_per_fd {
