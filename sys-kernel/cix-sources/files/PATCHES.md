@@ -855,6 +855,8 @@ incompatible layouts with STREAMOFF and a new CAPTURE pool.
 | 7.4 | `7.4.x/71210-cix-mvx-reject-impossible-decoder-mmap-pools.patch` | — |
 | 6.18 | `6.18.x/71215-cix-mvx-validate-shared-nv12-component-imports.patch` | — |
 | 7.4 | `7.4.x/71215-cix-mvx-validate-shared-nv12-component-imports.patch` | — |
+| 6.18 | `6.18.x/71220-cix-mvx-serialize-firmware-subscription-and-cancellation.patch` | — |
+| 7.4 | `7.4.x/71220-cix-mvx-serialize-firmware-subscription-and-cancellation.patch` | — |
 
 </details>
 
