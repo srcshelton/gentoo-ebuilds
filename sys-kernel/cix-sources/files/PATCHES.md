@@ -956,6 +956,11 @@ An unresolved stop or failed live link wakes affected opens with POLLERR.
 Treat this as an error and leave the buffers untouched. A poll error
 does not transfer ownership or generate a completion record.
 
+On powered resume the R2P1 driver checks each idle pool after restoring
+the clusters. It restores the normal core and cluster interrupt mask if
+lost and verifies the readback before admitting work. A pending event or
+failed readback prevents submission. R2P0 uses its own scheduler.
+
 <details>
 <summary>Patch files and applicability</summary>
 
@@ -1001,7 +1006,9 @@ does not transfer ownership or generate a completion record.
 | 6.18.71, 7.4.0 | `71730-misc-armchina-npu-reject-ambiguous-v3-idle.patch` | — |
 | 6.18.71, 7.4.0 | `71740-misc-armchina-npu-batch-private-dma-ownership.patch` | — |
 | 6.18 | `6.18.x/71750-misc-armchina-npu-streamline-retirement-and-report-held-pools.patch` | — |
+| 6.18 | `6.18.x/71760-misc-armchina-npu-restore-v3-interrupts-on-resume.patch` | — |
 | 7.4 | `7.4.x/71750-misc-armchina-npu-streamline-retirement-and-report-held-pools.patch` | — |
+| 7.4 | `7.4.x/71760-misc-armchina-npu-restore-v3-interrupts-on-resume.patch` | — |
 
 </details>
 
