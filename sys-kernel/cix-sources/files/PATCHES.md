@@ -806,6 +806,22 @@ when the driver owns the device address mapping. Peer-to-peer exporters
 are unsupported. The changes also protect live jobs and buffers during
 errors, close and power transitions.
 
+On 6.18 and 7.4, R2P1 publishes the edited descriptor chain before
+dispatch. Prepare shared inputs before submitting overlapping jobs on
+one file and wait for the batch before writing, reading or freeing its
+buffers. P1 has no per-job payload list. Use DMA-BUF CPU access brackets
+and coordinate other devices explicitly. A failed dispatch can leave a
+live chain. Stop submitting on errors. Failed pool shutdown retains the
+buffers and can delay close or device removal indefinitely. The driver
+rejects idle with pending error, fault or exception bits. Clean pool
+status alone does not prove that DMA has drained on Sky1. Private streaming
+payloads are tracked per open. The driver groups adjacent IOVA ranges
+for translation sync and unlink, keeping each TCB separate. Distinct
+opens may queue work together. All links stay pinned through pool stop.
+An unresolved stop or failed live link wakes affected opens with POLLERR.
+Treat this as an error and leave the buffers untouched. A poll error
+does not transfer ownership or generate a completion record.
+
 <details>
 <summary>Patch files and applicability</summary>
 
@@ -846,6 +862,12 @@ errors, close and power transitions.
 | All | `71700-misc-armchina-npu-keep-v3-tcbs-in-asid0.patch` | — |
 | 6.18 | `6.18.x/71710-misc-armchina-npu-recover-closing-command-pools.patch` | — |
 | 7.3.10, 7.4.0 | `71710-misc-armchina-npu-recover-closing-command-pools.patch` | — |
+| 6.18 | `6.18.x/71720-misc-armchina-npu-fence-r2p1-dma-and-command-pools.patch` | — |
+| 7.4 | `7.4.x/71720-misc-armchina-npu-fence-r2p1-dma-and-command-pools.patch` | — |
+| 6.18.71, 7.4.0 | `71730-misc-armchina-npu-reject-ambiguous-v3-idle.patch` | — |
+| 6.18.71, 7.4.0 | `71740-misc-armchina-npu-batch-private-dma-ownership.patch` | — |
+| 6.18 | `6.18.x/71750-misc-armchina-npu-streamline-retirement-and-report-held-pools.patch` | — |
+| 7.4 | `7.4.x/71750-misc-armchina-npu-streamline-retirement-and-report-held-pools.patch` | — |
 
 </details>
 

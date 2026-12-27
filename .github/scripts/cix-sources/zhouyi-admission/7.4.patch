@@ -1,0 +1,295 @@
+diff --git a/drivers/misc/armchina-npu/aipu_job_manager.c b/drivers/misc/armchina-npu/aipu_job_manager.c
+index 7ade2894b5e7db292cfc977cd7c4a4b4055f0a64..075982ee2c9995d6b63b6a1c63f9c1dc8c0abf18 100644
+--- a/drivers/misc/armchina-npu/aipu_job_manager.c
++++ b/drivers/misc/armchina-npu/aipu_job_manager.c
+@@ -2,6 +2,7 @@
+ /* Copyright (c) 2023-2025 Arm Technology (China) Co. Ltd. */
+ 
+ #include <linux/interrupt.h>
++#include <linux/iommu.h>
+ #include <linux/string.h>
+ #include <linux/time.h>
+ #include <linux/uaccess.h>
+@@ -96,7 +97,8 @@ int aipu_job_manager_owner_guard_begin(struct aipu_job_manager *manager,
+ 
+ 	mutex_lock(&manager->op_lock);
+ 	spin_lock_irqsave(&manager->lock, flags);
+-	busy = aipu_owner_has_unreaped_job_no_lock(manager, owner);
++	busy = manager->mm->trial_sealed ||
++		aipu_owner_has_unreaped_job_no_lock(manager, owner);
+ 	spin_unlock_irqrestore(&manager->lock, flags);
+ 	if (busy) {
+ 		mutex_unlock(&manager->op_lock);
+@@ -635,6 +637,7 @@ static int schedule_new_job(struct aipu_job_manager *manager, struct aipu_job_de
+ 		aipu_mm_finish_publish(manager->mm, kern_job, false);
+ 		goto fail_job;
+ 	}
++	dev_info(manager->dev, "X2 published job=%#llx\n", user_job->job_id);
+ 	spin_lock_irqsave(&manager->lock, flags);
+ 	if (atomic_read(&manager->is_suspend) || manager->quiescing) {
+ 		ret = atomic_read(&manager->is_suspend) ? -ENODEV : -EBUSY;
+@@ -645,6 +648,8 @@ static int schedule_new_job(struct aipu_job_manager *manager, struct aipu_job_de
+ 		kern_job->state = AIPU_JOB_STATE_PENDING;
+ 		list_add_tail(&kern_job->node, &manager->scheduled_head->node);
+ 		listed = true;
++		/* Match the ADD client's two-second poll budget. Expiry can only veto. */
++		manager->trial_deadline_ns = ktime_get_ns() + 2 * NSEC_PER_SEC;
+ 		ret = schedule_v3_job_no_lock(manager, kern_job);
+ 	} else {
+ 		ret = -EOPNOTSUPP;
+@@ -653,6 +658,7 @@ unlock:
+ 	if (ret && listed && !kern_job->rejected)
+ 		list_del_init(&kern_job->node);
+ 	spin_unlock_irqrestore(&manager->lock, flags);
++	dev_info(manager->dev, "X2 dispatch result=%d rejected=%d\n", ret, kern_job->rejected);
+ 	aipu_mm_finish_publish(manager->mm, kern_job, !ret || kern_job->rejected);
+ 	if (ret && !kern_job->rejected)
+ 		goto fail_job;
+@@ -874,6 +880,69 @@ int aipu_job_manager_set_partitions_info(struct aipu_job_manager *manager, int p
+ 	return 0;
+ }
+ 
++/* One benign, non-signalling workload. A clean sample alone never retires it. */
++static bool trial_clean(struct aipu_partition *part)
++{
++	u32 status = aipu_read32(part->reg, CMD_POOL_STATUS_REG(part->id));
++	u32 irq = aipu_read32(part->reg, CMD_POOL_INTR_STATUS_REG(part->id));
++	u32 tsm = aipu_read32(part->reg, TSM_STATUS_REG);
++
++	dev_info(part->dev, "X2 pool=%#x irq=%#x tsm=%#x\n", status, irq, tsm);
++	return status != U32_MAX && irq != U32_MAX && tsm != U32_MAX &&
++		IS_CMD_POOL_IDLE(status) && !IS_ABNORMAL(status) &&
++		!IS_CMD_POOL_SIGNAL(status) && !IS_CMD_POOL_DONE(status) &&
++		!IS_IRQ_TO_HANDLE(irq) && !IS_SIGNAL_IRQ(irq) &&
++		!IS_CMD_FAIL(tsm);
++}
++
++static int trial_begin(struct aipu_job_manager *m, struct aipu_job_desc *desc,
++		       struct aipu_file_ctx *owner)
++{
++	struct aipu_memory_manager *mm = m->mm;
++	struct aipu_mem_region_obj *obj;
++	struct aipu_partition *part = m->partitions;
++	unsigned long flags;
++	bool busy;
++
++	lockdep_assert_held(&m->op_lock);
++	if (m->trial_started)
++		return -EBUSY;
++	if (!owner || m->partition_cnt != 1 || !part || !part->ops ||
++	    desc->partition_id || desc->enable_prof ||
++	    desc->is_coredump_en || desc->is_defer_run || desc->do_trigger ||
++	    desc->exec_flag != (AIPU_JOB_EXEC_FLAG_QOS_SLOW | AIPU_JOB_EXEC_FLAG_MULTI_GROUP) ||
++	    !mm->iova_arenas_ready || !mm->iommu_domain ||
++	    mm->iommu_domain != iommu_get_domain_for_dev(mm->dev) ||
++	    mm->iommu_domain->type != IOMMU_DOMAIN_DMA)
++		return -EOPNOTSUPP;
++
++	spin_lock_irqsave(&m->lock, flags);
++	busy = m->quiescing || aipu_partition_is_faulted_no_lock(m, 0) ||
++		!m->pools || m->pools[0].created || !list_empty(&m->scheduled_head->node);
++	spin_unlock_irqrestore(&m->lock, flags);
++	if (busy || !trial_clean(part))
++		return -EBUSY;
++
++	/* Seal before the first CPU-side descriptor edit. Reject even read-only VMAs. */
++	mutex_lock(&mm->lock);
++	list_for_each_entry(obj, &mm->mem.head->list, list) {
++		struct aipu_mem_region *reg = obj->reg;
++
++		if (!reg->owner)
++			continue;
++		if (reg->owner != owner || !reg->arena || reg->arena->asid ||
++		    reg->arena->exec_id || reg->reserved || reg->rebinding ||
++		    reg->borrowed_backing || atomic_read(&reg->map_count)) {
++			mutex_unlock(&mm->lock);
++			return -EBUSY;
++		}
++	}
++	mm->trial_sealed = true;
++	m->trial_started = true;
++	mutex_unlock(&mm->lock);
++	return 0;
++}
++
+ /**
+  * aipu_job_manager_scheduler - schedule a job flushed from userland
+  * @manager:  pointer to the struct job_manager initialized in init_aipu_job_manager()
+@@ -907,6 +976,9 @@ int aipu_job_manager_scheduler(struct aipu_job_manager *manager, struct aipu_job
+ 		ret = -EBUSY;
+ 		goto unlock;
+ 	}
++	ret = trial_begin(manager, user_job, aipu_file_ctx(filp));
++	if (ret)
++		goto unlock;
+ 	ret = schedule_new_job(manager, user_job, filp, 1);
+ 
+ 	if (ret)
+@@ -1168,6 +1240,7 @@ void aipu_job_manager_irq_upper_half(struct aipu_partition *partition, int flag,
+ 	struct aipu_job_manager *manager = NULL;
+ 	struct list_head *h = NULL;
+ 	bool coredump_matched = false;
++	bool matched = false;
+ 
+ 	if (unlikely(!partition))
+ 		return;
+@@ -1176,6 +1249,13 @@ void aipu_job_manager_irq_upper_half(struct aipu_partition *partition, int flag,
+ 	if (!manager || !manager->scheduled_head || !manager->pools ||
+ 	    partition->id >= (u32)manager->partition_cnt)
+ 		return;
++	/* The direct workload never signals. Do not inspect device-owned data. */
++	if (!info || flag != BIT(0) || do_abortion(flag, info)) {
++		spin_lock(&manager->lock);
++		aipu_mark_fault_event_no_lock(manager, partition, AIPU_IRQ_EVENT_ABORT);
++		spin_unlock(&manager->lock);
++		return;
++	}
+ 	h = &manager->scheduled_head->node;
+ 	if (info && IS_SIGNAL_IRQ(flag) && !do_abortion(flag, info)) {
+ 		if (IS_PRINTF_SIGNAL(info->sig_flag))
+@@ -1208,7 +1288,8 @@ void aipu_job_manager_irq_upper_half(struct aipu_partition *partition, int flag,
+ 
+ 	spin_lock(&manager->lock);
+ 	if (aipu_partition_is_faulted_no_lock(manager, partition->id)) {
+-		if (do_abortion(flag, info) && manager->pools[partition->id].created)
++		/* A second tail while DESTROY is in progress contradicts one-shot DONE. */
++		if (manager->trial_held || do_abortion(flag, info))
+ 			aipu_mark_fault_event_no_lock(manager, partition, AIPU_IRQ_EVENT_ABORT);
+ 		spin_unlock(&manager->lock);
+ 		return;
+@@ -1240,6 +1321,7 @@ void aipu_job_manager_irq_upper_half(struct aipu_partition *partition, int flag,
+ 	list_for_each_entry(curr, h, node) {
+ 		if (curr->desc.partition_id == partition->id &&
+ 		    is_job_end(curr, info, flag)) {
++			matched = true;
+ 			curr->done = true;
+ 
+ 			if (curr->desc.enable_prof) {
+@@ -1260,9 +1342,25 @@ void aipu_job_manager_irq_upper_half(struct aipu_partition *partition, int flag,
+ 		}
+ 	}
+ 
++	/* Exactly one tail can be valid in this instance. */
++	if (!matched && manager->pools[partition->id].created)
++		aipu_mark_fault_event_no_lock(manager, partition, AIPU_IRQ_EVENT_ABORT);
+ 	spin_unlock(&manager->lock);
+ }
+ 
++/* Called before clearing any pool state, under op_lock and manager->lock. */
++static bool trial_can_retire(struct aipu_job_manager *manager)
++{
++	struct list_head *jobs = &manager->scheduled_head->node;
++	struct aipu_job *job;
++
++	if (!list_is_singular(jobs))
++		return false;
++	job = list_first_entry(jobs, struct aipu_job, node);
++	return job->done && !job->rejected && !aipu_file_ctx_is_closing(job->owner) &&
++		ktime_get_ns() < manager->trial_deadline_ns;
++}
++
+ static int aipu_job_manager_destroy_command_pool(struct aipu_job_manager *manager,
+ 						 struct aipu_partition *partition,
+ 						 bool keep_quiesced)
+@@ -1293,11 +1391,18 @@ static int aipu_job_manager_destroy_command_pool(struct aipu_job_manager *manage
+ 	ret = partition->ops->destroy_command_pool(partition, 0);
+ 	if (!ret && partition->irq_obj && partition->irq_obj->irqnum)
+ 		synchronize_irq(partition->irq_obj->irqnum);
+-	if (!ret && IS_IRQ_TO_HANDLE(aipu_read32(partition->reg,
+-						    CMD_POOL_INTR_STATUS_REG(partition->id))))
+-		ret = -EBUSY;
++	/*
++	 * Test the normal X2 completion assumption only after the matching tail,
++	 * successful DESTROY, clean idle and IRQ synchronization. Never apply
++	 * this inference to abort, timeout, reset or a closing owner.
++	 */
++	if (!ret && !trial_clean(partition))
++		ret = -EIO;
+ 
+ 	spin_lock_irqsave(&manager->lock, flags);
++	if (!ret && (partition->event_type != AIPU_IRQ_EVENT_NONE ||
++		     !trial_can_retire(manager)))
++		ret = -EIO;
+ 	if (!ret) {
+ 		memset(pool->qlist, 0,
+ 		       sizeof(*pool->qlist) * AIPU_JOB_QOS_MAX);
+@@ -1350,6 +1455,7 @@ static void aipu_complete_owner(struct aipu_job_manager *manager, struct aipu_fi
+ 	if (WARN_ON(!owner->p1.active) || --owner->p1.active)
+ 		return;
+ 	aipu_mm_acquire_payloads(manager->mm, owner);
++	dev_info(manager->dev, "X2 CPU ownership restored\n");
+ 	spin_lock_irqsave(&manager->lock, flags);
+ 	list_for_each_entry_safe(job, next, &owner->p1.pending, pending) {
+ 		list_del_init(&job->pending);
+@@ -1414,6 +1520,8 @@ static int aipu_stop_pool(struct aipu_job_manager *manager, u32 id,
+ 	int ret;
+ 
+ 	lockdep_assert_held(&manager->op_lock);
++	if (manager->trial_held)
++		return -EIO;
+ 	spin_lock_irqsave(&manager->lock, flags);
+ 	if (!manager->pools[id].created) {
+ 		spin_unlock_irqrestore(&manager->lock, flags);
+@@ -1424,6 +1532,8 @@ static int aipu_stop_pool(struct aipu_job_manager *manager, u32 id,
+ 		spin_unlock_irqrestore(&manager->lock, flags);
+ 		return -EBUSY;
+ 	}
++	/* One stop attempt. No later IRQ, close or apparent recovery can retry it. */
++	manager->trial_held = true;
+ 	manager->faulted_bmap[id] = true;
+ 	spin_unlock_irqrestore(&manager->lock, flags);
+ 
+@@ -1436,8 +1546,9 @@ static int aipu_stop_pool(struct aipu_job_manager *manager, u32 id,
+ 		mutex_lock(&manager->hw_lock);
+ 		ret = part->ops->abort_command_pool(part, 0);
+ 		mutex_unlock(&manager->hw_lock);
+-		if (ret)
+-			goto fail;
++		/* Even a successful ABORT has no accepted drain contract. */
++		ret = ret ?: -EIO;
++		goto fail;
+ 	}
+ 	ret = aipu_job_manager_destroy_command_pool(manager, part, false);
+ 	if (ret)
+@@ -1446,9 +1557,12 @@ static int aipu_stop_pool(struct aipu_job_manager *manager, u32 id,
+ 	/* Command completion, idle and IRQ drain precede CPU access. */
+ 	dma_rmb();
+ 	spin_lock_irqsave(&manager->lock, flags);
+-	if (part->event_type != AIPU_IRQ_EVENT_NONE)
+-		event = AIPU_IRQ_EVENT_ABORT;
+-	part->event_type = AIPU_IRQ_EVENT_NONE;
++	if (part->event_type != AIPU_IRQ_EVENT_NONE) {
++		spin_unlock_irqrestore(&manager->lock, flags);
++		ret = -EIO;
++		goto fail;
++	}
++	manager->trial_held = false;
+ 	manager->quiescing = aipu_has_pending_event_no_lock(manager);
+ 	spin_unlock_irqrestore(&manager->lock, flags);
+ 	aipu_retire_pool(manager, id, event);
+@@ -1774,6 +1888,11 @@ void aipu_job_manager_finish_job_status(struct aipu_job_manager *manager,
+ 
+ 	for (poll_iter = 0; poll_iter < snapshot->count; poll_iter++)
+ 		destroy_aipu_job(manager, snapshot->jobs[poll_iter]);
++	if (snapshot->count == 1 && snapshot->status[0].state == AIPU_JOB_STATE_DONE) {
++		mutex_lock(&manager->mm->lock);
++		manager->mm->trial_sealed = false;
++		mutex_unlock(&manager->mm->lock);
++	}
+ 
+ free_snapshot:
+ 	kfree(snapshot->status);
+diff --git a/drivers/misc/armchina-npu/aipu_job_manager.h b/drivers/misc/armchina-npu/aipu_job_manager.h
+index 83493246411adb31adf8db83b088f4c5068e45d9..c2e14141c624160d64b116841cacacb8336e06ee 100644
+--- a/drivers/misc/armchina-npu/aipu_job_manager.h
++++ b/drivers/misc/armchina-npu/aipu_job_manager.h
+@@ -212,6 +212,9 @@ struct aipu_job_manager {
+ 	struct aipu_job *scheduled_head;
+ 	spinlock_t lock; /* Protect cores and jobs status */
+ 	struct mutex op_lock;
++	u64 trial_deadline_ns;
++	bool trial_started;
++	bool trial_held;
+ 	struct mutex hw_lock;
+ 	struct kmem_cache *job_cache;
+ 	struct kmem_cache *prof_cache;
