@@ -62,6 +62,7 @@ PATCHES=(
 	"${FILESDIR}"/6.18.x/30010-clk-composite-export-devm-pdata-helper.patch
 	"${FILESDIR}"/6.18.x/50010-cifs-fix-softdep-declarations.patch
 	"${FILESDIR}"/6.18.x/50020-rtc-efi-restore-verified-wakeup-alarm.patch
+	"${FILESDIR}"/6.18.x/90218-efi-orion-arbitrate-rtc-operations.patch
 )
 
 # Applied explicitly between vendor replacements and the post-vendor series.
@@ -591,6 +592,7 @@ _src_compile_asl() {
 	local file="${1:-}"
 	local dest="${2:-}"
 	local prefix=''
+	local ertc=''
 
 	[[ -s "${file:-}" ]] ||
 		die "_src_compile_asl() called on unreadable/empty file '${file:-}'"
@@ -661,6 +663,12 @@ _src_compile_asl() {
 			;;
 		'ORIONO6'|'ORIONO6N')
 			prefix=$( basename "${file}" .asl ) || die
+			# Keep fallback tables unchanged. Compile the complete
+			# versioned device only alongside the EFI worker guard.
+			ertc="${FILESDIR}/acpi-table-upgrade/shared/shared"
+			awk -f "${ertc}/orion-ertc.awk" "${ertc}/orion-ertc-v1.asli" "${file}" > "${T}/${prefix}.asl" ||
+				die "cannot compose the ERTC contract for ${file}"
+			file="${T}/${prefix}.asl"
 			;;
 		*)
 			die "_src_compile_asl() called with unknown file '${file:-}'"
@@ -799,7 +807,7 @@ src_compile() {
 			done
 		done
 
-		bash "${FILESDIR}/build-orion-package-id.sh" "${dst}" \
+		bash "${FILESDIR}/build-orion-package-id.sh" "${dst}" rtc-v1 \
 			> "${S}/drivers/acpi/cix-orion-package.h" ||
 			die "Cannot record Orion table identities"
 

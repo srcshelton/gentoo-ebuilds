@@ -1,0 +1,875 @@
+ACPI: Orion: serialize EFI time services with the ERTC alarm handler
+
+An AML acknowledgement can write stale CTL2 after EFI disarms or arms
+the alarm. Negotiate the whole-operation RVER 1 contract once, before
+GPIO registration. Keep the boot SSDT pinned and take its RTMX mutex
+in the worker, outside the architecture runtime mapping, until the
+actual EFI call returns. Preserve the unversioned firmware path.
+
+Propagate RTC failures and keep a failed AIE removal retryable on
+paired clocks. Reject a missed minute before sleeping and notify PM
+before AML consumes a wake indication during the IRQ handoff. Leave
+the GPIO acknowledgement sequence unchanged. Use the Linux 7.4
+locked alarmtimer expiry snapshot on both lines.
+
+Based on the Orion Unofficial 57a1efaa9b83 firmware contract and EFI
+worker interoperability fixture. Downstream O6/O6N ACPI support.
+
+diff --git a/drivers/acpi/Kconfig b/drivers/acpi/Kconfig
+index 37f197485d3a..669b565966b7 100644
+--- a/drivers/acpi/Kconfig
++++ b/drivers/acpi/Kconfig
+@@ -43,6 +43,9 @@ menuconfig ACPI
+ 
+ if ACPI
+ 
++config ACPI_ORION_RTC
++	def_bool ARM64 && EFI_RUNTIME_WRAPPERS && ARCH_CIX
++
+ config ACPI_LEGACY_TABLES_LOOKUP
+ 	bool
+ 
+diff --git a/drivers/acpi/Makefile b/drivers/acpi/Makefile
+index 1bb8e3d5ce0e..f3583eb12a69 100644
+--- a/drivers/acpi/Makefile
++++ b/drivers/acpi/Makefile
+@@ -18,6 +18,7 @@ tables.o: $(src)/../../include/$(CONFIG_ACPI_CUSTOM_DSDT_FILE) ;
+ endif
+ 
+ obj-$(CONFIG_ACPI)		+= tables.o
++obj-$(CONFIG_ACPI_ORION_RTC)	+= cix-orion-rtc.o
+ obj-$(CONFIG_ACPI_CIX_ORION_NATIVE_GUARD) += cix-orion-acpi-guard.o
+ 
+ #
+diff --git a/drivers/acpi/acpica/tbdata.c b/drivers/acpi/acpica/tbdata.c
+index 5b98e09fff76..7235a52f9d93 100644
+--- a/drivers/acpi/acpica/tbdata.c
++++ b/drivers/acpi/acpica/tbdata.c
+@@ -8,6 +8,9 @@
+  *****************************************************************************/
+ 
+ #include <acpi/acpi.h>
++#ifdef CONFIG_ACPI_ORION_RTC
++#include <linux/orion-rtc.h>
++#endif
+ #include "accommon.h"
+ #include "acnamesp.h"
+ #include "actables.h"
+@@ -1046,6 +1049,13 @@ acpi_status acpi_tb_unload_table(u32 table_index)
+ 
+ 	ACPI_FUNCTION_TRACE(tb_unload_table);
+ 
++#ifdef CONFIG_ACPI_ORION_RTC
++	/* EFI workers, including abandoned calls, retain this exact node. */
++	if (table_index == orion_rtc_table) {
++		return_ACPI_STATUS(AE_ACCESS);
++	}
++#endif
++
+ 	/* Ensure the table is still loaded */
+ 
+ 	if (!acpi_tb_is_table_loaded(table_index)) {
+diff --git a/drivers/acpi/bus.c b/drivers/acpi/bus.c
+index 9d45f78ab5ed..38793315d7eb 100644
+--- a/drivers/acpi/bus.c
++++ b/drivers/acpi/bus.c
+@@ -17,6 +17,7 @@
+ #include <linux/device.h>
+ #include <linux/proc_fs.h>
+ #include <linux/acpi.h>
++#include <linux/orion-rtc.h>
+ #include <linux/slab.h>
+ #include <linux/regulator/machine.h>
+ #include <linux/workqueue.h>
+@@ -1556,6 +1557,8 @@ static int __init acpi_init(void)
+ 		disable_acpi();
+ 		return result;
+ 	}
++	/* Bind the effective boot namespace before GPIO _AEI registration. */
++	orion_rtc_init();
+ 	acpi_init_ffh();
+ 
+ 	pci_mmcfg_late_init();
+diff --git a/drivers/acpi/cix-orion-rtc.c b/drivers/acpi/cix-orion-rtc.c
+new file mode 100644
+index 000000000000..eaae3a53ca16
+--- /dev/null
++++ b/drivers/acpi/cix-orion-rtc.c
+@@ -0,0 +1,210 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Orion O6/O6N: EFI owns the clock, AML acknowledges the alarm. */
++#define pr_fmt(fmt) "Orion RTC: " fmt
++
++#include <linux/acpi.h>
++#include <linux/dmi.h>
++#include <linux/suspend.h>
++#include <linux/orion-rtc.h>
++#include "acpica/accommon.h"
++
++/*
++ * No AML evaluation or namespace walk under the EFI runtime semaphore.
++ * NULL means legacy, ERR_PTR means unavailable. Before ACPI enumeration,
++ * no worker may bypass a contract which could be about to go live.
++ */
++static acpi_handle rtmx __ro_after_init = (void *)-EAGAIN;
++u32 orion_rtc_table __ro_after_init = U32_MAX;
++static acpi_handle alarm_event __ro_after_init;
++static bool broken;
++
++static bool orion_board(void)
++{
++	return dmi_match(DMI_SYS_VENDOR, "Radxa Computer (Shenzhen) Co., Ltd.") &&
++	       (dmi_match(DMI_PRODUCT_NAME, "Radxa Orion O6") ||
++		dmi_match(DMI_PRODUCT_NAME, "Radxa Orion O6N"));
++}
++
++/* Reject aliases and objects supplied piecemeal by other tables. */
++static struct acpi_namespace_node *__init
++member(struct acpi_namespace_node *dev, char *name, u8 type)
++{
++	struct acpi_namespace_node *node;
++	acpi_handle handle;
++
++	if (ACPI_FAILURE(acpi_get_handle(dev, name, &handle)))
++		return NULL;
++	node = handle;
++	if (node->parent != dev || node->owner_id != dev->owner_id ||
++	    node->type != type || !node->object || node->object->common.type != type)
++		return NULL;
++
++	return node;
++}
++
++static bool __init number(struct acpi_namespace_node *dev, char *name, u64 value)
++{
++	struct acpi_namespace_node *node = member(dev, name, ACPI_TYPE_INTEGER);
++
++	return node && node->object->integer.value == value;
++}
++
++/*
++ * Only a boot SSDT can publish the contract. Pin its namespace, including
++ * the AML peer, for the lifetime of the kernel. A table mapping reference
++ * alone would not prevent ACPICA from freeing the cached mutex node.
++ */
++static bool __init pin_ssdt(acpi_owner_id owner)
++{
++	struct acpi_table_desc *table;
++	u32 i;
++
++	if (!owner || ACPI_FAILURE(acpi_ut_acquire_mutex(ACPI_MTX_TABLES)))
++		return false;
++	for (i = 0; i < acpi_gbl_root_table_list.current_table_count; i++) {
++		table = &acpi_gbl_root_table_list.tables[i];
++		if (table->owner_id == owner &&
++		    ACPI_COMPARE_NAMESEG(table->signature.ascii, ACPI_SIG_SSDT) &&
++		    (table->flags & ACPI_TABLE_IS_LOADED) &&
++		    (table->flags & ACPI_TABLE_ORIGIN_MASK) == ACPI_TABLE_ORIGIN_INTERNAL_PHYSICAL) {
++			orion_rtc_table = i;
++			break;
++		}
++	}
++	acpi_ut_release_mutex(ACPI_MTX_TABLES);
++	return orion_rtc_table != U32_MAX;
++}
++
++/*
++ * The paired tables use the DSDT's AMTX/RMTX with I2C3.MXID == 0xff.
++ * This is not a hardware lock shared with EFI.
++ */
++static bool __init has_bus_helpers(void)
++{
++	struct acpi_namespace_node *node;
++	acpi_handle handle;
++
++	if (ACPI_FAILURE(acpi_get_handle(NULL, "\\_SB.I2C3", &handle)))
++		return false;
++	node = handle;
++	if (node->type != ACPI_TYPE_DEVICE || !number(node, "MXID", 0xff))
++		return false;
++
++	if (ACPI_FAILURE(acpi_get_handle(NULL, "\\_SB.AMTX", &handle)))
++		return false;
++	node = handle;
++	if (node->type != ACPI_TYPE_METHOD || !node->object ||
++	    node->object->method.param_count != 2)
++		return false;
++
++	if (ACPI_FAILURE(acpi_get_handle(NULL, "\\_SB.RMTX", &handle)))
++		return false;
++	node = handle;
++	return node->type == ACPI_TYPE_METHOD && node->object &&
++	       node->object->method.param_count == 2;
++}
++
++static bool __init find_event(acpi_owner_id owner)
++{
++	struct acpi_namespace_node *node;
++	acpi_handle handle;
++
++	if (ACPI_FAILURE(acpi_get_handle(NULL, "\\_SB.GPI4._L0A", &handle)))
++		return false;
++	node = handle;
++	if (node->owner_id != owner || node->type != ACPI_TYPE_METHOD ||
++	    !node->object || node->object->method.param_count)
++		return false;
++	alarm_event = handle;
++	return true;
++}
++
++static acpi_handle __init find_rtmx(void)
++{
++	struct acpi_namespace_node *dev, *hid, *mutex, *ack, *init;
++	acpi_handle handle;
++	acpi_status status;
++
++	/* Older tables can have RTMX covering individual transfers only. */
++	if (!orion_board())
++		return NULL;
++	status = acpi_get_handle(NULL, "\\_SB.ERTC.RVER", &handle);
++	if (status == AE_NOT_FOUND)
++		return NULL;
++	if (ACPI_FAILURE(status) ||
++	    ACPI_FAILURE(acpi_get_handle(NULL, "\\_SB.ERTC", &handle)))
++		return ERR_PTR(-EINVAL);
++
++	dev = handle;
++	if (dev->type != ACPI_TYPE_DEVICE ||
++	    !number(dev, "RVER", 1) || !number(dev, "_UID", 0) ||
++	    !number(dev, "_STA", 0))
++		return ERR_PTR(-EINVAL);
++
++	hid = member(dev, "_HID", ACPI_TYPE_STRING);
++	mutex = member(dev, "RTMX", ACPI_TYPE_MUTEX);
++	ack = member(dev, "CAFG", ACPI_TYPE_METHOD);
++	init = member(dev, "_INI", ACPI_TYPE_METHOD);
++	if (!hid || hid->object->string.length != 8 ||
++	    memcmp(hid->object->string.pointer, "ERTC0000", 8) ||
++	    !mutex || !mutex->object->mutex.os_mutex || mutex->object->mutex.sync_level ||
++	    !ack || ack->object->method.param_count ||
++	    !init || init->object->method.param_count ||
++	    !has_bus_helpers() || !find_event(dev->owner_id) ||
++	    !pin_ssdt(dev->owner_id))
++		return ERR_PTR(-EINVAL);
++
++	return mutex;
++}
++
++void __init orion_rtc_init(void)
++{
++	acpi_handle handle = find_rtmx();
++
++	if (IS_ERR(handle))
++		pr_err("incompatible ERTC contract, refusing EFI time services\n");
++	else if (handle)
++		pr_info("sharing ERTC.RTMX with AML (RVER 1)\n");
++	smp_store_release(&rtmx, handle);
++}
++
++/* Worker context, before arch_efi_call_virt_setup(). */
++int orion_rtc_lock(void)
++{
++	acpi_handle handle = smp_load_acquire(&rtmx);
++
++	if (handle == ERR_PTR(-EAGAIN) && (acpi_disabled || !orion_board()))
++		return 0;
++	if (!handle)
++		return 0;
++	if (IS_ERR(handle) || READ_ONCE(broken))
++		return -EIO;
++
++	return ACPI_SUCCESS(acpi_acquire_mutex(handle, NULL, 50)) ? 1 : -EIO;
++}
++
++int orion_rtc_unlock(void)
++{
++	if (ACPI_SUCCESS(acpi_release_mutex(rtmx, NULL)))
++		return 0;
++
++	WRITE_ONCE(broken, true);
++	return -EIO;
++}
++
++bool orion_rtc_paired(void)
++{
++	return !IS_ERR_OR_NULL(smp_load_acquire(&rtmx));
++}
++EXPORT_SYMBOL_GPL(orion_rtc_paired);
++
++/*
++ * Between device suspend and suspend_device_irqs(), _L0A can consume
++ * the wake indication before the IRQ core has armed it for wakeup.
++ * Record the wakeup before AML can clear AF. Do not synthesize RTC IRQs.
++ */
++void orion_rtc_event(void *handle, int irq)
++{
++	if (pm_suspend_in_progress() && orion_rtc_paired() && handle == alarm_event)
++		pm_system_irq_wakeup(irq);
++}
+diff --git a/drivers/acpi/tables.c b/drivers/acpi/tables.c
+index ff3b56587ff5..61a96fe31634 100644
+--- a/drivers/acpi/tables.c
++++ b/drivers/acpi/tables.c
+@@ -482,6 +482,10 @@ static void __init orion_hash_payload(const struct acpi_table_header *table,
+  * Kernels built without the package have no matching table identities.
+  */
+ static const struct {
++	u8 rtc_o6_fw12[SHA256_DIGEST_SIZE];
++	u8 rtc_o6_fw13[SHA256_DIGEST_SIZE];
++	u8 rtc_o6n_fw12[SHA256_DIGEST_SIZE];
++	u8 rtc_o6n_fw13[SHA256_DIGEST_SIZE];
+ 	u8 xhci[SHA256_DIGEST_SIZE];
+ 	u8 o6_fw12[SHA256_DIGEST_SIZE];
+ 	u8 o6_fw13[SHA256_DIGEST_SIZE];
+@@ -495,6 +499,35 @@ static const struct {
+ #endif
+ };
+ 
++/* A packaged board SSDT must match the one built with this worker. */
++static bool __init orion_rtc_payload_ok(const struct acpi_table_header *table,
++					size_t size, bool *seen)
++{
++	u8 digest[SHA256_DIGEST_SIZE];
++	const u8 *expected;
++
++	if (!ACPI_COMPARE_NAMESEG(table->signature, ACPI_SIG_SSDT) ||
++	    memcmp(table->oem_table_id, "ORIONO6", 7))
++		return true;
++
++	if (*seen || !IS_ENABLED(CONFIG_ACPI_ORION_RTC))
++		return false;
++	*seen = true;
++	if (IS_ENABLED(CONFIG_ACPI_CIX_O6_FW12_UPGRADE_GUARD))
++		expected = orion_package.rtc_o6_fw12;
++	else if (IS_ENABLED(CONFIG_ACPI_CIX_O6_FW13_UPGRADE_GUARD))
++		expected = orion_package.rtc_o6_fw13;
++	else if (IS_ENABLED(CONFIG_ACPI_CIX_O6N_FW12_UPGRADE_GUARD))
++		expected = orion_package.rtc_o6n_fw12;
++	else if (IS_ENABLED(CONFIG_ACPI_CIX_O6N_FW13_UPGRADE_GUARD))
++		expected = orion_package.rtc_o6n_fw13;
++	else
++		return false;
++
++	orion_table_digest(table, size, digest);
++	return !memcmp(digest, expected, sizeof(digest));
++}
++
+ static bool __init orion_verify_payload(void)
+ {
+ 	const u8 *expected;
+@@ -699,7 +732,7 @@ static bool __init acpi_table_upgrade_is_excluded(const char *prefix,
+ 
+ void __init acpi_table_upgrade(void)
+ {
+-	bool orion_payload_verified = false;
++	bool orion_payload_verified = false, board_seen = false;
+ 	int pptts = 0, mpams = 0;
+ 	void *data;
+ 	size_t size;
+@@ -785,6 +818,11 @@ void __init acpi_table_upgrade(void)
+ 		}
+ 
+ 		table = file.data;
++		if (orion_packaged() && !excluded &&
++		    !orion_rtc_payload_ok(table, file.size, &board_seen)) {
++			pr_warn("Table Upgrade: skipping profile with unverified Orion board SSDT\n");
++			return;
++		}
+ 		if (IS_ENABLED(CONFIG_ACPI_CIX_ORION_FULL_UPGRADE_GUARD))
+ 			orion_hash_payload(table, file.size);
+ 
+diff --git a/drivers/firmware/efi/runtime-wrappers.c b/drivers/firmware/efi/runtime-wrappers.c
+index 708b777857d3..3d50e803b674 100644
+--- a/drivers/firmware/efi/runtime-wrappers.c
++++ b/drivers/firmware/efi/runtime-wrappers.c
+@@ -26,6 +26,7 @@
+ 
+ #include <linux/bug.h>
+ #include <linux/efi.h>
++#include <linux/orion-rtc.h>
+ #include <linux/irqflags.h>
+ #include <linux/mutex.h>
+ #include <linux/semaphore.h>
+@@ -209,6 +210,19 @@ static DEFINE_SEMAPHORE(efi_runtime_lock, 1);
+ extern struct semaphore __efi_uv_runtime_lock __alias(efi_runtime_lock);
+ #endif
+ 
++static bool orion_rtc_call(enum efi_rts_ids id)
++{
++	switch (id) {
++	case EFI_GET_TIME:
++	case EFI_SET_TIME:
++	case EFI_GET_WAKEUP_TIME:
++	case EFI_SET_WAKEUP_TIME:
++		return true;
++	default:
++		return false;
++	}
++}
++
+ /*
+  * Calls the appropriate efi_runtime_service() with the appropriate
+  * arguments.
+@@ -218,6 +232,16 @@ static void __nocfi efi_call_rts(struct work_struct *work)
+ 	const union efi_rts_args *args = efi_rts_work.args;
+ 	efi_status_t status = EFI_NOT_FOUND;
+ 	unsigned long flags;
++	int locked = 0;
++
++	/* Sleep only outside the architecture's EFI execution context. */
++	if (orion_rtc_call(efi_rts_work.efi_rts_id)) {
++		locked = orion_rtc_lock();
++		if (locked < 0) {
++			status = EFI_DEVICE_ERROR;
++			goto done;
++		}
++	}
+ 
+ 	arch_efi_call_virt_setup();
+ 	flags = efi_call_virt_save_flags();
+@@ -307,7 +331,9 @@ static void __nocfi efi_call_rts(struct work_struct *work)
+ 
+ 	efi_call_virt_check_flags(flags, efi_rts_work.caller);
+ 	arch_efi_call_virt_teardown();
+-
++	if (locked && orion_rtc_unlock() && status == EFI_SUCCESS)
++		status = EFI_DEVICE_ERROR;
++done:
+ 	efi_rts_work.status = status;
+ 	complete(&efi_rts_work.efi_rts_comp);
+ }
+@@ -348,6 +374,8 @@ static efi_status_t virt_efi_get_time(efi_time_t *tm, efi_time_cap_t *tc)
+ {
+ 	efi_status_t status;
+ 
++	if (IS_ENABLED(CONFIG_ACPI_ORION_RTC) && (in_atomic() || irqs_disabled()))
++		return EFI_DEVICE_ERROR;
+ 	if (down_interruptible(&efi_runtime_lock))
+ 		return EFI_ABORTED;
+ 	status = efi_queue_work(GET_TIME, tm, tc);
+@@ -359,6 +387,8 @@ static efi_status_t virt_efi_set_time(efi_time_t *tm)
+ {
+ 	efi_status_t status;
+ 
++	if (IS_ENABLED(CONFIG_ACPI_ORION_RTC) && (in_atomic() || irqs_disabled()))
++		return EFI_DEVICE_ERROR;
+ 	if (down_interruptible(&efi_runtime_lock))
+ 		return EFI_ABORTED;
+ 	status = efi_queue_work(SET_TIME, tm);
+@@ -372,6 +402,8 @@ static efi_status_t virt_efi_get_wakeup_time(efi_bool_t *enabled,
+ {
+ 	efi_status_t status;
+ 
++	if (IS_ENABLED(CONFIG_ACPI_ORION_RTC) && (in_atomic() || irqs_disabled()))
++		return EFI_DEVICE_ERROR;
+ 	if (down_interruptible(&efi_runtime_lock))
+ 		return EFI_ABORTED;
+ 	status = efi_queue_work(GET_WAKEUP_TIME, enabled, pending, tm);
+@@ -383,6 +415,8 @@ static efi_status_t virt_efi_set_wakeup_time(efi_bool_t enabled, efi_time_t *tm)
+ {
+ 	efi_status_t status;
+ 
++	if (IS_ENABLED(CONFIG_ACPI_ORION_RTC) && (in_atomic() || irqs_disabled()))
++		return EFI_DEVICE_ERROR;
+ 	if (down_interruptible(&efi_runtime_lock))
+ 		return EFI_ABORTED;
+ 	status = efi_queue_work(SET_WAKEUP_TIME, enabled, tm);
+diff --git a/drivers/gpio/gpiolib-acpi-core.c b/drivers/gpio/gpiolib-acpi-core.c
+index d27b50d179d6..9755489daf11 100644
+--- a/drivers/gpio/gpiolib-acpi-core.c
++++ b/drivers/gpio/gpiolib-acpi-core.c
+@@ -8,6 +8,7 @@
+  */
+ 
+ #include <linux/acpi.h>
++#include <linux/orion-rtc.h>
+ #include <linux/dmi.h>
+ #include <linux/errno.h>
+ #include <linux/export.h>
+@@ -153,6 +154,8 @@ static irqreturn_t acpi_gpio_irq_handler(int irq, void *data)
+ {
+ 	struct acpi_gpio_event *event = data;
+ 
++	if (event->irq_is_wake)
++		orion_rtc_event(event->handle, irq);
+ 	acpi_evaluate_object(event->handle, NULL, NULL, NULL);
+ 
+ 	return IRQ_HANDLED;
+diff --git a/drivers/rtc/class.c b/drivers/rtc/class.c
+index 141b7719faea..2a2d04d05875 100644
+--- a/drivers/rtc/class.c
++++ b/drivers/rtc/class.c
+@@ -98,6 +98,7 @@ err_read:
+  */
+ 
+ static struct timespec64 old_rtc, old_system, old_delta;
++static bool snapshot_valid;
+ 
+ static int rtc_suspend(struct device *dev)
+ {
+@@ -106,13 +107,15 @@ static int rtc_suspend(struct device *dev)
+ 	struct timespec64	delta, delta_delta;
+ 	int err;
+ 
+-	if (timekeeping_rtc_skipsuspend())
++	if (strcmp(dev_name(&rtc->dev), CONFIG_RTC_HCTOSYS_DEVICE) != 0)
+ 		return 0;
+ 
+-	if (strcmp(dev_name(&rtc->dev), CONFIG_RTC_HCTOSYS_DEVICE) != 0)
++	/* A failed sample must not reuse a previous suspend's timestamp. */
++	snapshot_valid = false;
++	if (timekeeping_rtc_skipsuspend())
+ 		return 0;
+ 
+-	/* snapshot the current RTC and system time at suspend*/
++	/* snapshot the current RTC and system time at suspend */
+ 	err = rtc_read_time(rtc, &tm);
+ 	if (err < 0) {
+ 		pr_debug("%s:  fail to read rtc time\n", dev_name(&rtc->dev));
+@@ -121,6 +124,7 @@ static int rtc_suspend(struct device *dev)
+ 
+ 	ktime_get_real_ts64(&old_system);
+ 	old_rtc.tv_sec = rtc_tm_to_time64(&tm);
++	snapshot_valid = true;
+ 
+ 	/*
+ 	 * To avoid drift caused by repeated suspend/resumes,
+@@ -159,6 +163,10 @@ static int rtc_resume(struct device *dev)
+ 	if (strcmp(dev_name(&rtc->dev), CONFIG_RTC_HCTOSYS_DEVICE) != 0)
+ 		return 0;
+ 
++	if (!snapshot_valid)
++		return 0;
++	snapshot_valid = false;
++
+ 	/* snapshot the current rtc and system time at resume */
+ 	ktime_get_real_ts64(&new_system);
+ 	err = rtc_read_time(rtc, &tm);
+diff --git a/drivers/rtc/interface.c b/drivers/rtc/interface.c
+index 1906f4884a83..bd2301408fae 100644
+--- a/drivers/rtc/interface.c
++++ b/drivers/rtc/interface.c
+@@ -18,7 +18,7 @@
+ #include <trace/events/rtc.h>
+ 
+ static int rtc_timer_enqueue(struct rtc_device *rtc, struct rtc_timer *timer);
+-static void rtc_timer_remove(struct rtc_device *rtc, struct rtc_timer *timer);
++static int rtc_timer_remove(struct rtc_device *rtc, struct rtc_timer *timer);
+ 
+ static void rtc_add_offset(struct rtc_device *rtc, struct rtc_time *tm)
+ {
+@@ -470,6 +470,23 @@ static int __rtc_set_alarm(struct rtc_device *rtc, struct rtc_wkalrm *alarm)
+ 	return err;
+ }
+ 
++/* Keep an unsuccessful userspace disarm visible and retryable. */
++static int rtc_remove_aie(struct rtc_device *rtc)
++{
++	struct rtc_timer *timer = &rtc->aie_timer;
++	int err = rtc_timer_remove(rtc, timer);
++
++	if (!test_bit(RTC_CHECK_ALARM_DISABLE, &rtc->flags))
++		return 0;
++
++	if (err) {
++		timer->enabled = 1;
++		timerqueue_add(&rtc->timerqueue, &timer->node);
++		trace_rtc_timer_enqueue(timer);
++	}
++	return err;
++}
++
+ int rtc_set_alarm(struct rtc_device *rtc, struct rtc_wkalrm *alarm)
+ {
+ 	ktime_t alarm_time;
+@@ -491,8 +508,13 @@ int rtc_set_alarm(struct rtc_device *rtc, struct rtc_wkalrm *alarm)
+ 	err = mutex_lock_interruptible(&rtc->ops_lock);
+ 	if (err)
+ 		return err;
+-	if (rtc->aie_timer.enabled)
+-		rtc_timer_remove(rtc, &rtc->aie_timer);
++	if (rtc->aie_timer.enabled) {
++		err = rtc_remove_aie(rtc);
++		if (err) {
++			mutex_unlock(&rtc->ops_lock);
++			return err;
++		}
++	}
+ 
+ 	alarm_time = rtc_tm_to_ktime(alarm->time);
+ 	/*
+@@ -558,7 +580,9 @@ int rtc_alarm_irq_enable(struct rtc_device *rtc, unsigned int enabled)
+ 		if (enabled)
+ 			err = rtc_timer_enqueue(rtc, &rtc->aie_timer);
+ 		else
+-			rtc_timer_remove(rtc, &rtc->aie_timer);
++			err = rtc_remove_aie(rtc);
++		if (!enabled && test_bit(RTC_CHECK_ALARM_DISABLE, &rtc->flags))
++			goto out;
+ 	}
+ 
+ 	if (err)
+@@ -570,6 +594,7 @@ int rtc_alarm_irq_enable(struct rtc_device *rtc, unsigned int enabled)
+ 	else
+ 		err = rtc->ops->alarm_irq_enable(rtc->dev.parent, enabled);
+ 
++out:
+ 	mutex_unlock(&rtc->ops_lock);
+ 
+ 	trace_rtc_alarm_irq_enable(enabled, err);
+@@ -869,13 +894,16 @@ static int rtc_timer_enqueue(struct rtc_device *rtc, struct rtc_timer *timer)
+ 	return 0;
+ }
+ 
+-static void rtc_alarm_disable(struct rtc_device *rtc)
++static int rtc_alarm_disable(struct rtc_device *rtc)
+ {
++	int err;
++
+ 	if (!rtc->ops || !test_bit(RTC_FEATURE_ALARM, rtc->features) || !rtc->ops->alarm_irq_enable)
+-		return;
++		return 0;
+ 
+-	rtc->ops->alarm_irq_enable(rtc->dev.parent, false);
+-	trace_rtc_alarm_irq_enable(0, 0);
++	err = rtc->ops->alarm_irq_enable(rtc->dev.parent, false);
++	trace_rtc_alarm_irq_enable(0, err);
++	return err;
+ }
+ 
+ /**
+@@ -890,7 +918,7 @@ static void rtc_alarm_disable(struct rtc_device *rtc)
+  *
+  * Must hold ops_lock for proper serialization of timerqueue
+  */
+-static void rtc_timer_remove(struct rtc_device *rtc, struct rtc_timer *timer)
++static int rtc_timer_remove(struct rtc_device *rtc, struct rtc_timer *timer)
+ {
+ 	struct timerqueue_node *next = timerqueue_getnext(&rtc->timerqueue);
+ 
+@@ -902,18 +930,19 @@ static void rtc_timer_remove(struct rtc_device *rtc, struct rtc_timer *timer)
+ 		int err;
+ 
+ 		next = timerqueue_getnext(&rtc->timerqueue);
+-		if (!next) {
+-			rtc_alarm_disable(rtc);
+-			return;
+-		}
++		if (!next)
++			return rtc_alarm_disable(rtc);
+ 		alarm.time = rtc_ktime_to_tm(next->expires);
+ 		alarm.enabled = 1;
+ 		err = __rtc_set_alarm(rtc, &alarm);
+ 		if (err == -ETIME) {
+ 			pm_stay_awake(rtc->dev.parent);
+ 			schedule_work(&rtc->irqwork);
++		} else {
++			return err;
+ 		}
+ 	}
++	return 0;
+ }
+ 
+ /**
+@@ -940,6 +969,7 @@ void rtc_timer_do_work(struct work_struct *work)
+ again:
+ 	err = __rtc_read_time(rtc, &tm);
+ 	if (err) {
++		pm_relax(rtc->dev.parent);
+ 		mutex_unlock(&rtc->ops_lock);
+ 		return;
+ 	}
+diff --git a/drivers/rtc/rtc-efi.c b/drivers/rtc/rtc-efi.c
+index 6df816bd0386..750c7e44e7f1 100644
+--- a/drivers/rtc/rtc-efi.c
++++ b/drivers/rtc/rtc-efi.c
+@@ -18,6 +18,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/rtc.h>
+ #include <linux/efi.h>
++#include <linux/orion-rtc.h>
+ 
+ #define EFI_ISDST (EFI_TIME_ADJUST_DAYLIGHT|EFI_TIME_IN_DAYLIGHT)
+ 
+@@ -178,11 +179,8 @@ static int efi_read_time(struct device *dev, struct rtc_time *tm)
+ 
+ 	status = efi.get_time(&eft, &cap);
+ 
+-	if (status != EFI_SUCCESS) {
+-		/* should never happen */
+-		dev_err_once(dev, "can't read time\n");
+-		return -EINVAL;
+-	}
++	if (status != EFI_SUCCESS)
++		return efi_status_to_err(status);
+ 
+ 	if (!convert_from_efi_time(&eft, tm))
+ 		return -EIO;
+@@ -199,18 +197,21 @@ static int efi_set_time(struct device *dev, struct rtc_time *tm)
+ 
+ 	status = efi.set_time(&eft);
+ 
+-	return status == EFI_SUCCESS ? 0 : -EINVAL;
++	return efi_status_to_err(status);
+ }
+ 
+ static int efi_procfs(struct device *dev, struct seq_file *seq)
+ {
+ 	efi_time_t        eft;
+ 	efi_time_cap_t    cap;
++	efi_status_t status;
+ 
+ 	memset(&eft, 0, sizeof(eft));
+ 	memset(&cap, 0, sizeof(cap));
+ 
+-	efi.get_time(&eft, &cap);
++	status = efi.get_time(&eft, &cap);
++	if (status != EFI_SUCCESS)
++		return efi_status_to_err(status);
+ 
+ 	seq_printf(seq,
+ 		   "Time\t\t: %u:%u:%u.%09u\n"
+@@ -265,6 +266,8 @@ static int __init efi_rtc_probe(struct platform_device *dev)
+ 	platform_set_drvdata(dev, rtc);
+ 
+ 	rtc->ops = &efi_rtc_ops;
++	if (orion_rtc_paired())
++		set_bit(RTC_CHECK_ALARM_DISABLE, &rtc->flags);
+ 	clear_bit(RTC_FEATURE_UPDATE_INTERRUPT, rtc->features);
+ 	if (efi_rt_services_supported(EFI_RT_SUPPORTED_WAKEUP_SERVICES) &&
+ 	    efi.get_wakeup_time(&enabled, &pending, &eft) == EFI_SUCCESS) {
+@@ -280,9 +283,56 @@ static int __init efi_rtc_probe(struct platform_device *dev)
+ 	return devm_rtc_register_device(rtc);
+ }
+ 
++/*
++ * The alarmtimer child has programmed its timer. Verify the earliest
++ * queued deadline while sleeping is still permitted. HYM8563 compares
++ * day/hour/minute only. AF may already have been acknowledged by AML.
++ */
++static int efi_rtc_suspend_late(struct device *dev)
++{
++	struct rtc_device *rtc = dev_get_drvdata(dev);
++	struct timerqueue_node *next;
++	struct rtc_time target, now;
++	efi_bool_t enabled, pending;
++	efi_time_t alarm = {};
++	efi_status_t status;
++	int ret;
++
++	if (!orion_rtc_paired() || !device_may_wakeup(dev) ||
++	    !test_bit(RTC_FEATURE_ALARM_RES_MINUTE, rtc->features))
++		return 0;
++
++	guard(mutex)(&rtc->ops_lock);
++	next = timerqueue_getnext(&rtc->timerqueue);
++	if (!next)
++		return 0;
++
++	target = rtc_ktime_to_tm(next->expires);
++	target.tm_sec = 0;
++	status = efi.get_wakeup_time(&enabled, &pending, &alarm);
++	if (status != EFI_SUCCESS)
++		return efi_status_to_err(status);
++	if (!enabled || pending || alarm.day != target.tm_mday ||
++	    alarm.hour != target.tm_hour || alarm.minute != target.tm_min)
++		return -EBUSY;
++
++	ret = efi_read_time(dev, &now);
++	if (!ret)
++		ret = rtc_valid_tm(&now);
++	if (ret)
++		return ret;
++
++	return rtc_tm_to_time64(&target) <= rtc_tm_to_time64(&now) ? -EBUSY : 0;
++}
++
++static const struct dev_pm_ops efi_rtc_pm = {
++	.suspend_late = efi_rtc_suspend_late,
++};
++
+ static struct platform_driver efi_rtc_driver = {
+ 	.driver = {
+ 		.name = "rtc-efi",
++		.pm = pm_sleep_ptr(&efi_rtc_pm),
+ 	},
+ };
+ 
+diff --git a/include/linux/orion-rtc.h b/include/linux/orion-rtc.h
+new file mode 100644
+index 000000000000..90b2cd1a7619
+--- /dev/null
++++ b/include/linux/orion-rtc.h
+@@ -0,0 +1,20 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _LINUX_ORION_RTC_H
++#define _LINUX_ORION_RTC_H
++
++#ifdef CONFIG_ACPI_ORION_RTC
++bool orion_rtc_paired(void);
++void orion_rtc_event(void *handle, int irq);
++extern u32 orion_rtc_table;
++void orion_rtc_init(void);
++int orion_rtc_lock(void);
++int orion_rtc_unlock(void);
++#else
++static inline bool orion_rtc_paired(void) { return false; }
++static inline void orion_rtc_event(void *handle, int irq) {}
++static inline void orion_rtc_init(void) {}
++static inline int orion_rtc_lock(void) { return 0; }
++static inline int orion_rtc_unlock(void) { return 0; }
++#endif
++
++#endif
+diff --git a/include/linux/rtc.h b/include/linux/rtc.h
+index 116ac3cd5d54..a83ce79c013e 100644
+--- a/include/linux/rtc.h
++++ b/include/linux/rtc.h
+@@ -84,6 +84,7 @@ struct rtc_timer {
+ /* flags */
+ #define RTC_DEV_BUSY 0
+ #define RTC_NO_CDEV  1
++#define RTC_CHECK_ALARM_DISABLE 2 /* Keep failed AIE removal retryable */
+ 
+ struct rtc_device {
+ 	struct device dev;
+diff --git a/kernel/time/alarmtimer.c b/kernel/time/alarmtimer.c
+index 525df334b15a..88ea7bdeab6d 100644
+--- a/kernel/time/alarmtimer.c
++++ b/kernel/time/alarmtimer.c
+@@ -238,15 +238,19 @@ static int alarmtimer_suspend(struct device *dev)
+ 	for (i = 0; i < ALARM_NUMTYPE; i++) {
+ 		struct alarm_base *base = &alarm_bases[i];
+ 		struct timerqueue_node *next;
++		ktime_t next_expires;
+ 		ktime_t delta;
+ 
+-		scoped_guard(spinlock_irqsave, &base->lock)
++		scoped_guard(spinlock_irqsave, &base->lock) {
+ 			next = timerqueue_getnext(&base->timerqueue);
++			if (next)
++				next_expires = next->expires;
++		}
+ 		if (!next)
+ 			continue;
+-		delta = ktime_sub(next->expires, base->get_ktime());
++		delta = ktime_sub(next_expires, base->get_ktime());
+ 		if (!min || (delta < min)) {
+-			expires = next->expires;
++			expires = next_expires;
+ 			min = delta;
+ 			type = i;
+ 		}
+@@ -263,7 +267,11 @@ static int alarmtimer_suspend(struct device *dev)
+ 
+ 	/* Setup an rtc timer to fire that far in the future */
+ 	rtc_timer_cancel(rtc, &rtctimer);
+-	rtc_read_time(rtc, &tm);
++	ret = rtc_read_time(rtc, &tm);
++	if (ret < 0) {
++		pm_wakeup_event(dev, MSEC_PER_SEC);
++		return ret;
++	}
+ 	now = rtc_tm_to_ktime(tm);
+ 
+ 	/*
