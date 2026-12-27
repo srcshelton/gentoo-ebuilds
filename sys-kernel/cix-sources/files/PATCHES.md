@@ -536,7 +536,10 @@ ACE-Lite signalling separately when the GPU supports it.
 
 On 6.18 and 7.4, heap growth returns the chunk allocated by that request,
 GPU fault messages omit physical addresses, and engine time accounting
-avoids overflow during conversion to nanoseconds. On 7.4 the optional
+avoids overflow during conversion to nanoseconds. On Sky1, Panthor
+disables system cache allocation before powering up the GPU L2 cache.
+This keeps shared buffers accessible to display clients outside the
+system cache without changing GPU page attributes. On 7.4 the optional
 shader mask can be absent when NVMEM support is disabled.
 
 <details>
@@ -559,6 +562,8 @@ shader mask can be absent when NVMEM support is disabled.
 | 6.18 | `6.18.x/90213-drm-panthor-avoid-engine-time-overflow.patch` | — |
 | 7.4 | `7.4.x/90213-drm-panthor-avoid-engine-time-overflow.patch` | — |
 | 7.4 | `7.4.x/90214-drm-panthor-allow-absent-nvmem-provider.patch` | — |
+| 6.18 | `6.18.x/90215-drm-panthor-avoid-sky1-system-cache-allocation.patch` | — |
+| 7.4 | `7.4.x/90215-drm-panthor-avoid-sky1-system-cache-allocation.patch` | — |
 
 </details>
 

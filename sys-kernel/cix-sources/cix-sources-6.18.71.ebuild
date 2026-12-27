@@ -580,6 +580,7 @@ src_prepare() {
 	eapply "${FILESDIR}"/6.18.x/90211-drm-panthor-return-the-allocated-heap-chunk.patch || die
 	eapply "${FILESDIR}"/6.18.x/90212-drm-panthor-omit-global-fault-addresses.patch || die
 	eapply "${FILESDIR}"/6.18.x/90213-drm-panthor-avoid-engine-time-overflow.patch || die
+	eapply "${FILESDIR}"/6.18.x/90215-drm-panthor-avoid-sky1-system-cache-allocation.patch || die
 	eapply "${FILESDIR}"/90219-arm64-add-orion-o6-hifi5-ownership-policy.patch || die
 	eapply "${FILESDIR}"/6.18.x/90220-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch || die
 	eapply "${FILESDIR}"/6.18.x/90221-arm64-preserve-orion-hifi5-aperture-compatibly.patch || die

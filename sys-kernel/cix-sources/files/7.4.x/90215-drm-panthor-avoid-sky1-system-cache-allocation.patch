@@ -1,0 +1,112 @@
+From a42a627bf651c5dc7d3f998d721e79035b2be484 Mon Sep 17 00:00:00 2001
+From: Cunyuan Liu <cunyuan.liu@cixtech.com>
+Date: Fri, 18 Dec 2026 19:32:42 +0800
+Subject: drm/panthor: Support disabling system cache allocation
+
+On some SoCs, the display controller or other devices cannot access the
+system-level cache (SLC). When the GPU renders into buffers shared with
+these devices, GPU accesses must not allocate into the SLC, while still
+using the GPU L2 cache.
+
+Add a sysc_never_alloc flag to struct panthor_soc_data. SYSC_ALLOC
+registers are available from GPU architecture 11.0.3 onwards; since this
+implementation configures them before L2 power-on in
+panthor_gpu_l2_power_on(), it currently supports architecture 11.0.3 to
+13.x. When sysc_never_alloc is set, program all SYSC_ALLOC registers
+to NEVER_ALLOC for both reads and writes.
+
+Signed-off-by: Cunyuan Liu <cunyuan.liu@cixtech.com>
+Reviewed-by: Liviu Dudau <liviu.dudau@arm.com>
+Signed-off-by: Liviu Dudau <liviu.dudau@arm.com>
+Link: https://patch.msgid.link/20261218113245.3008548-3-cunyuan.liu@cixtech.com
+
+Backport the allocation policy and architecture bounds for the existing
+Sky1 ACPI and legacy DT match. Replace the private PBHA override and
+per-ID mix. Keep the existing SCMI provider and reset ownership.
+
+Sky1 selection from Cunyuan Liu, drm/panthor: Add CIX Sky1 compatible
+https://gitlab.freedesktop.org/drm/misc/kernel/-/commit/7c574167bebff538964ab7907acdafc4ba903a1c
+Upstream: https://gitlab.freedesktop.org/drm/misc/kernel/-/commit/a42a627bf651c5dc7d3f998d721e79035b2be484
+
+diff --git a/drivers/gpu/drm/panthor/panthor_gpu.c b/drivers/gpu/drm/panthor/panthor_gpu.c
+index 4c1d45e7af13..0c223c4431af 100644
+--- a/drivers/gpu/drm/panthor/panthor_gpu.c
++++ b/drivers/gpu/drm/panthor/panthor_gpu.c
+@@ -13,6 +13,7 @@
+ #include <linux/iopoll.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
++#include <linux/wordpart.h>
+ 
+ #include <drm/drm_drv.h>
+ #include <drm/drm_managed.h>
+@@ -58,6 +59,27 @@ struct panthor_gpu {
+ #define GPU_POWER_INTERRUPTS_MASK	\
+ 	(GPU_IRQ_POWER_CHANGED | GPU_IRQ_POWER_CHANGED_ALL)
+ 
++/* MMHUB clients cannot snoop the system cache. Keep the GPU L2 enabled. */
++static void panthor_gpu_sysc_alloc_set(struct panthor_device *ptdev)
++{
++	u32 id = ptdev->gpu_info.gpu_id;
++	u32 major = GPU_ARCH_MAJOR(id);
++	u32 val = REPEAT_BYTE_U32(GPU_SYSC_ALLOC_POLICY(GPU_SYSC_ALLOC_NEVER_ALLOC,
++							GPU_SYSC_ALLOC_NEVER_ALLOC));
++	unsigned int i;
++
++	if (!panthor_is_cix_sky1(ptdev))
++		return;
++
++	/* SYSC_ALLOC exists from 11.0.3. L2 power-on changes at 14. */
++	if (major < 11 || major >= 14 ||
++	    (major == 11 && !GPU_ARCH_MINOR(id) && GPU_ARCH_REV(id) < 3))
++		return;
++
++	for (i = 0; i < GPU_SYSC_ALLOC_COUNT; i++)
++		gpu_write(ptdev->gpu->iomem, GPU_SYSC_ALLOC(i), val);
++}
++
+ static void panthor_gpu_coherency_set(struct panthor_device *ptdev)
+ {
+ 	u32 protocol = ptdev->gpu_info.selected_coherency;
+@@ -345,18 +367,7 @@ int panthor_gpu_l2_power_on(struct panthor_device *ptdev)
+ 	/* Set the desired coherency mode and L2 config before the power up of L2 */
+ 	panthor_gpu_coherency_set(ptdev);
+ 	panthor_gpu_l2_config_set(ptdev);
+-
+-	if (panthor_is_cix_sky1(ptdev)) {
+-		gpu_write(ptdev->iomem, GPU_SYSC_PBHA_OVERRIDE(3), 0x22000000);
+-		gpu_write(ptdev->iomem, GPU_SYSC_ALLOC(0), 0x00230000);
+-		gpu_write(ptdev->iomem, GPU_SYSC_ALLOC(1), 0x00000023);
+-		gpu_write(ptdev->iomem, GPU_SYSC_ALLOC(2), 0x00000000);
+-		gpu_write(ptdev->iomem, GPU_SYSC_ALLOC(3), 0x00000000);
+-		gpu_write(ptdev->iomem, GPU_SYSC_ALLOC(4), 0x00523222);
+-		gpu_write(ptdev->iomem, GPU_SYSC_ALLOC(5), 0x00523200);
+-		gpu_write(ptdev->iomem, GPU_SYSC_ALLOC(6), 0x00000022);
+-		gpu_write(ptdev->iomem, GPU_SYSC_ALLOC(7), 0x00000032);
+-	}
++	panthor_gpu_sysc_alloc_set(ptdev);
+ 
+ 	return panthor_gpu_power_on(ptdev, L2, 1, 20000);
+ }
+diff --git a/drivers/gpu/drm/panthor/panthor_gpu_regs.h b/drivers/gpu/drm/panthor/panthor_gpu_regs.h
+index bd88a064786c..11967d78d7c2 100644
+--- a/drivers/gpu/drm/panthor/panthor_gpu_regs.h
++++ b/drivers/gpu/drm/panthor/panthor_gpu_regs.h
+@@ -114,9 +114,15 @@
+ #define GPU_COHERENCY_PROTOCOL				0x304
+ #define   GPU_COHERENCY_ACE_LITE			0
+ #define   GPU_COHERENCY_ACE				1
++#define   GPU_COHERENCY_NONE				31
+ 
+-#define GPU_SYSC_PBHA_OVERRIDE(n)			(0x320 + ((n) * 4))
++#define GPU_SYSC_ALLOC_COUNT				8
+ #define GPU_SYSC_ALLOC(n)				(0x340 + ((n) * 4))
+-#define   GPU_COHERENCY_NONE				31
++#define   GPU_SYSC_ALLOC_READ_POLICY			GENMASK(3, 0)
++#define   GPU_SYSC_ALLOC_WRITE_POLICY			GENMASK(7, 4)
++#define   GPU_SYSC_ALLOC_POLICY(read, write) \
++	(FIELD_PREP(GPU_SYSC_ALLOC_READ_POLICY, (read)) | \
++	 FIELD_PREP(GPU_SYSC_ALLOC_WRITE_POLICY, (write)))
++#define   GPU_SYSC_ALLOC_NEVER_ALLOC			2
+ 
+ #endif /* __PANTHOR_GPU_REGS_H__ */
