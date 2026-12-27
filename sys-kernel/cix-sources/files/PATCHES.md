@@ -542,6 +542,11 @@ This keeps shared buffers accessible to display clients outside the
 system cache without changing GPU page attributes. On 7.4 the optional
 shader mask can be absent when NVMEM support is disabled.
 
+Linux 7.4 rejects DMA-BUF export of buffers created with
+`DRM_PANTHOR_BO_WB_MMAP`. Use ordinary allocations for shared buffers.
+Write-back mappings remain available for private buffers. Linux 6.18
+does not expose this flag.
+
 <details>
 <summary>Patch files and applicability</summary>
 
@@ -564,6 +569,7 @@ shader mask can be absent when NVMEM support is disabled.
 | 7.4 | `7.4.x/90214-drm-panthor-allow-absent-nvmem-provider.patch` | — |
 | 6.18 | `6.18.x/90215-drm-panthor-avoid-sky1-system-cache-allocation.patch` | — |
 | 7.4 | `7.4.x/90215-drm-panthor-avoid-sky1-system-cache-allocation.patch` | — |
+| 7.4 | `7.4.x/90216-drm-panthor-keep-write-back-mappings-private.patch` | — |
 
 </details>
 
