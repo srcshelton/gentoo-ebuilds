@@ -15,8 +15,12 @@ controller=cdns3
 [[ $(uname -s) == Linux && $(uname -m) == aarch64 ]] || fail 'native Linux aarch64 required'
 [[ -z ${CROSS_COMPILE:-}${LLVM:-}${KCFLAGS:-}${KCPPFLAGS:-}${KBUILD_MODPOST_WARN:-} ]] ||
 	fail 'unset cross-compiler, LLVM, extra flags and modpost overrides'
-jobs=${CIX_USB_JOBS:-2}
-[[ $jobs =~ ^[1-4]$ ]] || fail 'CIX_USB_JOBS must be between 1 and 4'
+if [[ ${GITHUB_ACTIONS:-} == true && ${ACT:-} != true && -z ${CIX_USB_JOBS:-} ]]; then
+	jobs=$(nproc)
+else
+	jobs=${CIX_USB_JOBS:-2}
+	[[ $jobs =~ ^[1-4]$ ]] || fail 'CIX_USB_JOBS must be between 1 and 4'
+fi
 for tool in gcc ld ar nm readelf make python3 curl patch sha256sum sha512sum b2sum flex bison bc; do
 	command -v "$tool" >/dev/null || fail "missing tool: $tool"
 done
@@ -187,7 +191,7 @@ CONFIG_WERROR=y
 # CONFIG_TRACING is not set
 CONFIG
 	fi
-	kmake=(make -C "$source_dir" O="$build" ARCH=arm64 CC=gcc HOSTCC=gcc LD=ld HOSTLD=ld AR=ar NM=nm OBJCOPY=objcopy OBJDUMP=objdump READELF=readelf STRIP=strip)
+	kmake=(make -j"$jobs" -C "$source_dir" O="$build" ARCH=arm64 CC=gcc HOSTCC=gcc LD=ld HOSTLD=ld AR=ar NM=nm OBJCOPY=objcopy OBJDUMP=objdump READELF=readelf STRIP=strip)
 	{
 		set -x
 		KCONFIG_ALLCONFIG="$result/requested.config" "${kmake[@]}" allnoconfig
@@ -226,8 +230,8 @@ PY
 	[[ $gadget != m ]] || targets+=(drivers/usb/gadget/udc/)
 	{
 		set -x
-		"${kmake[@]}" -j"$jobs" prepare modules_prepare
-		"${kmake[@]}" -j"$jobs" W=1 "${targets[@]}"
+		"${kmake[@]}" prepare modules_prepare
+		"${kmake[@]}" W=1 "${targets[@]}"
 	} 2>&1 | tee "$result/build.log"
 	# Inspect outputs chosen by Kconfig/Makefiles, never force the three .o
 	# targets independently (that could hide a missing Kconfig dependency).
@@ -272,7 +276,7 @@ PY
 	fi
 	for object in "${expected[@]}"; do
 		[[ -s $build/$object ]] || fail "omitted object: $object"
-		readelf -h "$build/$object" | grep -q 'Machine:.*AArch64' || fail "not ARM64: $object"
+		readelf -h "$build/$object" | grep 'Machine:.*AArch64' >/dev/null || fail "not ARM64: $object"
 		(cd "$build"; sha256sum "$object") >> "$result/objects.sha256"
 	done
 	if [[ $controller == cdns3 ]]; then
@@ -301,8 +305,8 @@ PYMEM
 	fi
 	# These global definitions are inside CONFIG_PM_SLEEP; require actual
 	# resume code as well as the containing translation units.
-	nm --defined-only "$build/drivers/usb/cdns3/core.o" | grep -q ' T cdns_resume$' || fail 'cdns_resume omitted'
-	nm --defined-only "$build/drivers/usb/cdns3/drd.o" | grep -q ' T cdns_power_is_lost$' || fail 'marker reader omitted'
+	nm --defined-only "$build/drivers/usb/cdns3/core.o" | grep ' T cdns_resume$' >/dev/null || fail 'cdns_resume omitted'
+	nm --defined-only "$build/drivers/usb/cdns3/drd.o" | grep ' T cdns_power_is_lost$' >/dev/null || fail 'marker reader omitted'
 	# Check subsystem-local symbol closure against real compiled definitions.
 	# Generic kernel APIs still require a complete kernel's export table;
 	# this check deliberately does not manufacture one or downgrade modpost.
