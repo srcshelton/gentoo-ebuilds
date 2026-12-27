@@ -553,7 +553,10 @@ On the Orion O6, Linux 7.4 with 4 KiB pages and Panthor 1.9 passed
 headless rendering, NV12 and P010 uploads, Rusticl OpenCL 3.0 numerical
 tests and PanVK Vulkan 1.4 compute with Mesa 26.3.2 and the upstream
 Mali arch12.8 firmware. These checks did not exercise protected content,
-display scanout or direct VPU buffer import.
+display scanout or direct VPU buffer import. A separate O6 test on
+7.4 with 4 KiB pages shared MVX DMA-BUFs with Panthor. Full and cropped
+readbacks matched for 12 NV12 and 12 P010 frames, including reused
+slots. The trace accounted for all buffer attachments and detachments.
 
 When interpreting GPU clocks on this O6, the ACPI name `gpu_clk_core`
 selects SCMI clock 31 (`gpu_top`). Clock 32 (`gpu_core`) is named
@@ -833,6 +836,12 @@ component lengths on one page-rounded DMA-BUF. Both offsets are zero.
 The driver checks the shared mapping and places UV after the full Y plane.
 This convention does not apply to NV12M.
 
+On 6.18.71 the O6 VA client queued four raw capture buffers before
+STOP. The decoder requires eight before videobuf2 starts that queue,
+so the trial did not establish whether the packed import works. On
+7.4 this startup threshold is zero. The firmware's minimum pool size
+still applies.
+
 Check the returned format, pitches, buffer count and sizes after every
 source change. If streaming with sufficient compatible buffers, resume
 with DEC_CMD_START. Otherwise restart CAPTURE with a new pool.
@@ -852,6 +861,13 @@ buffers using their original layout through V4L2_BUF_FLAG_LAST. The
 marker may be empty. A source-change event can precede old pictures.
 Release callbacks may return old slots during the drain. Reconfigure
 incompatible layouts with STREAMOFF and a new CAPTURE pool.
+
+On O6, the 6.18.71 tests with 4 KiB pages drained 896×480 H.264 through
+an empty LAST before allocating a new 1366×768 pool. Eight 7680×4320
+Main10 frames matched software P010 references. The separate 64 KiB
+tests covered 848-wide YUV420 and 854-wide M010. Encoder checks covered
+STOP before firmware readiness, empty input, restart and delayed
+CAPTURE with a preserved picture timestamp.
 
 <details>
 <summary>Patch files and applicability</summary>
