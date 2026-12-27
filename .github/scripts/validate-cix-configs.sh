@@ -76,6 +76,8 @@ fi
 if [[ ${ACT:-} == true || ${GITHUB_ACTIONS:-} != true ]]; then
 	((jobs <= 4)) || jobs=4
 fi
+# Kconfig builds host utilities in every fresh output directory too.
+export MAKEFLAGS="${MAKEFLAGS:-} -j${jobs}"
 printf 'Validating Linux %s (%s), make -j%s\n' "${kernel_line}" "${shard}" "${jobs}"
 
 run_kconfig_target() {
@@ -1828,7 +1830,7 @@ elif [[ ${kernel_line} == 7.4 ]]; then
 	done < <(find "${context_analysis_dirs[@]/#/${source_dir}/}" \
 		-type f -name '*.c' -print0)
 	make -s -C "${source_dir}" O="${build_dir}" ARCH=arm64 \
-		LLVM="${context_analysis_llvm}" -j1 prepare modules_prepare
+		LLVM="${context_analysis_llvm}" -j"${jobs}" prepare modules_prepare
 	context_analysis_log=${build_dir}/context-analysis.log
 	# Keep an include stack from one compiler from splitting a diagnostic
 	# from another. The check below attributes each warning by source path.
