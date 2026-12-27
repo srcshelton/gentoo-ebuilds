@@ -1,0 +1,349 @@
+media: cix: validate component-sized views of one NV12 DMA-BUF
+
+The CIX VA-API 2.0.0 backend uses legacy NV12(2) descriptors with
+component lengths. Its SurfacePool builds image offsets by summing
+the preceding sizes. The O6 trace stopped before QBUF with lengths
+430080/215040 on a 647168-byte object and both data offsets zero.
+
+Only accept this convention on compatible linear decoder capture.
+Verify the shared object and the actual DMA segments used for the
+firmware mapping. Keep both component lengths intact and recheck
+the addresses and geometry when submitting a pending buffer.
+
+--- a/drivers/media/platform/cix/if/mvx_buffer.c
++++ b/drivers/media/platform/cix/if/mvx_buffer.c
+@@ -614,8 +614,20 @@
+                            const unsigned int *size)
+ {
+     u64 offset = 0;
++    unsigned int limit = buf->planes[0].length;
+     unsigned int i;
+ 
++    if (buf->packed_nv12_bytes) {
++        if (!buf->is_contiguous || buf->single_buffer || nplanes != 2 ||
++            buf->dir != MVX_DIR_OUTPUT || buf->format != MVX_FORMAT_YUV420_NV12 ||
++            size[0] != buf->planes[0].length || size[1] != buf->planes[1].length ||
++            (u64)size[0] + size[1] != buf->packed_nv12_bytes ||
++            !mvx_buffer_va(buf, 0) ||
++            (u64)mvx_buffer_va(buf, 0) + buf->packed_nv12_bytes > (1ULL << 32))
++            return false;
++        limit = buf->packed_nv12_bytes;
++    }
++
+     if (!nplanes || buf->nplanes != nplanes || nplanes > MVX_BUFFER_NPLANES)
+         return false;
+     for (i = 0; i < nplanes; i++) {
+@@ -628,7 +640,7 @@
+             if ((u64)mvx_buffer_va(buf, 0) + offset != mvx_buffer_va(buf, i))
+                 return false;
+             offset += size[i];
+-            if (offset > buf->planes[0].length || offset > mvx_buffer_size(buf, 0))
++            if (offset > limit || offset > mvx_buffer_size(buf, 0))
+                 return false;
+         }
+     }
+--- a/drivers/media/platform/cix/if/mvx_buffer.h
++++ b/drivers/media/platform/cix/if/mvx_buffer.h
+@@ -198,6 +198,8 @@
+     uint8_t src_transform;
+     uint16_t bitstream_remaining_kb;
+     bool is_contiguous;
++    /* Verified span of two component-sized views of one NV12 object. */
++    unsigned int packed_nv12_bytes;
+     /* Only planes[0] owns pages. Component lengths stay fixed until free. */
+     bool single_buffer;
+     bool drain_only; /* Returned reference without a new-layout QBUF. */
+--- a/drivers/media/platform/cix/if/mvx_buffer_test.c
++++ b/drivers/media/platform/cix/if/mvx_buffer_test.c
+@@ -2,6 +2,7 @@
+ 
+ #include <kunit/test.h>
+ #include <linux/module.h>
++#include <linux/dma-buf.h>
+ 
+ #include "mvx_buffer.h"
+ #include "mvx_ext_if.h"
+@@ -437,6 +438,132 @@
+ 			V4L2_PIX_FMT_P010M);
+ }
+ 
++static void *mvx_test_cookie(struct vb2_buffer *vb, void *priv)
++{
++	return priv;
++}
++
++/* O6, CIX VA 2.0.0: one shared object, two component lengths.
++ * Use synthetic DMA segments only. No DMA or firmware is needed.
++ */
++static void mvx_packed_nv12_test(struct kunit *test)
++{
++	static const struct vb2_mem_ops ops = { .cookie = mvx_test_cookie };
++	struct mvx_v4l2_session *v = kunit_kzalloc(test, sizeof(*v), GFP_KERNEL);
++	struct mvx_v4l2_buffer *b = kunit_kzalloc(test, sizeof(*b), GFP_KERNEL);
++	struct dma_buf *objects = kunit_kcalloc(test, 2, sizeof(*objects), GFP_KERNEL);
++	struct scatterlist sg[2];
++	struct sg_table sgt = { .sgl = sg, .nents = 2, .orig_nents = 2 };
++	struct v4l2_plane planes[2] = { { .length = 430080 }, { .length = 215040 } };
++	struct v4l2_buffer request = {
++		.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, .memory = V4L2_MEMORY_DMABUF,
++		.length = 2, .m.planes = planes,
++	};
++	struct mvx_session_port *p;
++	struct mvx_v4l2_port *vp;
++	struct vb2_buffer *vb;
++	struct mvx_buffer *buf;
++	unsigned int i;
++
++	KUNIT_ASSERT_NOT_NULL(test, v);
++	KUNIT_ASSERT_NOT_NULL(test, b);
++	KUNIT_ASSERT_NOT_NULL(test, objects);
++	p = &v->session.port[MVX_DIR_OUTPUT];
++	vp = &v->port[MVX_DIR_OUTPUT];
++	vp->vsession = v;
++	vp->port = p;
++	vp->vb2_queue.drv_priv = vp;
++	vp->vb2_queue.mem_ops = &ops;
++	vb = to_vb2_buf(b);
++	vb->vb2_queue = &vp->vb2_queue;
++	vb->memory = request.memory;
++	vb->type = request.type;
++	buf = &b->buf;
++	buf->dir = MVX_DIR_OUTPUT;
++	p->format = p->pool.format = buf->format = MVX_FORMAT_YUV420_NV12;
++	p->pixelformat = p->pool.pixelformat = V4L2_PIX_FMT_NV12;
++	p->width = p->pool.width = 896;
++	p->height = p->pool.height = 480;
++	p->buffer_allocated = 32;
++	p->buffer_min = 4;
++	p->nplanes = p->pool.nplanes = vb->num_planes = buf->nplanes = 2;
++	objects[0].size = PAGE_ALIGN(645120);
++	sg_init_table(sg, 2);
++	sg_dma_address(&sg[0]) = PAGE_SIZE;
++	sg_dma_len(&sg[0]) = PAGE_SIZE;
++	sg_dma_address(&sg[1]) = 4 * PAGE_SIZE;
++	sg_dma_len(&sg[1]) = objects[0].size - PAGE_SIZE;
++
++	for (i = 0; i < 2; i++) {
++		struct mvx_mmu_pages *pg = kunit_kzalloc(test, sizeof(*pg), GFP_KERNEL);
++
++		KUNIT_ASSERT_NOT_NULL(test, pg);
++		pg->count = objects[0].size / MVE_PAGE_SIZE;
++		pg->va = 0x70000000 + (i ? 430080 : 0);
++		buf->planes[i].pages = pg;
++		vb->planes[i].mem_priv = &sgt;
++		vb->planes[i].dbuf = objects;
++		vb->planes[i].m.fd = 10 + i; /* dup() of the same object */
++		p->size[i] = p->pool.size[i] = vb->planes[i].length = planes[i].length;
++		p->stride[i] = p->pool.stride[i] = 896;
++	}
++	b->component_request = mvx_component_request(&request);
++	KUNIT_ASSERT_TRUE(test, b->component_request);
++	KUNIT_ASSERT_EQ(test, mvx_v4l2_buffer_set(b, vb), 0);
++	KUNIT_EXPECT_TRUE(test, mvx_buffer_fits_frame(buf, 2, p->size));
++	KUNIT_EXPECT_EQ(test, mvx_buffer_va(buf, 1), 0x70000000U + 430080);
++	KUNIT_ASSERT_EQ(test, mvx_buffer_frame_set(buf, p->format, 896, 480,
++						  p->stride, p->size, false), 0);
++	KUNIT_EXPECT_EQ(test, mvx_v4l2_buffer_update(b), VB2_BUF_STATE_DONE);
++	KUNIT_EXPECT_EQ(test, vb->planes[0].bytesused, 430080);
++	KUNIT_EXPECT_EQ(test, vb->planes[1].bytesused, 215040);
++
++	buf->planes[1].pages->va++;
++	KUNIT_EXPECT_FALSE(test, mvx_buffer_fits_frame(buf, 2, p->size));
++	buf->planes[1].pages->va--;
++	p->size[1]--;
++	KUNIT_EXPECT_FALSE(test, mvx_buffer_fits_frame(buf, 2, p->size));
++	p->size[1]++;
++	planes[1].data_offset = 1;
++	b->component_request = mvx_component_request(&request);
++	KUNIT_EXPECT_FALSE(test, b->component_request);
++	KUNIT_ASSERT_EQ(test, mvx_v4l2_buffer_set(b, vb), 0);
++	KUNIT_EXPECT_FALSE(test, mvx_buffer_fits_frame(buf, 2, p->size));
++	planes[1].data_offset = 0;
++	b->component_request = mvx_component_request(&request);
++	objects[0].size = 645119;
++	KUNIT_ASSERT_EQ(test, mvx_v4l2_buffer_set(b, vb), 0);
++	KUNIT_EXPECT_FALSE(test, mvx_buffer_fits_frame(buf, 2, p->size));
++	objects[0].size = PAGE_ALIGN(645120);
++	sg_dma_len(&sg[1]) -= PAGE_SIZE;
++	KUNIT_ASSERT_EQ(test, mvx_v4l2_buffer_set(b, vb), 0);
++	KUNIT_EXPECT_FALSE(test, mvx_buffer_fits_frame(buf, 2, p->size));
++	sg_dma_len(&sg[1]) += PAGE_SIZE;
++	sg_dma_address(&sg[1])++;
++	KUNIT_ASSERT_EQ(test, mvx_v4l2_buffer_set(b, vb), 0);
++	KUNIT_EXPECT_FALSE(test, mvx_buffer_fits_frame(buf, 2, p->size));
++	sg_dma_address(&sg[1])--;
++	buf->planes[0].pages->count = 1;
++	vb->planes[0].bytesused = 0;
++	KUNIT_ASSERT_EQ(test, mvx_v4l2_buffer_set(b, vb), 0);
++	KUNIT_EXPECT_FALSE(test, mvx_buffer_fits_frame(buf, 2, p->size));
++	buf->planes[0].pages->count = objects[0].size / MVE_PAGE_SIZE;
++	p->stride[1]++;
++	KUNIT_ASSERT_EQ(test, mvx_v4l2_buffer_set(b, vb), 0);
++	KUNIT_EXPECT_FALSE(test, mvx_buffer_fits_frame(buf, 2, p->size));
++	p->stride[1]--;
++	vb->planes[1].length++;
++	KUNIT_ASSERT_EQ(test, mvx_v4l2_buffer_set(b, vb), 0);
++	KUNIT_EXPECT_FALSE(test, mvx_buffer_fits_frame(buf, 2, p->size));
++	vb->planes[1].length--;
++	KUNIT_ASSERT_EQ(test, mvx_v4l2_buffer_set(b, vb), 0);
++	KUNIT_EXPECT_TRUE(test, mvx_buffer_fits_frame(buf, 2, p->size));
++	vb->planes[1].dbuf = objects + 1;
++	KUNIT_ASSERT_EQ(test, mvx_v4l2_buffer_set(b, vb), 0);
++	KUNIT_EXPECT_FALSE(test, buf->is_contiguous);
++	KUNIT_EXPECT_EQ(test, buf->packed_nv12_bytes, 0);
++}
++
+ static void mvx_single_buffer_test(struct kunit *test)
+ {
+ 	struct mvx_v4l2_session *v = kunit_kzalloc(test, sizeof(*v), GFP_KERNEL);
+@@ -920,6 +1047,7 @@
+ 	KUNIT_CASE(mvx_buffer_filled_bounds_test),
+ 	KUNIT_CASE(mvx_layout_test),
+ 	KUNIT_CASE(mvx_capture_test),
++	KUNIT_CASE(mvx_packed_nv12_test),
+ 	KUNIT_CASE(mvx_vp8_test),
+ 	KUNIT_CASE(mvx_selection_test),
+ 	KUNIT_CASE(mvx_buffer_budget_test),
+--- a/drivers/media/platform/cix/if/mvx_session.c
++++ b/drivers/media/platform/cix/if/mvx_session.c
+@@ -2587,7 +2587,11 @@
+     /* A release callback may have skipped new-layout preparation.
+      * Even a subsequent metadata change cannot authorize that slot.
+      */
+-    if (buf->drain_only) {
++    if (buf->drain_only || (buf->packed_nv12_bytes &&
++        (!mvx_capture_compatible(port) || port->pixelformat != V4L2_PIX_FMT_NV12 ||
++         session->seamless_target.seamless_mode ||
++         (buf->flags & (MVX_BUFFER_FRAME_FLAG_ROTATION_MASK |
++                        MVX_BUFFER_FRAME_FLAG_SCALING_MASK))))) {
+         buf->flags |= MVX_BUFFER_FRAME_NEED_REALLOC;
+         return -EAGAIN;
+     }
+--- a/drivers/media/platform/cix/if/v4l2/mvx_v4l2_buffer.c
++++ b/drivers/media/platform/cix/if/v4l2/mvx_v4l2_buffer.c
+@@ -30,6 +30,8 @@
+  */
+ 
+ #include <linux/debugfs.h>
++#include <linux/dma-buf.h>
++#include <media/videobuf2-dma-sg.h>
+ #include <linux/overflow.h>
+ #include <linux/version.h>
+ #include <linux/time.h>
+@@ -328,6 +330,57 @@
+            pixelformat == V4L2_PIX_FMT_P010;
+ }
+ 
++/* CIX VA 2.0.0 describes packed NV12 with component lengths and two
++ * references to the same object. Its UV offset is the full luma size.
++ * Check the DMA segments themselves: the MMU page count rounds up.
++ */
++static unsigned int packed_nv12_span(struct mvx_v4l2_buffer *vbuf,
++                     const struct mvx_session_port *port)
++{
++    struct vb2_buffer *vb = to_vb2_buf(vbuf);
++    struct mvx_buffer *buf = &vbuf->buf;
++    struct sg_table *sgt;
++    struct scatterlist *sg;
++    unsigned int total, i;
++    size_t remaining;
++
++    if (!vbuf->component_request || !buf->is_contiguous ||
++        buf->dir != MVX_DIR_OUTPUT || vb->num_planes != 2 ||
++        port->pixelformat != V4L2_PIX_FMT_NV12 ||
++        port->format != MVX_FORMAT_YUV420_NV12 || port->single_buffer ||
++        port->nplanes != 2 || port->interlaced || !mvx_capture_compatible(port) ||
++        !port->width || port->width > port->stride[0] || port->stride[0] != port->stride[1] ||
++        (u64)port->stride[0] * port->height != port->size[0] ||
++        (u64)port->size[1] * 2 != port->size[0] ||
++        check_add_overflow(port->size[0], port->size[1], &total))
++        return 0;
++
++    for (i = 0; i < 2; i++)
++        if (vb->planes[i].data_offset || vb->planes[i].length != port->size[i] ||
++            !buf->planes[i].pages || buf->planes[i].pages->offset)
++            return 0;
++
++    /* Only plane zero is mapped into the firmware MMU. Do not infer
++     * coverage from the second attachment or page-rounded capacity.
++     */
++    remaining = PAGE_ALIGN((u64)total);
++    if (!total || remaining != vb->planes[0].dbuf->size ||
++        remaining != mvx_buffer_size(buf, 0))
++        return 0;
++    sgt = vb2_dma_sg_plane_desc(vb, 0);
++    if (!sgt || !sgt->sgl)
++        return 0;
++    for_each_sgtable_dma_sg(sgt, sg, i) {
++        unsigned int len = sg_dma_len(sg);
++
++        if (!len || len > remaining || !IS_ALIGNED(len, PAGE_SIZE) ||
++            !IS_ALIGNED(sg_dma_address(sg), PAGE_SIZE))
++            return 0;
++        remaining -= len;
++    }
++    return remaining ? 0 : total;
++}
++
+ /* The firmware consumes component addresses, but vb2 owns one allocation.
+  * Never move chroma in an existing buffer on a source change.
+  */
+@@ -378,6 +431,7 @@
+     int i;
+     int ret;
+ 
++    mvx_buf->packed_nv12_bytes = 0;
+     if (!mvx_buf->single_buffer &&
+         ((!session->dual_afbc_downscaled && vb2->num_planes != mvx_buf->nplanes) ||
+          (session->dual_afbc_downscaled && vb2->num_planes > mvx_buf->nplanes))) {
+@@ -434,6 +488,8 @@
+ 
+     mvx_buf->is_contiguous =
+         is_contiguous_planes(vport->port->pixelformat, vb2);
++    if (!session->is_encoder)
++        mvx_buf->packed_nv12_bytes = packed_nv12_span(vbuf, vport->port);
+ 
+     ret = update_mvx_flags(mvx_buf, to_vb2_buf(vbuf));
+     if (ret != 0)
+--- a/drivers/media/platform/cix/if/v4l2/mvx_v4l2_buffer.h
++++ b/drivers/media/platform/cix/if/v4l2/mvx_v4l2_buffer.h
+@@ -63,6 +63,7 @@
+ struct mvx_v4l2_buffer {
+     struct vb2_v4l2_buffer vb2_v4l2_buffer;
+     struct mvx_buffer buf;
++    bool component_request;
+     struct dentry *dentry;
+ };
+ 
+@@ -70,6 +71,17 @@
+  * Exported functions
+  ****************************************************************************/
+ 
++/* vb2 ignores CAPTURE data_offset and expands zero DMA-BUF lengths.
++ * Record the original request separately from the reconstructed import.
++ */
++static inline bool mvx_component_request(const struct v4l2_buffer *b)
++{
++    return b->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
++           b->memory == V4L2_MEMORY_DMABUF && b->length == 2 && b->m.planes &&
++           b->m.planes[0].length && b->m.planes[1].length &&
++           !b->m.planes[0].data_offset && !b->m.planes[1].data_offset;
++}
++
+ /**
+  * mvx_v4l2_buffer_construct() - Construct MVX V4L2 buffer object.
+  * @vbuf:    Pointer to MVX V4L2 buffer.
+--- a/drivers/media/platform/cix/if/v4l2/mvx_v4l2_vidioc.c
++++ b/drivers/media/platform/cix/if/v4l2/mvx_v4l2_vidioc.c
+@@ -2011,6 +2011,11 @@
+             buf->flags &= ~MVX_BUFFER_FRAME_FLAG_OSD_MASK;
+         }
+     }
++    if (dir == MVX_DIR_OUTPUT && !vsession->session.is_encoder && vport->q_set) {
++        vb = vb2_get_buffer(&vport->vb2_queue, b->index);
++        if (vb && vb->state == VB2_BUF_STATE_DEQUEUED)
++            vb2_to_mvx_v4l2_buffer(vb)->component_request = mvx_component_request(b);
++    }
+     ret = vb2_qbuf(&vport->vb2_queue, NULL, b);
+     if (ret != 0)
+         MVX_SESSION_VERBOSE(&vsession->session, "v4l2: Queue buffer. vb2_qbuf() failed, dir=%d, ret=%d",

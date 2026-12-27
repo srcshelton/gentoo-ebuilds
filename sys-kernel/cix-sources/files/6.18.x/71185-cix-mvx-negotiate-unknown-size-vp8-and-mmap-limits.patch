@@ -1,0 +1,212 @@
+media: cix: handle provisional dimensions, VP8 and the decoder MMAP budget
+
+Open seeds the ports with 64x64 and zero-sized OUTPUT becomes 2x2.
+Neither is a discovered stream. Preserve TRY_FMT requests until then.
+Leave room for firmware RPC allocations and fragmentation, including
+when userspace extends an MMAP pool. Keep DMA-BUF slot counts independent.
+
+VP8 measurements and proposal by perlowja:
+https://github.com/cixtech/cix_opensource__vpu_driver/issues/5
+Based on Robert Gonciarz's O6N findings and patches (including the
+string fix from EvilOlaf and danste22 on the older kernel):
+https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb293e839ca621c967/media-video/cix-vpu-driver/files
+
+--- a/drivers/media/platform/cix/if/mvx_buffer_test.c
++++ b/drivers/media/platform/cix/if/mvx_buffer_test.c
+@@ -107,12 +107,47 @@
+ 	port->buffer_min = 3;
+ 	mvx_session_update_buffer_count(s, MVX_DIR_OUTPUT);
+ 	KUNIT_EXPECT_EQ(test, port->buffer_max, VIDEO_MAX_FRAME);
++	port->frame_map_known = true;
+ 	port->size[0] = PAGE_SIZE + 1;
++	mvx_session_update_buffer_count(s, MVX_DIR_OUTPUT);
++	KUNIT_EXPECT_EQ(test, port->buffer_max, 3);
+ 	port->size[1] = PAGE_SIZE;
+ 	port->rest_frame_map_size = 12 * PAGE_SIZE;
+ 	mvx_session_update_buffer_count(s, MVX_DIR_OUTPUT);
+-	KUNIT_EXPECT_EQ(test, port->buffer_max, 4);
++	KUNIT_EXPECT_EQ(test, port->buffer_max, 3);
+ 	KUNIT_EXPECT_EQ(test, port->buffer_min, 3);
++	port->size[0] = 7680 * 4320 * 2;
++	port->size[1] = 7680 * 2160 * 2;
++	port->rest_frame_map_size = 16 * (PAGE_ALIGN(port->size[0]) +
++					 PAGE_ALIGN(port->size[1]));
++	mvx_session_update_buffer_count(s, MVX_DIR_OUTPUT);
++	KUNIT_EXPECT_EQ(test, port->buffer_max, 14);
++	port->buffer_min = 15;
++	mvx_session_update_buffer_count(s, MVX_DIR_OUTPUT);
++	KUNIT_EXPECT_EQ(test, port->buffer_max, 15);
++}
++
++static void mvx_sky1_version(struct mvx_client_ops *ops, struct mvx_hw_ver *ver)
++{
++	*ver = (struct mvx_hw_ver){ .id = MVE_v52_v76, .svn_revision = MVE_SVN_4K };
++}
++
++static void mvx_vp8_test(struct kunit *test)
++{
++	struct mvx_client_ops ops = { .get_hw_ver = mvx_sky1_version };
++	struct mvx_session *s = kunit_kzalloc(test, sizeof(*s), GFP_KERNEL);
++	u32 min_w, min_h, w, h, dx, dy;
++
++	KUNIT_ASSERT_NOT_NULL(test, s);
++	s->client_ops = &ops;
++	mvx_session_enum_framesizes(s, false, MVX_FORMAT_VP8, &min_w, &min_h,
++				    &w, &h, &dx, &dy);
++	KUNIT_EXPECT_EQ(test, w, 4096);
++	KUNIT_EXPECT_EQ(test, h, 4096);
++	mvx_session_enum_framesizes(s, true, MVX_FORMAT_VP8, &min_w, &min_h,
++				    &w, &h, &dx, &dy);
++	KUNIT_EXPECT_EQ(test, w, 2048);
++	KUNIT_EXPECT_EQ(test, h, 2048);
+ }
+ 
+ static void mvx_selection_test(struct kunit *test)
+@@ -145,6 +180,15 @@
+ 	KUNIT_EXPECT_EQ(test, pix->height, 480);
+ 	KUNIT_EXPECT_EQ(test, v->session.orig_width, 0);
+ 	KUNIT_EXPECT_EQ(test, v->session.setting_stride[0], 0);
++	/* open() supplies 64x64. S_FMT on a sizeless bitstream clamps to 2. */
++	v->session.orig_width = v->session.orig_height = 64;
++	KUNIT_ASSERT_EQ(test, mvx_v4l2_vidioc_try_fmt_vid_cap(&file, NULL, &f), 0);
++	KUNIT_EXPECT_EQ(test, pix->width, 854);
++	v->session.orig_width = v->session.orig_height = 2;
++	KUNIT_ASSERT_EQ(test, mvx_v4l2_vidioc_try_fmt_vid_cap(&file, NULL, &f), 0);
++	KUNIT_EXPECT_EQ(test, pix->height, 480);
++	KUNIT_EXPECT_EQ(test, v->session.orig_width, 2);
++	v->session.orig_width = v->session.orig_height = 0;
+ 	KUNIT_ASSERT_EQ(test, mvx_v4l2_vidioc_s_fmt_vid_cap(&file, NULL, &f), 0);
+ 	pix->plane_fmt[0].bytesperline = 896;
+ 	KUNIT_ASSERT_EQ(test, mvx_v4l2_vidioc_try_fmt_vid_cap(&file, NULL, &f), 0);
+@@ -213,6 +257,7 @@
+ 	KUNIT_CASE(mvx_buffer_filled_bounds_test),
+ 	KUNIT_CASE(mvx_layout_test),
+ 	KUNIT_CASE(mvx_capture_test),
++	KUNIT_CASE(mvx_vp8_test),
+ 	KUNIT_CASE(mvx_selection_test),
+ 	KUNIT_CASE(mvx_buffer_budget_test),
+ 	{}
+--- a/drivers/media/platform/cix/if/mvx_session.c
++++ b/drivers/media/platform/cix/if/mvx_session.c
+@@ -3157,7 +3157,7 @@
+         /* Before OUTPUT or stream headers supply dimensions, negotiate
+          * the bounded CAPTURE request without changing the session.
+          */
+-        if (session->orig_width && session->orig_height) {
++        if (session->orig_width >= 144 && session->orig_height >= 144) {
+             *width = session->orig_width >> session->port[MVX_DIR_OUTPUT].scaling_shift;
+             *height = session->orig_height >> session->port[MVX_DIR_OUTPUT].scaling_shift;
+         }
+@@ -4552,6 +4552,7 @@
+         }
+         session->fw.next_va_region_outbuf = begin;
+         p->rest_frame_map_size = end - begin > reserved ? end - begin - reserved : 0;
++        p->frame_map_known = true;
+         mutex_unlock(&session->fw.mem_mutex);
+     }
+ 
+@@ -6681,9 +6682,16 @@
+             *max_height = 8192;
+         }
+         break;
++    case MVX_FORMAT_VP8:
++        /* Sky1 decoder only. Do not raise legacy or encoder limits. */
++        if (!is_encoder && hw_ver.id == MVE_v52_v76) {
++            *max_width = 4096;
++            *max_height = 4096;
++            break;
++        }
++        fallthrough;
+     case MVX_FORMAT_H263:
+     case MVX_FORMAT_MPEG4:
+-    case MVX_FORMAT_VP8:
+         *max_width = 2048;
+         *max_height = 2048;
+         break;
+@@ -6819,10 +6827,14 @@
+     for (i = 0; i < port->nplanes; ++i)
+         frame_size += PAGE_ALIGN((u64)port->size[i]);
+     port->buffer_max = VIDEO_MAX_FRAME;
+-    if (frame_size && port->rest_frame_map_size)
+-        port->buffer_max = clamp_t(u64, port->rest_frame_map_size / frame_size,
++    if (frame_size && port->frame_map_known) {
++        u64 frames = port->rest_frame_map_size / frame_size;
++
++        /* Leave two frame slots for RPC allocations and fragmentation. */
++        port->buffer_max = clamp_t(u64, frames > 2 ? frames - 2 : frames,
+                                    max_t(unsigned int, 1, port->buffer_min),
+                                    VIDEO_MAX_FRAME);
++    }
+ }
+ 
+ int mvx_session_switch_out(struct mvx_session *session)
+--- a/drivers/media/platform/cix/if/mvx_session.h
++++ b/drivers/media/platform/cix/if/mvx_session.h
+@@ -148,6 +148,7 @@
+     unsigned int buffer_allocated;
+     unsigned int buffers_in_window;
+     unsigned int rest_frame_map_size;
++    bool frame_map_known;
+     struct list_head buffer_queue;
+     struct list_head buffer_done_queue;
+     bool is_flushing;
+--- a/drivers/media/platform/cix/if/v4l2/mvx_ext_v4l2.c
++++ b/drivers/media/platform/cix/if/v4l2/mvx_ext_v4l2.c
+@@ -37,6 +37,7 @@
+ #include <linux/device.h>
+ #include <linux/err.h>
+ #include <linux/slab.h>
++#include <linux/string.h>
+ #include <linux/videodev2.h>
+ #include <media/v4l2-ctrls.h>
+ #include <media/v4l2-device.h>
+@@ -122,7 +123,7 @@
+                 V4L2_CAP_VIDEO_M2M_MPLANE |
+                 V4L2_CAP_EXT_PIX_FORMAT |
+                 V4L2_CAP_STREAMING;
+-    strncpy(ext->vdev.name, name, sizeof(ext->vdev.name));
++    strscpy(ext->vdev.name, name, sizeof(ext->vdev.name));
+ 
+     video_set_drvdata(&ext->vdev, ext);
+ 
+--- a/drivers/media/platform/cix/if/v4l2/mvx_v4l2_vidioc.c
++++ b/drivers/media/platform/cix/if/v4l2/mvx_v4l2_vidioc.c
+@@ -311,11 +311,16 @@
+         (port->width == 0 || port->height == 0))
+         *buf_cnt = 1;
+ 
+-    /* Limit initial MMAP allocation only, not imported buffer pools. */
+-    if (vport->dir == MVX_DIR_OUTPUT && !*plane_cnt &&
++    /* CREATE_BUFS may extend a pool. Imported slots consume no VA yet. */
++    if (vport->dir == MVX_DIR_OUTPUT && !session->is_encoder &&
+         mvx_is_frame(port->format) && !mvx_is_afbc(port->format) &&
+-        q->memory == VB2_MEMORY_MMAP && port->buffer_max)
+-        *buf_cnt = min_t(unsigned int, *buf_cnt, port->buffer_max);
++        q->memory == VB2_MEMORY_MMAP && port->buffer_max) {
++        unsigned int allocated = *plane_cnt ? port->buffer_allocated : 0;
++
++        if (allocated >= port->buffer_max)
++            return -ENOSPC;
++        *buf_cnt = min(*buf_cnt, port->buffer_max - allocated);
++    }
+ 
+     /*
+      * Chromium requests 2 buffers for OUTPUT queue when decoding VP8, VP9
+@@ -1775,7 +1780,7 @@
+ 
+         ret = vb2_reqbufs(&vport->vb2_queue, b);
+     }
+-    vport->port->buffer_allocated = b->count;
++    vport->port->buffer_allocated = vb2_get_num_buffers(&vport->vb2_queue);
+ unlock_mutex:
+     mutex_unlock(&vsession->mutex);
+ 
+@@ -1809,7 +1814,7 @@
+     vport->q_set = true;
+ 
+     ret = vb2_create_bufs(&vport->vb2_queue, b);
+-    vport->port->buffer_allocated += b->count;
++    vport->port->buffer_allocated = vb2_get_num_buffers(&vport->vb2_queue);
+     MVX_SESSION_INFO(&vsession->session,"count =%d,buffer_allocated=%d",b->count,vport->port->buffer_allocated);
+ unlock_mutex:
+     mutex_unlock(&vsession->mutex);

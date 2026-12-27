@@ -802,6 +802,57 @@ streams and asynchronous firmware errors. Busy scheduler mappings
 survive a failed suspend. The private RRC-DQP controls remain outside
 the supported userspace ABI.
 
+On the maintained lines, full-frame decoder selection keeps all visible
+columns, including at widths such as 854. Applications can request extra
+pitch in `bytesperline`. A trial format does not change the pitch of an
+existing allocation. After a source change, check each returned stride,
+plane count and size before reusing buffers. A decoder crop that changes
+the layout requires releasing the capture buffers first.
+
+The [O6N tests](https://github.com/matsta10/orion-o6n-linux/tree/6a9ee49d72f7a6886ce245c529e473b019abf9ec/vpu)
+and [Robert Gonciarz’s VPU work](https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/c7437fe5c6631396313e063f81d2eff306e089f0/media-video/cix-vpu-driver/files)
+informed these changes. CIX VA-API expects separate luma and chroma
+descriptors for NV12. Changing that convention unconditionally breaks
+existing clients. Check the negotiated plane count even for P010.
+
+Before the decoder has a stream size, TRY_FMT uses the requested frame
+dimensions. Sky1 VP8 decoding advertises up to 4096×4096, with the old
+2048×2048 encoder limit. The [VP8 measurements](https://github.com/cixtech/cix_opensource__vpu_driver/issues/5)
+and [O6N tests](https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb293e839ca621c967/docs/vpu-results.md)
+are downstream evidence. The decoder limits MMAP pools to leave room
+for firmware allocations. If the sequence budget cannot fit the minimum
+number of padded frames, MMAP allocation fails with `ENOSPC`. DMA-BUF
+import slots retain their own limits.
+
+For NV12, NV21, YUV420 and P010 request zero or one memory plane for a
+single buffer. The chroma follows the full luma allocation. Prefer explicit
+NV12M, NV21M, YUV420M or the CIX M010 for separate planes. Explicit
+two- or three-plane requests with the old CIX FourCCs remain supported.
+For legacy NV12 decoder capture, CIX VA-API 2.0.0 supplies two exact
+component lengths on one page-rounded DMA-BUF. Both offsets are zero.
+The driver checks the shared mapping and places UV after the full Y plane.
+This convention does not apply to NV12M.
+
+Check the returned format, pitches, buffer count and sizes after every
+source change. If streaming with sufficient compatible buffers, resume
+with DEC_CMD_START. Otherwise restart CAPTURE with a new pool.
+
+On 6.18 and 7.4, a short encode can finish submitting frames before the
+codec firmware loads. The driver defers an encoder STOP received during
+startup until it has submitted the queued frames and capture buffers.
+This avoids returning an empty final buffer before encoding starts.
+
+STREAMOFF checks the firmware flush and outstanding buffer count.
+A failed flush terminates the session before handing buffers back.
+If hardware never acknowledges termination, teardown can remain blocked
+to keep the DMA mappings alive. No automatic device reset is attempted.
+
+During an active decoder source change, keep interpreting old CAPTURE
+buffers using their original layout through V4L2_BUF_FLAG_LAST. The
+marker may be empty. A source-change event can precede old pictures.
+Release callbacks may return old slots during the drain. Reconfigure
+incompatible layouts with STREAMOFF and a new CAPTURE pool.
+
 <details>
 <summary>Patch files and applicability</summary>
 
@@ -828,6 +879,26 @@ the supported userspace ABI.
 | 6.18 | `6.18.x/71170-cix-mvx-reject-unsafe-suspend-and-pm-faults.patch` | — |
 | 7.3.11, 7.4.0 | `71170-cix-mvx-reject-unsafe-suspend-and-pm-faults.patch` | — |
 | 6.18 | `6.18.x/71175-cix-mvx-map-only-firmware-text-pages.patch` | — |
+| 6.18 | `6.18.x/71180-cix-mvx-validate-capture-layout-and-restore-full-crop.patch` | — |
+| 7.4 | `7.4.x/71180-cix-mvx-validate-capture-layout-and-restore-full-crop.patch` | — |
+| 6.18 | `6.18.x/71185-cix-mvx-negotiate-unknown-size-vp8-and-mmap-limits.patch` | — |
+| 7.4 | `7.4.x/71185-cix-mvx-negotiate-unknown-size-vp8-and-mmap-limits.patch` | — |
+| 6.18 | `6.18.x/71190-cix-mvx-support-single-buffer-yuv420-and-p010.patch` | — |
+| 7.4 | `7.4.x/71190-cix-mvx-support-single-buffer-yuv420-and-p010.patch` | — |
+| 6.18 | `6.18.x/71195-cix-mvx-defer-encoder-stop-during-firmware-load.patch` | — |
+| 7.4 | `7.4.x/71195-cix-mvx-defer-encoder-stop-during-firmware-load.patch` | — |
+| 6.18 | `6.18.x/71200-cix-mvx-fence-firmware-before-returning-buffers.patch` | — |
+| 7.4 | `7.4.x/71200-cix-mvx-fence-firmware-before-returning-buffers.patch` | — |
+| 6.18 | `6.18.x/71205-cix-mvx-drain-active-decoder-source-changes.patch` | — |
+| 7.4 | `7.4.x/71205-cix-mvx-drain-active-decoder-source-changes.patch` | — |
+| 6.18 | `6.18.x/71210-cix-mvx-reject-impossible-decoder-mmap-pools.patch` | — |
+| 7.4 | `7.4.x/71210-cix-mvx-reject-impossible-decoder-mmap-pools.patch` | — |
+| 6.18 | `6.18.x/71215-cix-mvx-validate-shared-nv12-component-imports.patch` | — |
+| 7.4 | `7.4.x/71215-cix-mvx-validate-shared-nv12-component-imports.patch` | — |
+| 6.18 | `6.18.x/71220-cix-mvx-serialize-firmware-subscription-and-cancellation.patch` | — |
+| 7.4 | `7.4.x/71220-cix-mvx-serialize-firmware-subscription-and-cancellation.patch` | — |
+| 6.18 | `6.18.x/71225-cix-mvx-complete-encoder-drain-across-queue-startup.patch` | — |
+| 7.4 | `7.4.x/71225-cix-mvx-complete-encoder-drain-across-queue-startup.patch` | — |
 
 </details>
 
