@@ -1,0 +1,53 @@
+From a6ac56fcde885c92659d3d5061b3eecb5d284af8 Mon Sep 17 00:00:00 2001
+From: Liviu Dudau <liviu.dudau@arm.com>
+Date: Thu, 10 Dec 2026 23:46:04 +0000
+Subject: drm/panthor: Don't disclose the fault physical address.
+
+GPU_FAULTADDRESS register contains the physical address of
+the instruction that caused a global fault. Printing that
+in the kernel log is a security issue.
+
+In addition, on GPUs before v15 the information reported when
+a SHAREABILITY or CACHEABILITY fault occurs is corrupted and
+should not be trusted.
+
+Fix for CVE-2025-14818.
+
+Fixes: 5cd894e258c4 ("drm/panthor: Add the GPU logical block")
+Signed-off-by: Liviu Dudau <liviu.dudau@arm.com>
+Reviewed-by: Boris Brezillon <boris.brezillon@collabora.com>
+Link: https://lore.kernel.org/dri-devel/20261215153339.509670-1-liviu.dudau@arm.com/
+Signed-off-by: Liviu Dudau <liviu.dudau@arm.com>
+Upstream: https://gitlab.freedesktop.org/drm/misc/kernel/-/commit/a6ac56fcde885c92659d3d5061b3eecb5d284af8
+
+diff --git a/drivers/gpu/drm/panthor/panthor_gpu.c b/drivers/gpu/drm/panthor/panthor_gpu.c
+index 10237e7e22b2..70e56ec8bb50 100644
+--- a/drivers/gpu/drm/panthor/panthor_gpu.c
++++ b/drivers/gpu/drm/panthor/panthor_gpu.c
+@@ -75,11 +75,21 @@ static void panthor_gpu_irq_handler(struct panthor_device *ptdev, u32 status)
+ 
+ 	if (status & GPU_IRQ_FAULT) {
+ 		u32 fault_status = gpu_read(ptdev, GPU_FAULT_STATUS);
+-		u64 address = gpu_read64(ptdev, GPU_FAULT_ADDR);
+-
+-		drm_warn(&ptdev->base, "GPU Fault 0x%08x (%s) at 0x%016llx\n",
+-			 fault_status, panthor_exception_name(ptdev, fault_status & 0xFF),
+-			 address);
++		u32 exception_type = fault_status & 0xFF;
++
++		switch (exception_type) {
++		case DRM_PANTHOR_EXCEPTION_GPU_BUS_FAULT:
++		case DRM_PANTHOR_EXCEPTION_GPU_CACHEABILITY_FAULT:
++		case DRM_PANTHOR_EXCEPTION_GPU_SHAREABILITY_FAULT:
++		case DRM_PANTHOR_EXCEPTION_SYS_SHAREABILITY_FAULT:
++			drm_warn(&ptdev->base, "GPU Fault 0x%08x (%s)\n",
++				 fault_status, panthor_exception_name(ptdev, exception_type));
++			break;
++		default:
++			drm_warn(&ptdev->base, "Unexpected GPU Fault 0x%08x (%s)\n",
++				 fault_status, panthor_exception_name(ptdev, exception_type));
++			break;
++		}
+ 	}
+ 	if (status & GPU_IRQ_PROTM_FAULT)
+ 		drm_warn(&ptdev->base, "GPU Fault in protected mode\n");

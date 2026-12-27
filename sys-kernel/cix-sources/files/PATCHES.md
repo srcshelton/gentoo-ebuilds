@@ -534,6 +534,11 @@ On matching Sky1 systems Linux performs CPU cache maintenance for the
 CIXH5000 GPU, including with older native firmware. Panthor selects
 ACE-Lite signalling separately when the GPU supports it.
 
+On 6.18 and 7.4, heap growth returns the chunk allocated by that request,
+GPU fault messages omit physical addresses, and engine time accounting
+avoids overflow during conversion to nanoseconds. On 7.4 the optional
+shader mask can be absent when NVMEM support is disabled.
+
 <details>
 <summary>Patch files and applicability</summary>
 
@@ -547,6 +552,13 @@ ACE-Lite signalling separately when the GPU supports it.
 | 7.4 | `7.4.x/70200-drm-panthor-declare-scmi-perf-softdep.patch` | — |
 | 6.18 | `6.18.x/90210-drm-panthor-correct-sky1-acpi-dma-coherency.patch` | — |
 | 7.3.10, 7.4.0 | `90210-drm-panthor-correct-sky1-acpi-dma-coherency.patch` | — |
+| 6.18 | `6.18.x/90211-drm-panthor-return-the-allocated-heap-chunk.patch` | — |
+| 7.4 | `7.4.x/90211-drm-panthor-return-the-allocated-heap-chunk.patch` | — |
+| 6.18 | `6.18.x/90212-drm-panthor-omit-global-fault-addresses.patch` | — |
+| 7.4 | `7.4.x/90212-drm-panthor-omit-global-fault-addresses.patch` | — |
+| 6.18 | `6.18.x/90213-drm-panthor-avoid-engine-time-overflow.patch` | — |
+| 7.4 | `7.4.x/90213-drm-panthor-avoid-engine-time-overflow.patch` | — |
+| 7.4 | `7.4.x/90214-drm-panthor-allow-absent-nvmem-provider.patch` | — |
 
 </details>
 
