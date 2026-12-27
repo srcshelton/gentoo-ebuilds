@@ -78,6 +78,11 @@ Orion. Other changes correct the watchdog period and let ramoops read
 firmware properties. Firmware scratch values can be stale, so the optional
 reset diagnostic marks uncertain reasons with `assumed-`.
 
+On 6.18 and 7.4, the EFI worker shares the firmware's RTC mutex only
+when the effective ACPI namespace supplies the versioned whole-operation
+contract. This covers all four time services, including callers outside
+the RTC driver. See [the RTC pairing rules](ACPI_TABLE_UPGRADE.md#rtc-arbitration).
+
 When Linux resumes, it restores the SBSA watchdog timeout. If firmware
 has started the watchdog during sleep, Linux first stops it so an
 otherwise inactive timer cannot run unattended. It restarts a watchdog
@@ -116,6 +121,8 @@ that Linux was already running before suspend.
 | 7.3.11, 7.4.0 | `90098-pstore-ramoops-parse-firmware-node-properties.patch` | — |
 | 7.3.11, 7.4.0 | `50020-rtc-efi-restore-verified-wakeup-alarm.patch` | — |
 | 6.18 | `6.18.x/50020-rtc-efi-restore-verified-wakeup-alarm.patch` | — |
+| 6.18 | `6.18.x/90218-efi-orion-arbitrate-rtc-operations.patch` | — |
+| 7.4 | `7.4.x/90218-efi-orion-arbitrate-rtc-operations.patch` | — |
 
 </details>
 

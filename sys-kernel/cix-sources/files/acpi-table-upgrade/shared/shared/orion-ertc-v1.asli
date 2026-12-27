@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright 2024 Cix Technology Group Co., Ltd. All Rights Reserved.
+// Orion Unofficial 57a1efaa9b83, fixes enabled for both O6 and O6N.
+// Keep the version and the complete ERTC implementation together.
+
+        Device (ERTC) {
+          Name (_HID, "ERTC0000")
+          Name (_UID, 0x0)
+          Name (_STA, 0x0)
+          Mutex(RTMX,0)
+          Name (RVER, One)
+          OperationRegion (I2CA, SystemMemory, 0x04040000, 0x100)
+          Field (I2CA, DWordAcc, NoLock, Preserve)
+          {
+              CR,32,
+              SR,32,
+              AR,32,
+              DR,32,
+              ISR,32,
+              TSR,32,
+              SMPR,32,
+              TOR,32,
+              IMR,32,
+              IER,32,
+              IDR,32,
+              GFCR,32,
+          }
+          Method (_INI, 0, NotSerialized)
+          {
+            If (!Acquire (RTMX, 100)) {
+              REST ()
+              Release (RTMX)
+            }
+          }
+          Method(REST,0, Serialized) {
+            IDR = 0x2FF
+            Local0 = CR
+            Local0 = Local0 & (0xFFFFFFFFFFFFFFEF)
+            Local0 = Local0 | 64
+            CR = Local0
+            TSR = 0
+            Local0 = ISR
+            ISR = Local0
+            Local0 = SR
+            SR = Local0
+          }
+          Method(STAT,0, Serialized) {
+            Local0 = CR
+            if( !( Local0 & 4 ) ){
+              CR = Local0 | 4
+            }
+            CLRB()
+            Local1 = 1000000
+            While(Local1){
+              Local0 = SR
+              if(!(Local0 & 256)){
+                Break
+              }
+              Local1 --
+            }
+            if(Local1 == 0){
+              Return(2)
+            }
+            SETB()
+            Return(0)
+          }
+          Method(STOP,0, Serialized) {
+            CLRB()
+            CLRF()
+          }
+          Method(READ,4, Serialized) {
+            If(Arg1 == 0){
+              Return(0)
+            }
+            If(Arg1 > 16){
+              TSR = 17
+            } Else {
+              TSR = Arg1
+            }
+            Local0 = Arg3
+            Local0 = CR
+            Local0 = Local0 | 1
+            CR = Local0
+            AR = Arg0 & 0x3FF
+            Local3 = 0
+            Local6 = 1000000
+            While(Arg1 != 0){
+              If (!Local6) {
+                Return (2)
+              }
+              Local6--
+              Local0 = ISR
+              ISR = Local0
+              If(Local0 & 8){
+                Return(2)
+              }
+              If(Local0 & 4){
+                Return(1)
+              }
+              Local0 = Local0 & (0xFFFFFFFFFFFFFFFD)
+              Local0 = Local0 & (0xFFFFFFFFFFFFFFFE)
+              If(Local0 != 0){
+                Return(1)
+              }
+              If(Arg1 <= 16){
+                Local1 = 1
+              }Else{
+                Local1 = 0
+              }
+              if(Local1 == 1){
+                if(SR & 32){
+                  Store(DR,Index(Arg2, Local3))
+                  Local3 = Local3 + 1
+                  Arg1 = Arg1 - 1
+                }
+                Continue
+              }
+              Local4 = TSR
+              If(Local4 != 1){
+                Continue
+              }
+              Local5 = Arg1 - 16
+              If(Local5 > 16){
+                TSR = 17
+              }Else{
+                TSR = Local5
+              }
+              Local5 = 16
+              While(Local5 != 0){
+                Store(DR,Index(Arg2, Local3))
+                Local3 = Local3 + 1
+                Arg1 = Arg1 - 1
+                Local5 = Local5 - 1
+              }
+            }
+            Return(0)
+          }
+          Method(WRIT,4, Serialized) {
+            If(Arg1 == 0){
+              Return(0)
+            }
+            Local0 = Arg3
+            Local0 = IER
+            Local0 = Local0 | 1
+            IER = Local0
+            Local0 = CR
+            Local0 = Local0 & (0xFFFFFFFFFFFFFFFE)
+            CR = Local0
+            Local0 = ISR
+            ISR = Local0
+            TSR = 0
+            AR = Arg0 & 0x3FF
+            Local0 = 0
+            Local1 = Arg1
+            DR = DeRefOf(Index(Arg2, Local0))
+            Local0 ++
+            Local1 --
+            While (1) {
+              If( Local1 <= 15 ){
+                Local2 = 1
+                Local3 = Local1
+              }Else{
+                Local2 = 0
+                Local3 = 15
+              }
+              Local4 = Local3
+              While(Local4 > 0)
+              {
+                DR = DeRefOf(Index(Arg2, Local0))
+                Local1--
+                Local4--
+                Local0++
+              }
+              If( Local2 ){
+                TSR = Local3 + 1
+              }Else{
+                TSR = Local3
+              }
+              Local5 = 1000000
+              While (1) {
+                Local6 = ISR
+                ISR = Local6
+                Local6 = Local6 & (0xFFFFFFFFFFFFFFFD)
+                Local5 --
+                If((Local5 ==0) || (Local6 !=0))
+                {
+                  Break
+                }
+              }
+              If(Local5 == 0){
+                Return(2)
+              }
+              If(Local6 & 0xFFFFFFFFFFFFFFFE){
+                If(Local6 & 8){
+                  Return(2)
+                }
+                If(Local6 & 64){
+                  CLRF()
+                }
+                Return(1)
+              }
+              If(Local2){
+                Return(0)
+              }
+            }
+            Return(0)
+          }
+          Method(CKSB,1, Serialized) {
+             Store(Sizeof(Arg0), Local0)
+             Store(0, Local1)
+             Store(0, Local2)
+             While (LLess(Local1, Local0)) {
+                if( Local1 !=1 ){
+                  Mid(Arg0,Local1,1,Local3)
+                  Local2 = Local2 + ToInteger(Local3)
+                }
+                Increment(Local1)
+              }
+            Return(0x100-(Local2&0xFF))
+          }
+          Method(CLRB, 0, Serialized) {
+            Local0 = CR
+            if(Local0 & 16)
+            {
+              CR = Local0 & (0xFFFFFFFFFFFFFFEF)
+            }
+          }
+          Method(SETB, 0, Serialized) {
+            Local0 = CR
+            if(!(Local0 & 16))
+            {
+              CR = Local0 | 16
+            }
+          }
+          Method(CLRF, 0, Serialized) {
+             Local0 = CR
+             CR = Local0 | 64
+             Local1 = 1000000
+             While (CR & 64) {
+               If (!Local1) {
+                 Return (2)
+               }
+               Local1--
+             }
+             Return (0)
+          }
+          Method (CAFG, 0, Serialized) {
+            If (Acquire (RTMX, 100)) {
+              Return (1)
+            }
+            If (\_SB.AMTX (\_SB.I2C3.MXID, 26)) {
+              Release (RTMX)
+              Return (1)
+            }
+            Local0 = Buffer (1) { 0x1 }
+            Local1 = Buffer (1) {}
+            Local2 = Buffer (2) { 0x1 }
+            Local3 = 1
+            While (One) {
+              If (STAT ()) {
+                Break
+              }
+              If (CLRF ()) {
+                Break
+              }
+              Local4 = ISR
+              ISR = Local4
+              If (WRIT (0x51, One, Local0, Zero)) {
+                Break
+              }
+              If (READ (0x51, One, Local1, One)) {
+                Break
+              }
+              Local4 = DerefOf (Local1 [Zero])
+              If (Local4 & 0x08) {
+                Local2 [One] = (Local4 & 0xFFFFFFFFFFFFFFF7) | 0x04
+                If (WRIT (0x51, 2, Local2, One)) {
+                  Break
+                }
+              }
+              Local3 = 0
+              Break
+            }
+            If (!Local3) {
+              CLRB ()
+            } Else {
+              REST ()
+              STOP ()
+            }
+            If (\_SB.RMTX (\_SB.I2C3.MXID, 26)) {
+              Local3 = 1
+            }
+            Release (RTMX)
+            Return (Local3)
+          }
+        }

@@ -128,6 +128,7 @@ static void acpi_install_physical_table(acpi_physical_address address)
 }
 
 #define CONFIG_ACPI_CIX_O6N_FW13_UPGRADE_GUARD (guard_profile == 4)
+#define CONFIG_ACPI_ORION_RTC 1
 #define CONFIG_ACPI_CIX_ORION_PACKAGED_UPGRADE builtin_enabled
 #define acpi_cix_orion_supplemental_upgrade_reject acpi_cix_orion_full_upgrade_reject
 static bool efi_orion_builtin_acpi_veto;
