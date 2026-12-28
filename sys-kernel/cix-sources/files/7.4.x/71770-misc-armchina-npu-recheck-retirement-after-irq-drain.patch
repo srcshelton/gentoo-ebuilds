@@ -1,0 +1,57 @@
+diff --git a/drivers/misc/armchina-npu/aipu_job_manager.c b/drivers/misc/armchina-npu/aipu_job_manager.c
+index a0bff49a4829cbc46df174428f2bf813460f103d..069a7eb6db715d9ca0df0ab03c2644d5338c3578 100644
+--- a/drivers/misc/armchina-npu/aipu_job_manager.c
++++ b/drivers/misc/armchina-npu/aipu_job_manager.c
+@@ -1263,6 +1263,21 @@ void aipu_job_manager_irq_upper_half(struct aipu_partition *partition, int flag,
+ 	spin_unlock(&manager->lock);
+ }
+ 
++/* Sample only while powered and serialized against other pool commands.
++ * IRQ drain can outlive the first idle sample. A late signal (bit 5)
++ * alone also contradicts retirement even without an IRQ level bit.
++ */
++static bool aipu_v3_pool_clean(struct aipu_partition *p)
++{
++	u32 pool = aipu_read32(p->reg, CMD_POOL_STATUS_REG(p->id));
++	u32 irq = aipu_read32(p->reg, CMD_POOL_INTR_STATUS_REG(p->id));
++	u32 tsm = aipu_read32(p->reg, TSM_STATUS_REG);
++
++	return IS_CMD_POOL_IDLE(pool) && !IS_ABNORMAL(pool) &&
++		!IS_CMD_POOL_SIGNAL(pool) && !IS_CMD_POOL_DONE(pool) &&
++		!IS_IRQ_TO_HANDLE(irq) && !IS_SIGNAL_IRQ(irq) && !IS_CMD_FAIL(tsm);
++}
++
+ static int aipu_job_manager_destroy_command_pool(struct aipu_job_manager *manager,
+ 						 struct aipu_partition *partition,
+ 						 bool keep_quiesced)
+@@ -1293,8 +1308,7 @@ static int aipu_job_manager_destroy_command_pool(struct aipu_job_manager *manage
+ 	ret = partition->ops->destroy_command_pool(partition, 0);
+ 	if (!ret && partition->irq_obj && partition->irq_obj->irqnum)
+ 		synchronize_irq(partition->irq_obj->irqnum);
+-	if (!ret && IS_IRQ_TO_HANDLE(aipu_read32(partition->reg,
+-						    CMD_POOL_INTR_STATUS_REG(partition->id))))
++	if (!ret && !aipu_v3_pool_clean(partition))
+ 		ret = -EBUSY;
+ 
+ 	spin_lock_irqsave(&manager->lock, flags);
+@@ -1968,18 +1982,13 @@ static int restore_v3_pool_irq(struct aipu_partition *p)
+ {
+ 	const u32 mask = EN_ALL_LEVEL_INTRS | EN_ALL_TYPE_INTRS_V3;
+ 	const u32 normal = EN_CORE_INTR | EN_CLUSTER_INTR | EN_ALL_TYPE_INTRS_V3;
+-	u32 pool, irq, tsm, ctrl;
++	u32 ctrl;
+ 
+ 	if (!p->irq_obj || !smp_load_acquire(&p->irq_obj->published) ||
+ 	    !p->ops->enable_interrupt || aipu_priv_is_removing(p->priv))
+ 		return -ENODEV;
+ 
+-	pool = aipu_read32(p->reg, CMD_POOL_STATUS_REG(p->id));
+-	irq = aipu_read32(p->reg, CMD_POOL_INTR_STATUS_REG(p->id));
+-	tsm = aipu_read32(p->reg, TSM_STATUS_REG);
+-	if (!IS_CMD_POOL_IDLE(pool) || IS_ABNORMAL(pool) ||
+-	    IS_CMD_POOL_SIGNAL(pool) || IS_CMD_POOL_DONE(pool) ||
+-	    IS_IRQ_TO_HANDLE(irq) || IS_SIGNAL_IRQ(irq) || IS_CMD_FAIL(tsm))
++	if (!aipu_v3_pool_clean(p))
+ 		return -EIO;
+ 
+ 	ctrl = aipu_read32(p->reg, CMD_POOL_INTR_CTRL_REG(p->id));
