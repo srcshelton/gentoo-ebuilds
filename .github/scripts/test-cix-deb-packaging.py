@@ -220,18 +220,29 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(len(partial["build"]["include"]), 10)
             self.assertEqual([r["consumers"] for r in partial["ubuntu_config"]["include"]], [line])
 
-    def test_revision_mapping(self):
+    def test_debian_revision_is_independent_of_gentoo(self):
         package = self.work / "ebuilds"
         package.mkdir()
-        for suffix, expected in (("", 1), ("-r0", 1), ("-r1", 2), ("-r9", 10)):
-            for line in ("6.18.54", "7.4.7"):
-                (package / f"cix-sources-{line}{suffix}.ebuild").touch()
-            selected = MATRIX.select_ebuilds(package)
-            self.assertEqual({row["deb_revision"] for row in selected}, {expected})
-            self.assertEqual({row["deb_version"] for row in selected},
-                             {f"6.18.54-{expected}", f"7.4.7-{expected}"})
+        for suffix in ("", "-r0", "-r1", "-r9"):
+            for pv in ("6.18.54", "7.4.7"):
+                (package / f"cix-sources-{pv}{suffix}.ebuild").touch()
+            for row in MATRIX.select_ebuilds(package):
+                self.assertEqual(row["version"], row["pv"] + suffix)
+                self.assertEqual(row["pr"], suffix.lstrip("-") or "r0")
+                self.assertEqual(row["deb_revision"], 1)
+                self.assertEqual(row["deb_version"], row["pv"] + "-1")
             for ebuild in package.iterdir():
                 ebuild.unlink()
+
+    def test_next_build_sorts_after_deb_20261228_2(self):
+        package = self.work / "ebuilds"
+        package.mkdir()
+        for pv in ("6.18.71", "7.4.0"):
+            (package / f"cix-sources-{pv}.ebuild").touch()
+        for row in MATRIX.select_ebuilds(package):
+            self.assertGreater(row["deb_revision"], 2)
+            subprocess.run(["dpkg", "--compare-versions", row["deb_version"],
+                            "gt", row["pv"] + "-2"], check=True)
 
     def test_o6_ssdt_qualification(self):
         package = self.work / "ebuilds"

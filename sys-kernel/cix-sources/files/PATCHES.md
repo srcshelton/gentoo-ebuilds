@@ -7,8 +7,14 @@ authors, original revisions and licensing for individual changes.
 The [current kernels](README.md#maintained-kernels) use upstream Linux and
 [Gentoo genpatches](https://dev.gentoo.org/~alicef/genpatches/) for stable
 updates, security fixes, build changes and distribution defaults. The Ubuntu configuration seeds for Debian builds are 6.17
-for Linux 6.18 and 7.0 for Linux 7.4. The Debian revision starts at 1
-and increases with the Gentoo ebuild revision.
+for Linux 6.18 and 7.0 for Linux 7.4.
+
+Match the full `gentoo-sources` version, including its revision suffix.
+Debian binaries start at revision 1 for each new Linux version. After
+publication, record the published revision in `PUBLISHED_DEB_REVISIONS`
+in `.github/scripts/cix_repo.py`. CI uses the next revision for that
+Linux version, independently of Gentoo. The published `deb-20261228-2`
+packages keep revision 2 and their original source snapshot.
 
 The file lists cover local patches relative to the ebuild's `files/`
 directory and selected patches taken directly from

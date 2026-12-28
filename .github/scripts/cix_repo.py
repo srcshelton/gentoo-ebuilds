@@ -8,6 +8,9 @@ REFERENCE = re.compile(r'\$\{FILESDIR\}["\']?/([\w.+/-]+)(?=[\s"\');}]|$)')
 VERSION = r'\d+\.\d+\.\d+(?:-r\d+)?'
 SOURCE_EBUILD = re.compile(r'^cix-sources-(\d+)\.(\d+)\.(\d+)(?:-r(\d+))?\.ebuild$')
 MAINTAINED_LINES = ("6.18", "7.4")
+# Last published binary revision per Linux PV (deb-20261228-2).
+# Advance after publication. Gentoo PR never selects a Debian package version.
+PUBLISHED_DEB_REVISIONS = {"6.18.71": 2, "7.4.0": 2}
 UBUNTU_CONFIG_SEED_BY_LINE = {"6.18": "6.17", "7.4": "7.0"}
 
 

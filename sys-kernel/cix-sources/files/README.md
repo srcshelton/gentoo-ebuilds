@@ -27,8 +27,8 @@ whether a specific sensor, panel or audio route works on your board.
 
 | Kernel | Gentoo package | Gentoo patch set | CIX source |
 | --- | --- | --- | --- |
-| [Linux 7.4.0](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v7.4) | `cix-sources-7.4.0-r1` | `7.4-1` base, extras, and experimental | [`cix-linux-main` at `99c1300`](https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780) |
-| [Linux 6.18.71](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v6.18.71) | `cix-sources-6.18.71-r1` | `6.18-81` base and extras | [`cix-linux-main` at `99c1300`](https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780) |
+| [Linux 7.4.0](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v7.4) | `cix-sources-7.4.0` | `7.4-1` base, extras, and experimental | [`cix-linux-main` at `99c1300`](https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780) |
+| [Linux 6.18.71](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v6.18.71) | `cix-sources-6.18.71` | `6.18-81` base and extras | [`cix-linux-main` at `99c1300`](https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780) |
 
 For the changes to upstream Linux, individual drivers and kernel versions,
 see the [patch guide](PATCHES.md).
@@ -64,8 +64,9 @@ restores receive DMA addresses, but the observed SMMU translation faults
 also occurred without a confirmed reset. Keep IOMMU translation enabled.
 
 Keep your distribution kernel installed and available in the boot menu.
-The following example installs the O6 image for firmware 1.2 and 4 KiB
-pages from the directory containing your downloaded packages.
+These examples use [deb-20261228-2](https://github.com/srcshelton/gentoo-ebuilds/releases/tag/deb-20261228-2)
+for O6 firmware 1.2 and 4 KiB pages. Run the commands in the directory
+containing your downloaded packages.
 
 ```sh
 sudo apt install ./linux-image-7.4.0-cix-o6-acpi-fw1.2-arm64_7.4.0-2_arm64.deb
@@ -94,6 +95,11 @@ sudo dmesg | grep -Ei 'CIX|Orion|Table Upgrade|ACPI:.*(upgrade|override)'
 ```
 
 ## Building on Gentoo
+
+The ebuild version follows `gentoo-sources`, including any Gentoo revision.
+If you installed the temporary local `-r1` for 6.18.71 or 7.4.0, Portage
+may show a downgrade to the unsuffixed version. The kernel patches are
+unchanged. Check version pins and reselect the source tree after switching.
 
 The source package gives you a patched kernel tree, an Orion configuration
 helper and, with the default USE flags, compiled ACPI profiles. Build and

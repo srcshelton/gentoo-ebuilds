@@ -81,6 +81,14 @@ class MetadataTests(unittest.TestCase):
             },
         )
 
+    def test_no_local_revision_on_aligned_ebuilds(self):
+        # gentoo/gentoo f8d8ed86cbe1, also checked live by the scheduled comparison.
+        # Limit this offline regression to the affected PVs so uplifts remain independent.
+        package = ROOT / "sys-kernel/cix-sources"
+        for pv in ("6.18.71", "7.4.0"):
+            for path in package.glob(f"cix-sources-{pv}-r*.ebuild"):
+                self.fail(f"{path.name}: Gentoo supplies {pv} without a revision")
+
     def test_retained_matrix_matches_metadata(self):
         package = ROOT / "sys-kernel/cix-sources"
         selected = MATRIX.select_ebuilds(package)
@@ -648,7 +656,7 @@ class VersionCheckTests(unittest.TestCase):
              "cix-sources 7.3.10 is out of date. Gentoo 7.3.11 is available."),
             ((*base, "7.3.10"), (*maintained, "7.3.9"), 0, "Linux 7.3 (retained):", "is ahead of Gentoo 7.3.9"),
             ((*base, "7.3.9-r3"), (*maintained, "7.3.10-r1"), 0, "Linux 7.3 (retained):", "Gentoo 7.3.10-r1 is available"),
-            ((*base, "7.3.11-r1"), (*maintained, "7.3.11-r2"), 0, "cix-sources 7.3.11-r1, Gentoo 7.3.11-r2"),
+            ((*base, "7.3.11-r1"), (*maintained, "7.3.11-r2"), 1, "cix-sources 7.3.11-r1, Gentoo 7.3.11-r2"),
             ((*base, "7.3.10"), maintained, 0, "Linux 7.4:", "no Linux 7.3 series listed"),
             ((*base, "7.3.10"), ("6.18.61", "7.4.7", "7.3.11"), 1, "out of date: Linux 6.18", "Gentoo 7.3.11"),
             (base, ("6.18.61", "7.4.7"), 1, "out of date: Linux 6.18"),
@@ -658,11 +666,15 @@ class VersionCheckTests(unittest.TestCase):
             (base, ("6.18.60", "7.4.8"), 1, "out of date: Linux 7.4"),
             (base, ("6.18.60", "7.4.1"), 1, "ahead of Gentoo metadata: Linux 7.4"),
             (base, ("6.18.60",), 1, "missing Gentoo series: Linux 7.4"),
-            (("6.18.60-r9", "7.4.7"), ("6.18.60-r10", "7.4.7"), 0, "cix-sources 6.18.60-r9, Gentoo 6.18.60-r10"),
-            (("6.18.60-r10", "7.4.7"), ("6.18.60-r9", "7.4.7"), 0, "cix-sources 6.18.60-r10, Gentoo 6.18.60-r9"),
-            (("6.18.60-r0", "7.4.7-r1"), ("6.18.60", "7.4.7-r3"), 0, "cix-sources 7.4.7-r1, Gentoo 7.4.7-r3"),
+            (("6.18.71-r1", "7.4.0-r1"), ("6.18.71", "7.4.0"), 1, "Gentoo revision mismatch: Linux 6.18"),
+            (("6.18.60-r0", "7.4.7"), maintained, 1, "Gentoo revision mismatch: Linux 6.18"),
+            (base, ("6.18.60", "7.4.7-r1"), 1, "Gentoo revision mismatch: Linux 7.4"),
+            (("6.18.60-r9", "7.4.7"), ("6.18.60-r10", "7.4.7"), 1, "Gentoo revision mismatch"),
+            (("6.18.60-r10", "7.4.7"), ("6.18.60-r9", "7.4.7"), 1, "Gentoo revision mismatch"),
+            (("6.18.60-r10", "7.4.7"), ("6.18.60-r9", "6.18.60-r10", "7.4.7"), 0,
+             "cix-sources 6.18.60-r10, Gentoo 6.18.60-r10"),
             ((*base, "6.18.59-r2"), maintained, 0, "Linux 6.18:", "cix-sources 6.18.59-r2 is out of date"),
-            ((*base, "6.18.59-r2"), (*maintained, "6.18.59-r1"), 0, "cix-sources 6.18.60, Gentoo 6.18.60"),
+            ((*base, "6.18.59-r2"), (*maintained, "6.18.59-r1"), 1, "Gentoo revision mismatch"),
         )
         for local, upstream, code, diagnostic, *warnings in cases:
             with self.subTest(local=local, upstream=upstream), tempfile.TemporaryDirectory() as directory:

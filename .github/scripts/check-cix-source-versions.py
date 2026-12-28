@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare CIX and Gentoo Linux base versions, retaining package revisions."""
+"""Check exact CIX and Gentoo ebuild versions, including revision suffixes."""
 
 from __future__ import annotations
 
@@ -286,6 +286,8 @@ def main() -> None:
                 older = version_key(local_base) < version_key(upstream_base)
                 summary = "out of date" if older else "ahead of Gentoo metadata"
                 mismatches.append(f"{summary}: {status}")
+            elif local_version != upstream_version:
+                mismatches.append(f"Gentoo revision mismatch: {status}")
 
     advisories = []
     for path in packages:
@@ -296,10 +298,13 @@ def main() -> None:
         base = version.partition("-r")[0]
         line = f"{match[1]}.{match[2]}"
         # The selected ebuild already received a version or missing-line diagnostic.
-        if base == local.get(line, "").partition("-r")[0]:
+        if version == local.get(line):
             continue
         available = upstream.get(line, {})
         status = f"Linux {line} (retained): cix-sources {version}"
+        if base in available and available[base] != version:
+            mismatches.append(f"Gentoo revision mismatch: {status}, Gentoo {available[base]}")
+            continue
         latest = next(reversed(available.values()), None)
         if not latest:
             advisories.append(f"{status}, no Linux {line} series listed in Gentoo metadata. Review retention.")
