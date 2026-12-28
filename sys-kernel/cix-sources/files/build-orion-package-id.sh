@@ -27,6 +27,9 @@ if [[ -d o6/1.2/initramfs-dsdt ]]; then
 	for board in o6 o6n; do
 		for fw in 1.2 1.3; do
 			emit "${board}_fw${fw/./}" "$board/$fw/initramfs-dsdt/kernel/firmware/acpi/DSDT.aml"
+			if [[ ${2:-} == rtc-v1 ]]; then
+				emit "rtc_${board}_fw${fw/./}" "$board/$fw/initramfs-dsdt/kernel/firmware/acpi/ORION${board^^}.aml"
+			fi
 		done
 	done
 fi

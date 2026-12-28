@@ -1,0 +1,89 @@
+media: cix: reject MMAP pools that cannot meet the decoder minimum
+
+MVE v2/v3 mve_response_sequence_parameters documents extra firmware
+RPC allocations for planar output. Keep the existing sequence estimate
+and two-slot margin, but only borrow that margin when the actual
+padded MMAP minimum fits. Preserve the private control's existing
+range and leave imported slots independent of the MMAP budget.
+
+--- a/drivers/media/platform/cix/if/mvx_buffer_test.c
++++ b/drivers/media/platform/cix/if/mvx_buffer_test.c
+@@ -316,6 +316,36 @@
+ 	KUNIT_EXPECT_EQ(test, n, 1);
+ 	p->buffer_allocated++;
+ 	KUNIT_EXPECT_EQ(test, mvx_vb2_ops.queue_setup(q, &n, &planes, size, devs), -ENOSPC);
++	/* A minimum of twelve fits exactly, even without RPC slack.
++	 * One byte less must fail before vb2 allocates any frames.
++	 */
++	p->buffer_allocated = 0;
++	p->buffer_min = 12;
++	p->rest_frame_map_size = 12 * PAGE_ALIGN(p->size[0] + p->size[1]);
++	n = 24;
++	planes = 0;
++	KUNIT_ASSERT_EQ(test, mvx_vb2_ops.queue_setup(q, &n, &planes, size, devs), 0);
++	KUNIT_EXPECT_EQ(test, n, 12);
++	/* Display padding alone can push this pool over budget. */
++	p->display_size_format = p->format;
++	p->display_size[0] = p->size[0] + PAGE_SIZE;
++	planes = 0;
++	KUNIT_EXPECT_EQ(test, mvx_vb2_ops.queue_setup(q, &n, &planes, size, devs), -ENOSPC);
++	p->display_size[0] = 0;
++	p->rest_frame_map_size--;
++	planes = 0;
++	KUNIT_EXPECT_EQ(test, mvx_vb2_ops.queue_setup(q, &n, &planes, size, devs), -ENOSPC);
++	p->buffer_allocated = 10;
++	KUNIT_EXPECT_EQ(test, mvx_vb2_ops.queue_setup(q, &n, &planes, size, devs), -ENOSPC);
++	p->buffer_allocated = 0;
++	p->single_buffer = false;
++	planes = 0;
++	KUNIT_EXPECT_EQ(test, mvx_vb2_ops.queue_setup(q, &n, &planes, size, devs), -ENOSPC);
++	KUNIT_EXPECT_EQ(test, p->buffer_min, 12);
++	p->single_buffer = true;
++	p->rest_frame_map_size = 0;
++	planes = 0;
++	KUNIT_EXPECT_EQ(test, mvx_vb2_ops.queue_setup(q, &n, &planes, size, devs), -ENOSPC);
+ 	n = 32;
+ 	planes = 0;
+ 	q->memory = VB2_MEMORY_DMABUF;
+--- a/drivers/media/platform/cix/if/mvx_session.c
++++ b/drivers/media/platform/cix/if/mvx_session.c
+@@ -4575,6 +4575,10 @@
+         p->rest_frame_map_size = end - begin > reserved ? end - begin - reserved : 0;
+         p->frame_map_known = true;
+         mutex_unlock(&session->fw.mem_mutex);
++    } else {
++        /* Do not announce a new sequence with a stale mapping budget. */
++        send_event_error(session, ret);
++        return;
+     }
+ 
+     if (mvx_is_frame(p->format) && !mvx_is_afbc(p->format))
+@@ -6856,7 +6860,12 @@
+     if (frame_size && port->frame_map_known) {
+         u64 frames = port->rest_frame_map_size / frame_size;
+ 
+-        /* Leave two frame slots for RPC allocations and fragmentation. */
++        /* The sequence budget already excludes the AFBC estimate.
++         * The extra two slots for RPC and fragmentation are optional,
++         * but the minimum must fit even without that headroom.
++         */
++        if (!frames || frames < port->buffer_min)
++            return min_t(u64, frames, VIDEO_MAX_FRAME);
+         return clamp_t(u64, frames > 2 ? frames - 2 : frames,
+                        max_t(unsigned int, 1, port->buffer_min),
+                        VIDEO_MAX_FRAME);
+@@ -6869,7 +6878,13 @@
+ {
+     struct mvx_session_port *port = &session->port[dir];
+ 
+-    port->buffer_max = mvx_mmap_limit(port, port->nplanes, port->size);
++    unsigned int limit = mvx_mmap_limit(port, port->nplanes, port->size);
++
++    /* Preserve the legacy control floor. queue_setup checks the actual
++     * padded allocation against the unraised limit.
++     */
++    port->buffer_max = clamp_t(unsigned int, max(limit, port->buffer_min),
++                               1, VIDEO_MAX_FRAME);
+ }
+ 
+ int mvx_session_switch_out(struct mvx_session *session)

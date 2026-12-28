@@ -26,8 +26,8 @@ def release_ebuilds(package_dir):
             continue
 
         line = f"{major}.{minor}"
-        if ebuild.name == "cix-sources-7.3.10.ebuild":
-            # Keep the previous candidate available until 7.4 is accepted.
+        if line == "7.3":
+            # Retained for source users only, outside the release matrix.
             continue
         if line not in MAINTAINED_LINES:
             raise SystemExit(

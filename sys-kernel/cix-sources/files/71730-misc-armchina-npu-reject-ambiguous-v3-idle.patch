@@ -1,0 +1,18 @@
+diff --git a/drivers/misc/armchina-npu/zhouyi/v3.c b/drivers/misc/armchina-npu/zhouyi/v3.c
+index 49e8734ca76af219185128ed057e285b1e644b38..2472a0dcaec6f26b8d5acfee622eb57dbbd6cb0f 100644
+--- a/drivers/misc/armchina-npu/zhouyi/v3.c
++++ b/drivers/misc/armchina-npu/zhouyi/v3.c
+@@ -156,8 +156,12 @@ static int zhouyi_v3_wait_idle(struct aipu_partition *partition)
+ 		status = aipu_read32(partition->reg, CMD_POOL_STATUS_REG(partition->id));
+ 		if (status == U32_MAX)
+ 			return -EIO;
+-		if (IS_CMD_POOL_IDLE(status))
++		if (IS_CMD_POOL_IDLE(status)) {
++			/* Idle can coexist with a latched error, fault or exception. */
++			if (IS_ABNORMAL(status))
++				return -EIO;
+ 			return 0;
++		}
+ 		udelay(delay_us);
+ 	}
+ 	return -ETIMEDOUT;

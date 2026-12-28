@@ -228,14 +228,14 @@ VPU_STUBS = r"""
 #define IS_ENABLED(x) 0
 #define IS_ERR_OR_NULL(x) (!(x))
 #define MVX_LOG_PRINT(...) ((void)0)
-#define MVX_LSID_MAX 1
+#define MVX_LSID_MAX 2
 #define PF_WQ_WORKER 1
 #define MVE_SVN_ENPWOFF 1
 #define MVX_HWREG_CLKFORCE 1
 enum mvx_sched_state { MVX_SCHED_STATE_IDLE,MVX_SCHED_STATE_RUNNING,MVX_SCHED_STATE_SUSPEND };
 struct mvx_session { int job_frames,switched_in; };
 struct mvx_sched_session { void *isession; };
-struct mvx_sched { int nlsid,cmp,mutex,sched_task; void *sched_queue; enum mvx_sched_state state; struct { struct mvx_sched_session *session; } lsid[1]; };
+struct mvx_sched { int nlsid,cmp,mutex,sched_task; void *sched_queue; enum mvx_sched_state state; struct { struct mvx_sched_session *session; bool terminating; } lsid[MVX_LSID_MAX]; };
 struct mvx_dev_ctx { struct { struct { int svn_revision; } hw_ver; } hwreg; struct mvx_sched scheduler; bool scheduler_initialized,irq_enabled; int irq,work; void *if_ops,*work_queue,*rstc,*clk,*pmdomains[1]; };
 struct device { struct mvx_dev_ctx *ctx; };
 static struct { int flags; } worker;
@@ -278,14 +278,24 @@ static void pm_runtime_put_autosuspend(void *c) { top_puts++; }
 
 VPU_TESTS = r"""
 int main(void) {
-    struct mvx_sched_session ss={0};
-    struct mvx_dev_ctx ctx={.scheduler_initialized=true,.irq_enabled=true,.clk=(void *)1,.rstc=(void *)1,.scheduler={.nlsid=1,.state=MVX_SCHED_STATE_RUNNING,.lsid={{&ss}}}};
+    struct mvx_sched_session ss[MVX_LSID_MAX]={0};
+    struct mvx_dev_ctx ctx={.scheduler_initialized=true,.irq_enabled=true,.clk=(void *)1,.rstc=(void *)1,
+        .scheduler={.nlsid=MVX_LSID_MAX,.state=MVX_SCHED_STATE_RUNNING,
+                    .lsid={{.session=&ss[0]},{.session=&ss[1]}}}};
     struct device dev={&ctx};
     wait_result=0;
     assert(mvx_pm_runtime_suspend(&dev)==-EBUSY);
     assert(ctx.scheduler.state==MVX_SCHED_STATE_RUNNING && ctx.irq_enabled);
     assert(!unmaps && !clock_puts && !core_puts && !top_puts && queues==1);
-    wait_result=1;ctx.hwreg.hw_ver.svn_revision=MVE_SVN_ENPWOFF;
+    /* A successful wait must not let suspend unmap even the first slot
+     * while firmware termination still owns the second one. */
+    wait_result=1;
+    ctx.scheduler.lsid[1].terminating=true;
+    assert(mvx_pm_runtime_suspend(&dev)==-EBUSY);
+    assert(ctx.scheduler.state==MVX_SCHED_STATE_RUNNING && ctx.irq_enabled);
+    assert(!unmaps && !clock_puts && !core_puts && !top_puts && !reset_call && queues==2);
+    ctx.scheduler.lsid[1].terminating=false;
+    ctx.hwreg.hw_ver.svn_revision=MVE_SVN_ENPWOFF;
     const int provider_errors[] = { -EIO, -EBUSY, -EAGAIN, -EACCES, -EINVAL };
     for (unsigned int i = 0; i < sizeof(provider_errors) / sizeof(*provider_errors); i++) {
         reset_errno = provider_errors[i];
@@ -297,10 +307,12 @@ int main(void) {
             assert(!clock_puts && !core_puts && !top_puts);
         }
     }
+    const int before_suspend = unmaps;
     reset_call=0;reset_failure=0;
     assert(mvx_pm_runtime_suspend(&dev)==0);
+    assert(unmaps == before_suspend + MVX_LSID_MAX);
     assert(clock_puts==1 && core_puts==1 && top_puts==1);
-    puts("PASS: busy suspend retains mappings; reset errors retain clock/domain references");
+    puts("PASS: busy or terminating slots retain mappings; reset errors retain clock/domain references");
 }
 """
 

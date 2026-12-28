@@ -1,0 +1,994 @@
+media: cix: finish an encoder drain across queue startup
+
+Extend 71195. Allow an encoder queue to stream without a credit, without
+lowering the allocation minimum. Defer startup until both buffers exist.
+Only return a host-side empty LAST for empty input or an aborted drain.
+When firmware is pending send a single EOS after accepted raw input and
+available CAPTURE, including late credits. Keep the drain active through
+LAST and raw dequeue. Preserve the existing failure and ownership fence.
+
+Exercise the actual queues and firmware message boundary in KUnit.
+Keep the decoder's start threshold and source-change protocol intact.
+
+--- a/drivers/media/platform/cix/if/mvx_buffer_test.c
++++ b/drivers/media/platform/cix/if/mvx_buffer_test.c
+@@ -634,41 +634,12 @@
+ 	KUNIT_EXPECT_FALSE(test, mvx_buffer_fits_frame(buf, 3, p->size));
+ }
+ 
+-static void mvx_encoder_stop_test(struct kunit *test)
+-{
+-	struct mvx_session *s = kunit_kzalloc(test, sizeof(*s), GFP_KERNEL);
+-	struct mvx_session_port *in, *out;
+-
+-	KUNIT_ASSERT_NOT_NULL(test, s);
+-	in = &s->port[MVX_DIR_INPUT];
+-	out = &s->port[MVX_DIR_OUTPUT];
+-	INIT_LIST_HEAD(&in->buffer_queue);
+-	INIT_LIST_HEAD(&out->buffer_queue);
+-	INIT_LIST_HEAD(&in->buffer_done_queue);
+-	INIT_LIST_HEAD(&out->buffer_done_queue);
+-	s->is_encoder = true;
+-	in->stream_on = true;
+-	KUNIT_EXPECT_EQ(test, mvx_session_send_eos(s), 0);
+-	KUNIT_EXPECT_FALSE(test, s->encoder_stop_pending);
+-
+-	out->stream_on = true;
+-	KUNIT_EXPECT_EQ(test, mvx_session_send_eos(s), -EIO);
+-	s->fw_bin = ERR_PTR(-EINPROGRESS);
+-	KUNIT_ASSERT_EQ(test, mvx_session_send_eos(s), 0);
+-	KUNIT_EXPECT_TRUE(test, s->encoder_stop_pending);
+-	KUNIT_EXPECT_EQ(test, mvx_session_send_eos(s), -EBUSY);
+-	KUNIT_ASSERT_EQ(test, mvx_session_streamoff(s, MVX_DIR_OUTPUT), 0);
+-	KUNIT_EXPECT_FALSE(test, s->encoder_stop_pending);
+-	out->stream_on = true;
+-	KUNIT_ASSERT_EQ(test, mvx_session_send_eos(s), 0);
+-	KUNIT_ASSERT_EQ(test, mvx_session_streamoff(s, MVX_DIR_INPUT), 0);
+-	KUNIT_EXPECT_FALSE(test, s->encoder_stop_pending);
+-}
+-
+ struct mvx_test_fw {
+ 	struct mvx_session session;
+ 	struct mvx_client_ops ops;
+ 	unsigned int terminated, errors, changes, returned, last, flushes;
++	unsigned int messages, fail_at;
++	struct mvx_buffer *sent[8];
+ 	struct mvx_fw_msg reply;
+ };
+ 
+@@ -701,7 +672,7 @@
+ 		struct mvx_buffer *b = arg;
+ 
+ 		fw->returned++;
+-		fw->last += b->source_last;
++		fw->last += b->source_last || (b->flags & MVX_BUFFER_EOS);
+ 	}
+ }
+ 
+@@ -781,6 +752,277 @@
+ 	return 0;
+ }
+ 
++/* Intercept only the firmware boundary. NULL records an input EOS. */
++static int mvx_encode_put(struct mvx_fw *fw, struct mvx_fw_msg *msg)
++{
++	struct mvx_test_fw *t = container_of(fw, struct mvx_test_fw, session.fw);
++
++	if (t->messages == ARRAY_SIZE(t->sent))
++		return -ENOSPC;
++	if (msg->code == MVX_FW_CODE_BUFFER)
++		t->sent[t->messages] = msg->buf;
++	else if (msg->code != MVX_FW_CODE_EOS || !msg->eos_is_frame)
++		return -EINVAL;
++	return ++t->messages == t->fail_at ? -EIO : 0;
++}
++
++static struct mvx_test_fw *mvx_encode_init(struct kunit *test)
++{
++	struct mvx_test_fw *t = kunit_kzalloc(test, sizeof(*t), GFP_KERNEL);
++	struct mvx_session *s;
++
++	KUNIT_ASSERT_NOT_NULL(test, t);
++	mvx_test_init(t);
++	t->ops.send_irq = mvx_test_irq;
++	s = &t->session;
++	s->is_encoder = true;
++	s->switched_in = true;
++	s->fw_bin = NULL;
++	s->fw.ops.put_message = mvx_encode_put;
++	s->port[MVX_DIR_INPUT].format = MVX_FORMAT_YUV420_NV12;
++	s->port[MVX_DIR_OUTPUT].format = MVX_FORMAT_H264;
++	init_completion(&s->fw_loaded);
++	kref_init(&s->isession.kref);
++	return t;
++}
++
++static struct mvx_buffer *mvx_encode_queue(struct kunit *test,
++					 struct mvx_session *s, enum mvx_direction dir)
++{
++	struct mvx_buffer *buf = kunit_kzalloc(test, sizeof(*buf), GFP_KERNEL);
++	struct mvx_mmu_pages *pages = kunit_kzalloc(test, sizeof(*pages), GFP_KERNEL);
++
++	KUNIT_ASSERT_NOT_NULL(test, buf);
++	KUNIT_ASSERT_NOT_NULL(test, pages);
++	pages->count = 1;
++	pages->va = MVE_PAGE_SIZE;
++	buf->planes[0].pages = pages;
++	buf->planes[0].filled = 32;
++	buf->nplanes = 1;
++	buf->dir = dir;
++	KUNIT_ASSERT_EQ(test, mvx_session_qbuf(s, dir, buf), 0);
++	return buf;
++}
++
++static void mvx_encoder_stop_test(struct kunit *test)
++{
++	struct mvx_test_fw *t = mvx_encode_init(test);
++	struct mvx_session *s = &t->session;
++	struct mvx_buffer *b;
++	unsigned int i;
++
++	for (i = 0; i < MVX_DIR_MAX; ++i) {
++		s->port[i].stream_on = false;
++		KUNIT_EXPECT_EQ(test, mvx_session_send_eos(s), 0);
++		KUNIT_EXPECT_EQ(test, s->encoder_drain, MVX_ENC_RUNNING);
++		s->port[i].stream_on = true;
++	}
++	KUNIT_ASSERT_EQ(test, mvx_session_send_eos(s), 0);
++	KUNIT_EXPECT_EQ(test, s->encoder_drain, MVX_ENC_EMPTY);
++	KUNIT_EXPECT_EQ(test, mvx_encoder_start(s), -EBUSY);
++	b = mvx_encode_queue(test, s, MVX_DIR_OUTPUT);
++	KUNIT_EXPECT_EQ(test, b->planes[0].filled, 0U);
++	KUNIT_EXPECT_EQ(test, t->last, 1U);
++	KUNIT_EXPECT_EQ(test, mvx_session_send_eos(s), -EBUSY);
++	KUNIT_EXPECT_EQ(test, mvx_session_streamoff(s, MVX_DIR_OUTPUT), 0);
++	KUNIT_EXPECT_EQ(test, s->encoder_drain, MVX_ENC_RUNNING);
++	s->port[MVX_DIR_OUTPUT].stream_on = true;
++	mvx_encode_queue(test, s, MVX_DIR_OUTPUT);
++	KUNIT_EXPECT_EQ(test, mvx_session_send_eos(s), 0);
++	KUNIT_EXPECT_EQ(test, t->last, 2U);
++	KUNIT_EXPECT_EQ(test, t->messages, 0U);
++}
++
++static void mvx_encoder_pending_test(struct kunit *test)
++{
++	unsigned int n, i;
++
++	for (n = 1; n <= 4; n++) {
++		struct mvx_test_fw *t = mvx_encode_init(test);
++		struct mvx_session *s = &t->session;
++		struct mvx_buffer *raw[4], *cap;
++
++		for (i = 0; i < n; ++i)
++			raw[i] = mvx_encode_queue(test, s, MVX_DIR_INPUT);
++		if (n == 1)
++			KUNIT_EXPECT_EQ(test, mvx_session_send_eos(s), 0);
++		s->fw_bin = ERR_PTR(-EINPROGRESS);
++		cap = mvx_encode_queue(test, s, MVX_DIR_OUTPUT);
++		if (n != 1)
++			KUNIT_EXPECT_EQ(test, mvx_session_send_eos(s), 0);
++		KUNIT_ASSERT_EQ(test, s->encoder_drain, MVX_ENC_WAIT);
++		KUNIT_EXPECT_EQ(test, t->returned, 0U);
++		KUNIT_EXPECT_EQ(test, t->messages, 0U);
++		KUNIT_EXPECT_EQ(test, mvx_session_send_eos(s), -EBUSY);
++		s->fw_bin = (void *)t;
++		KUNIT_ASSERT_EQ(test, mvx_submit_pending(s), 0);
++		for (i = 0; i < n; ++i)
++			KUNIT_EXPECT_PTR_EQ(test, t->sent[i], raw[i]);
++		KUNIT_EXPECT_PTR_EQ(test, t->sent[n], cap);
++		KUNIT_EXPECT_NULL(test, t->sent[n + 1]);
++		KUNIT_EXPECT_EQ(test, mvx_session_send_eos(s), -EBUSY);
++		KUNIT_EXPECT_EQ(test, mvx_encoder_start(s), -EBUSY);
++		cap = mvx_encode_queue(test, s, MVX_DIR_OUTPUT);
++		KUNIT_EXPECT_PTR_EQ(test, t->sent[n + 2], cap);
++		KUNIT_EXPECT_EQ(test, t->messages, n + 3);
++		KUNIT_EXPECT_EQ(test, t->last, 0U);
++	}
++}
++
++static int mvx_test_get(struct mvx_fw *fw, struct mvx_fw_msg *msg);
++
++static void mvx_encoder_restart_test(struct kunit *test)
++{
++	struct mvx_test_fw *t = mvx_encode_init(test);
++	struct mvx_session *s = &t->session;
++	struct mvx_buffer *raw;
++
++	s->fw_bin = (void *)t;
++	s->fw.ops.handle_rpc = mvx_test_rpc;
++	s->fw.ops.handle_fw_ram_print = mvx_test_rpc;
++	s->fw.ops.get_message = mvx_test_get;
++	mvx_encode_queue(test, s, MVX_DIR_INPUT);
++	KUNIT_ASSERT_EQ(test, mvx_session_send_eos(s), 0);
++	KUNIT_EXPECT_EQ(test, s->encoder_drain, MVX_ENC_SENT);
++	KUNIT_EXPECT_EQ(test, mvx_session_send_eos(s), -EBUSY);
++	KUNIT_EXPECT_EQ(test, t->messages, 2U);
++	/* Late credit, a data-bearing LAST, then the raw completion. */
++	t->reply.code = MVX_FW_CODE_BUFFER;
++	t->reply.buf = mvx_encode_queue(test, s, MVX_DIR_OUTPUT);
++	t->reply.buf->flags = MVX_BUFFER_EOS | MVX_BUFFER_EOF;
++	mvx_session_irq(&s->isession);
++	KUNIT_EXPECT_EQ(test, t->last, 1U);
++	KUNIT_EXPECT_EQ(test, t->sent[2]->planes[0].filled, 32U);
++	KUNIT_EXPECT_EQ(test, s->encoder_drain, MVX_ENC_LAST);
++	mvx_encoder_dequeued(s, true, 1);
++	KUNIT_EXPECT_EQ(test, mvx_encoder_start(s), -EBUSY);
++	t->reply.code = MVX_FW_CODE_BUFFER;
++	t->reply.buf = t->sent[0];
++	mvx_session_irq(&s->isession);
++	KUNIT_EXPECT_EQ(test, t->returned, 2U);
++	mvx_encoder_dequeued(s, false, 0);
++	KUNIT_EXPECT_EQ(test, mvx_encoder_start(s), -EBUSY);
++	mvx_encoder_dequeued(s, true, 0);
++	KUNIT_EXPECT_EQ(test, mvx_session_send_eos(s), 0);
++	raw = mvx_encode_queue(test, s, MVX_DIR_INPUT);
++	KUNIT_EXPECT_EQ(test, t->messages, 3U);
++	KUNIT_ASSERT_EQ(test, mvx_encoder_start(s), 0);
++	KUNIT_EXPECT_PTR_EQ(test, t->sent[3], raw);
++	KUNIT_EXPECT_EQ(test, mvx_encoder_start(s), 0);
++	KUNIT_EXPECT_EQ(test, t->messages, 4U);
++}
++
++static void mvx_encoder_abort_test(struct kunit *test)
++{
++	struct mvx_test_fw *t = mvx_encode_init(test);
++	struct mvx_session *s = &t->session;
++
++	mvx_encode_queue(test, s, MVX_DIR_INPUT);
++	KUNIT_ASSERT_EQ(test, mvx_session_send_eos(s), 0);
++	KUNIT_ASSERT_EQ(test, mvx_session_streamoff(s, MVX_DIR_INPUT), 0);
++	KUNIT_EXPECT_TRUE(test, list_empty(&s->port[MVX_DIR_INPUT].buffer_queue));
++	mvx_encode_queue(test, s, MVX_DIR_OUTPUT);
++	KUNIT_EXPECT_EQ(test, t->last, 1U);
++	KUNIT_EXPECT_EQ(test, t->messages, 0U);
++	KUNIT_ASSERT_EQ(test, mvx_session_streamon(s, MVX_DIR_INPUT), 0);
++	KUNIT_EXPECT_EQ(test, s->encoder_drain, MVX_ENC_RUNNING);
++
++	/* A failed flush must not fabricate LAST or bypass termination. */
++	s->fw_bin = (void *)t;
++	KUNIT_ASSERT_EQ(test, mvx_session_send_eos(s), 0);
++	s->fw.ops.put_message = mvx_test_flush_failure;
++	KUNIT_EXPECT_EQ(test, mvx_session_streamoff(s, MVX_DIR_INPUT), -EIO);
++	KUNIT_EXPECT_EQ(test, t->terminated, 1U);
++	KUNIT_EXPECT_EQ(test, t->errors, 1U);
++	KUNIT_EXPECT_EQ(test, t->last, 1U);
++	KUNIT_EXPECT_EQ(test, s->encoder_drain, MVX_ENC_RUNNING);
++}
++
++static void mvx_encode_release(struct kobject *kobj)
++{
++	/* The fixture is managed by KUnit. */
++}
++
++static void mvx_encoder_cancel_test(struct kunit *test)
++{
++	static const struct kobj_type type = { .release = mvx_encode_release };
++	struct mvx_fw_bin *bin = kunit_kzalloc(test, sizeof(*bin), GFP_KERNEL);
++	struct mvx_fw_cache *cache = kunit_kzalloc(test, sizeof(*cache), GFP_KERNEL);
++	struct mvx_test_fw *t = mvx_encode_init(test);
++	struct mvx_session *s = &t->session;
++	struct mutex lock;
++	unsigned int i;
++
++	KUNIT_ASSERT_NOT_NULL(test, bin);
++	KUNIT_ASSERT_NOT_NULL(test, cache);
++	kobject_init(&bin->kobj, &type);
++	mutex_init(&lock);
++	mutex_init(&bin->mutex);
++	mutex_init(&cache->mutex);
++	INIT_LIST_HEAD(&bin->event_list);
++	INIT_LIST_HEAD(&cache->fw_bin_list);
++	list_add(&bin->cache_head, &cache->fw_bin_list);
++	bin->cache = s->cache = cache;
++	s->isession.mutex = &lock;
++	/* Cancel before detach, cancel after detach, and fail while live. */
++	for (i = 0; i < 3; ++i) {
++		bin->ready = false;
++		s->port[MVX_DIR_OUTPUT].stream_on = true;
++		s->fw_bin = ERR_PTR(-EINPROGRESS);
++		mvx_session_get(s);
++		KUNIT_ASSERT_EQ(test, mvx_fw_cache_get(cache, bin->format, bin->dir,
++				&s->fw_event, &bin->hw_ver, false), 0);
++		KUNIT_ASSERT_EQ(test, mvx_session_send_eos(s), 0);
++		if (i) {
++			bin->ready = true;
++			list_del_init(&s->fw_event.head);
++		}
++		if (i != 2)
++			KUNIT_ASSERT_EQ(test, mvx_session_streamoff(s, MVX_DIR_OUTPUT), 0);
++		if (i) {
++			if (i == 1)
++				KUNIT_EXPECT_EQ(test, mvx_session_streamon(s, MVX_DIR_OUTPUT), -EBUSY);
++			bin->nonsecure.fw = ERR_PTR(-ENOENT);
++			fw_bin_ready(bin, s, false);
++		}
++		KUNIT_EXPECT_NULL(test, s->fw_event.pending);
++		KUNIT_EXPECT_NULL(test, s->fw_bin);
++		KUNIT_EXPECT_EQ(test, kref_read(&s->isession.kref), 1U);
++		KUNIT_EXPECT_EQ(test, kref_read(&bin->kobj.kref), 1U);
++		KUNIT_EXPECT_TRUE(test, try_wait_for_completion(&s->fw_loaded));
++		KUNIT_EXPECT_EQ(test, t->errors, i == 2 ? 1U : 0U);
++		KUNIT_EXPECT_EQ(test, s->encoder_drain, MVX_ENC_RUNNING);
++	}
++	KUNIT_EXPECT_LT(test, mvx_fw_cache_get(cache, bin->format, bin->dir,
++			&s->fw_event, &bin->hw_ver, false), 0);
++	KUNIT_EXPECT_TRUE(test, list_empty(&bin->event_list));
++	KUNIT_EXPECT_EQ(test, kref_read(&bin->kobj.kref), 1U);
++	kobject_put(&bin->kobj);
++}
++
++static void mvx_encoder_failure_test(struct kunit *test)
++{
++	unsigned int i;
++
++	for (i = 1; i <= 3; i++) {
++		struct mvx_test_fw *t = mvx_encode_init(test);
++		struct mvx_session *s = &t->session;
++
++		t->fail_at = i;
++		s->fw_bin = ERR_PTR(-EINPROGRESS);
++		mvx_encode_queue(test, s, MVX_DIR_INPUT);
++		mvx_encode_queue(test, s, MVX_DIR_OUTPUT);
++		KUNIT_ASSERT_EQ(test, mvx_session_send_eos(s), 0);
++		s->fw_bin = (void *)t;
++		KUNIT_EXPECT_EQ(test, mvx_submit_pending(s), -EIO);
++		KUNIT_EXPECT_EQ(test, s->encoder_drain, MVX_ENC_RUNNING);
++		KUNIT_EXPECT_EQ(test, t->messages, i);
++		KUNIT_EXPECT_EQ(test, t->errors, 1U);
++		KUNIT_EXPECT_EQ(test, t->returned, 0U);
++		KUNIT_EXPECT_EQ(test, mvx_session_send_eos(s), -EIO);
++	}
++}
++
+ static int mvx_test_put(struct mvx_fw *fw, struct mvx_fw_msg *msg)
+ {
+ 	struct mvx_test_fw *t = container_of(fw, struct mvx_test_fw, session.fw);
+@@ -1044,6 +1286,11 @@
+ 	KUNIT_CASE(mvx_change_failure_test),
+ 	KUNIT_CASE(mvx_streamoff_test),
+ 	KUNIT_CASE(mvx_encoder_stop_test),
++	KUNIT_CASE(mvx_encoder_pending_test),
++	KUNIT_CASE(mvx_encoder_cancel_test),
++	KUNIT_CASE(mvx_encoder_restart_test),
++	KUNIT_CASE(mvx_encoder_abort_test),
++	KUNIT_CASE(mvx_encoder_failure_test),
+ 	KUNIT_CASE(mvx_resolution_test),
+ 	KUNIT_CASE(mvx_mmap_pool_test),
+ 	KUNIT_CASE(mvx_memory_planes_test),
+--- a/drivers/media/platform/cix/if/mvx_session.c
++++ b/drivers/media/platform/cix/if/mvx_session.c
+@@ -52,6 +52,7 @@
+ #include "mvx_bitops.h"
+ #include "mvx_firmware.h"
+ #include "mvx_firmware_cache.h"
++#include <kunit/visibility.h>
+ #include "mvx_session.h"
+ #include "mvx_seq.h"
+ #include "mvx_secure.h"
+@@ -557,6 +558,7 @@
+ static void send_event_error(struct mvx_session *session,
+                  long error)
+ {
++    session->encoder_drain = MVX_ENC_RUNNING;
+     session->error = error;
+     wake_up(&session->waitq);
+     session->event(session, MVX_SESSION_EVENT_ERROR,
+@@ -2883,12 +2885,17 @@
+             ret = queue_osd_config(session, &session->port[dir].osd_cfg_queue[osd_cfg_index]);
+             osd_cfg_index++;
+         }
++        if (session->is_encoder && session->error) {
++            ret = session->error;
++            break;
++        }
+         ret = queue_buffer(session, dir, buf);
+         pending_buf_idx++;
+         if (!(buf->flags & MVX_BUFFER_FRAME_FLAG_OSD_MASK)) {
+             osd_buffer_idx++;//check for yuv bffer
+         }
+-        if (ret == -EAGAIN && (buf->flags & MVX_BUFFER_FRAME_NEED_REALLOC)) {
++        if (!session->is_encoder && ret == -EAGAIN &&
++            (buf->flags & MVX_BUFFER_FRAME_NEED_REALLOC)) {
+             /* Returning the last stale buffer is not a session error. */
+             list_del(&buf->head);
+             session->event(session, MVX_SESSION_EVENT_BUFFER, buf);
+@@ -2932,6 +2939,27 @@
+     }
+ }
+ 
++/* Send the marker on the same FIFO as the raw frames, never ahead of
++ * host-pending data. A failed send may already have reached firmware.
++ */
++static int encoder_eos(struct mvx_session *session)
++{
++    session->encoder_drain = MVX_ENC_SENT;
++    return fw_eos(session);
++}
++
++VISIBLE_IF_KUNIT int mvx_submit_pending(struct mvx_session *session)
++{
++    int ret;
++
++    ret = queue_pending_buffers(session, MVX_DIR_INPUT);
++    if (!ret)
++        ret = queue_pending_buffers(session, MVX_DIR_OUTPUT);
++    if (!ret && session->encoder_drain == MVX_ENC_WAIT)
++        ret = encoder_eos(session);
++    return ret;
++}
++
+ /**
+  * fw_bin_ready() - Complete firmware configuration.
+  * @bin: Firmware binary whose load request completed.
+@@ -2948,7 +2976,7 @@
+  * Else the the client session is registered and the firmware instance is
+  * constructed.
+  */
+-static void fw_bin_ready(struct mvx_fw_bin *bin,
++VISIBLE_IF_KUNIT void fw_bin_ready(struct mvx_fw_bin *bin,
+              void *arg,
+              bool same_thread)
+ {
+@@ -3001,30 +3029,17 @@
+ 
+     ret = fw_initial_setup(session);
+     if (ret != 0) {
+-        send_event_error(session, ret);
+-        goto unregister_csession;
+-    }
+-
+-    ret = queue_pending_buffers(session, MVX_DIR_INPUT);
+-    if (ret != 0) {
+-        send_event_error(session, ret);
++        if (!session->error)
++            send_event_error(session, ret);
+         goto unregister_csession;
+     }
+ 
+-    ret = queue_pending_buffers(session, MVX_DIR_OUTPUT);
+-    if (ret != 0) {
+-        send_event_error(session, ret);
++    ret = mvx_submit_pending(session);
++    if (ret) {
++        if (!session->error)
++            send_event_error(session, ret);
+         goto unregister_csession;
+     }
+-
+-    /* Both queues are now published. The normal EOS path reports any
+-     * submission failure without relinquishing firmware-owned buffers.
+-     */
+-    if (session->encoder_stop_pending) {
+-        session->encoder_stop_pending = false;
+-        fw_eos(session);
+-    }
+-
+     goto done;
+ 
+ unregister_csession:
+@@ -3035,7 +3050,6 @@
+     session->csession = NULL;
+ 
+ put_fw_bin:
+-    session->encoder_stop_pending = false;
+     mvx_fw_cache_put(session->cache, bin);
+     session->fw_bin = NULL;
+ done:
+@@ -3948,6 +3962,124 @@
+     session->event(session, MVX_SESSION_EVENT_BUFFER, buf);
+ }
+ 
++static int request_fw(struct mvx_session *session)
++{
++    enum mvx_direction bdir;
++    struct mvx_hw_ver hw_ver;
++    enum mvx_direction i;
++    int ret = 0;
++
++    bdir = get_bitstream_port(session);
++    if (bdir >= MVX_DIR_MAX) {
++        MVX_SESSION_WARN(session,
++                 "Session only support decoding and encoding, but not transcoding. input_format=%u, output_format=%u.",
++                 session->port[MVX_DIR_INPUT].format,
++                 session->port[MVX_DIR_OUTPUT].format);
++        return -EINVAL;
++    }
++
++    /* Verify that client can handle input and output formats. */
++    for (i = MVX_DIR_INPUT; i < MVX_DIR_MAX; i++) {
++        uint64_t formats;
++
++        session->client_ops->get_formats(session->client_ops,
++                         i, &formats);
++
++        if (!mvx_test_bit(session->port[i].format, &formats)) {
++            MVX_SESSION_WARN(session,
++                     "Client cannot support requested formats. input_format=%u, output_format=%u.",
++                     session->port[MVX_DIR_INPUT].format,
++                     session->port[MVX_DIR_OUTPUT].format);
++            return -ENODEV;
++        }
++    }
++
++    /* Increment session reference count and flag fw bin as pending. */
++    mvx_session_get(session);
++    reinit_completion(&session->fw_loaded);
++    session->fw_bin = ERR_PTR(-EINPROGRESS);
++    session->client_ops->get_hw_ver(session->client_ops, &hw_ver);
++
++    /* Requesting firmware binary to be loaded. */
++    ret = mvx_fw_cache_get(session->cache, session->port[bdir].format,
++                   bdir, &session->fw_event, &hw_ver,
++                   session->isession.securevideo);
++    if (ret != 0) {
++        session->fw_bin = NULL;
++        complete(&session->fw_loaded);
++        mvx_session_put(session);
++        return ret;
++    }
++
++    return session->is_encoder ? session->error : 0;
++}
++
++/* Only a host-owned slot can be completed without a firmware response. */
++static void encoder_empty_last(struct mvx_session *session)
++{
++    struct list_head *queue = &session->port[MVX_DIR_OUTPUT].buffer_queue;
++    struct mvx_buffer *buf;
++    unsigned int i;
++
++    session->encoder_drain = MVX_ENC_EMPTY;
++    if (list_empty(queue))
++        return;
++    buf = list_first_entry(queue, struct mvx_buffer, head);
++    list_del_init(&buf->head);
++    mvx_buffer_clear(buf);
++    buf->data_offset = 0;
++    for (i = 0; i < buf->nplanes; i++)
++        buf->planes[i].offset = 0;
++    buf->flags = MVX_BUFFER_EOS;
++    session->encoder_drain = MVX_ENC_LAST;
++    session->event(session, MVX_SESSION_EVENT_BUFFER, buf);
++}
++
++/* vb2 may start either queue without a buffer. Preserve the old cold
++ * startup threshold without losing a STOP before the first CAPTURE QBUF.
++ */
++static int encoder_kick(struct mvx_session *session)
++{
++    int ret;
++
++    if (!is_stream_on(session) || IS_ERR(session->fw_bin))
++        return 0;
++    if (!session->fw_bin) {
++        if (list_empty(&session->port[MVX_DIR_INPUT].buffer_queue) ||
++            list_empty(&session->port[MVX_DIR_OUTPUT].buffer_queue))
++            return 0;
++        return request_fw(session);
++    }
++    ret = mvx_submit_pending(session);
++    if (!ret)
++        ret = switch_in(session);
++    return ret;
++}
++
++void mvx_encoder_dequeued(struct mvx_session *session, bool last, unsigned int raw)
++{
++    /* LAST and the final raw DQBUF may arrive in either order. */
++    if (session->encoder_drain == MVX_ENC_LAST && last && !raw)
++        session->encoder_drain = MVX_ENC_STOPPED;
++}
++
++int mvx_encoder_start(struct mvx_session *session)
++{
++    int ret;
++
++    if (session->error)
++        return session->error;
++    if (session->encoder_drain == MVX_ENC_RUNNING)
++        return 0;
++    if (session->encoder_drain != MVX_ENC_STOPPED)
++        return -EBUSY;
++    session->encoder_drain = MVX_ENC_RUNNING;
++    ret = encoder_kick(session);
++    if (ret && !session->error)
++        send_event_error(session, ret);
++    return ret;
++}
++
+ int mvx_session_qbuf(struct mvx_session *session,
+              enum mvx_direction dir,
+              struct mvx_buffer *buf)
+@@ -3959,6 +4091,23 @@
+     buf->source_last = false;
+     buf->in_flags = buf->flags;
+ 
++    if (session->is_encoder &&
++        (!is_stream_on(session) || !is_fw_loaded(session) ||
++         session->encoder_drain >= MVX_ENC_ABORT)) {
++        list_add_tail(&buf->head, &session->port[dir].buffer_queue);
++        if (session->encoder_drain == MVX_ENC_EMPTY)
++            encoder_empty_last(session);
++        else if (session->encoder_drain < MVX_ENC_ABORT) {
++            ret = encoder_kick(session);
++            /* This buffer is already on the host or firmware list.
++             * Fail the queue, never complete the same buffer here too.
++             */
++            if (ret && !session->error)
++                send_event_error(session, ret);
++        }
++        return 0;
++    }
++
+     if (dir == MVX_DIR_OUTPUT && !session->is_encoder &&
+         session->port[dir].in_port_changing) {
+         struct mvx_session_port *p = &session->port[dir];
+@@ -3989,24 +4138,23 @@
+     struct mvx_session_port *port = &session->port[MVX_DIR_OUTPUT];
+     struct mvx_buffer *buf;
+ 
+-    if (session->error != 0)
++    if (session->is_encoder && !is_stream_on(session))
++        return 0;
++    if (session->error)
+         return session->error;
+-
+     if (session->is_encoder) {
+-        /* STOP before both queues stream has no effect. During a cold
+-         * load the raw frames are still on the host queue. Returning a
+-         * synthetic LAST here would silently discard the entire encode.
+-         */
+-        if (!is_stream_on(session))
++        if (session->encoder_drain == MVX_ENC_STOPPED)
+             return 0;
+-        if (session->encoder_stop_pending)
++        if (session->encoder_drain != MVX_ENC_RUNNING)
+             return -EBUSY;
+-        if (session->fw_bin == ERR_PTR(-EINPROGRESS)) {
+-            session->encoder_stop_pending = true;
+-            return 0;
+-        }
+-        if (!is_fw_loaded(session))
+-            return -EIO;
++        if (is_fw_loaded(session))
++            return encoder_eos(session);
++        if (!session->fw_bin &&
++            list_empty(&session->port[MVX_DIR_INPUT].buffer_queue))
++            encoder_empty_last(session);
++        else
++            session->encoder_drain = MVX_ENC_WAIT;
++        return 0;
+     }
+ 
+     if (is_fw_loaded(session) != false)
+@@ -4032,10 +4180,7 @@
+ int mvx_session_streamon(struct mvx_session *session,
+              enum mvx_direction dir)
+ {
+-    enum mvx_direction bdir;
+-    struct mvx_hw_ver hw_ver;
+-    enum mvx_direction i;
+-    int ret = 0;
++    int ret;
+ 
+     MVX_SESSION_INFO(session, "Stream on. dir=%u.", dir);
+ 
+@@ -4046,12 +4191,18 @@
+     if (session->port[dir].stream_on != false)
+         return 0;
+ 
++    if (session->is_encoder && session->encoder_drain == MVX_ENC_ABORT)
++        return -EBUSY;
+     session->port[dir].stream_on = true;
+ 
+     /* Check that both ports are stream on. */
+     if (!is_stream_on(session))
+         return 0;
+ 
++    /* A raw queue restart after cancellation resumes encoding. */
++    if (session->is_encoder && dir == MVX_DIR_INPUT)
++        session->encoder_drain = MVX_ENC_RUNNING;
++
+     /* A detached encoder callback from a canceled generation must
+      * observe stream-off before this embedded event can be reused.
+      */
+@@ -4098,55 +4249,13 @@
+         if (ret != 0)
+             goto disable_port;
+ 
+-        return 0;
+-    }
+-
+-    bdir = get_bitstream_port(session);
+-    if (bdir >= MVX_DIR_MAX) {
+-        MVX_SESSION_WARN(session,
+-                 "Session only support decoding and encoding, but not transcoding. input_format=%u, output_format=%u.",
+-                 session->port[MVX_DIR_INPUT].format,
+-                 session->port[MVX_DIR_OUTPUT].format);
+-        ret = -EINVAL;
+-        goto disable_port;
+-    }
+-
+-    /* Verify that client can handle input and output formats. */
+-    for (i = MVX_DIR_INPUT; i < MVX_DIR_MAX; i++) {
+-        uint64_t formats;
+-
+-        session->client_ops->get_formats(session->client_ops,
+-                         i, &formats);
+-
+-        if (!mvx_test_bit(session->port[i].format, &formats)) {
+-            MVX_SESSION_WARN(session,
+-                     "Client cannot support requested formats. input_format=%u, output_format=%u.",
+-                     session->port[MVX_DIR_INPUT].format,
+-                     session->port[MVX_DIR_OUTPUT].format);
+-            ret = -ENODEV;
+-            goto disable_port;
+-        }
+-    }
+-
+-    /* Increment session reference count and flag fw bin as pending. */
+-    mvx_session_get(session);
+-    reinit_completion(&session->fw_loaded);
+-    session->fw_bin = ERR_PTR(-EINPROGRESS);
+-    session->client_ops->get_hw_ver(session->client_ops, &hw_ver);
+-
+-    /* Requesting firmware binary to be loaded. */
+-    ret = mvx_fw_cache_get(session->cache, session->port[bdir].format,
+-                   bdir, &session->fw_event, &hw_ver,
+-                   session->isession.securevideo);
+-    if (ret != 0) {
+-        session->port[dir].stream_on = false;
+-        session->fw_bin = NULL;
+-        complete(&session->fw_loaded);
+-        mvx_session_put(session);
+-        return ret;
++        if (!session->is_encoder)
++            return 0;
+     }
+ 
+-    return 0;
++    ret = session->is_encoder ? encoder_kick(session) : request_fw(session);
++    if (!ret)
++        return 0;
+ 
+ disable_port:
+     session->port[dir].stream_on = false;
+@@ -4161,6 +4270,10 @@
+     struct mvx_buffer *buf;
+     struct mvx_buffer *tmp;
+     int ret = 0;
++    bool sent = session->encoder_drain == MVX_ENC_SENT;
++    bool abort = dir == MVX_DIR_INPUT &&
++        (sent || session->encoder_drain == MVX_ENC_WAIT ||
++         session->encoder_drain == MVX_ENC_EMPTY);
+ 
+     MVX_SESSION_INFO(session, "Stream off. dir=%u.", dir);
+ 
+@@ -4172,7 +4285,8 @@
+     }
+     if (dir == MVX_DIR_OUTPUT)
+         session->resume_after_flush = false;
+-    session->encoder_stop_pending = false;
++    if (session->is_encoder)
++        session->encoder_drain = abort ? MVX_ENC_ABORT : MVX_ENC_RUNNING;
+ 
+     if (is_fw_loaded(session)) {
+         /* Join an outstanding flush before deciding whether to issue one.
+@@ -4191,6 +4305,21 @@
+         }
+         if (!ret && (port->is_flushing || !port->flushed || port->buffer_count))
+             ret = -EIO;
++        /* An EOS already sent belongs to the old stream. Retire both
++         * sides before reusing slots or emitting a host-side LAST.
++         */
++        if (!ret && sent) {
++            enum mvx_direction other = dir == MVX_DIR_INPUT ?
++                MVX_DIR_OUTPUT : MVX_DIR_INPUT;
++            struct mvx_session_port *peer = &session->port[other];
++
++            if (!peer->flushed && !peer->is_flushing)
++                ret = fw_flush(session, other);
++            if (!ret)
++                ret = wait_pending(session);
++            if (!ret && (!peer->flushed || peer->is_flushing || peer->buffer_count))
++                ret = -EIO;
++        }
+         if (ret) {
+             if (!session->error)
+                 send_event_error(session, ret);
+@@ -4198,6 +4327,10 @@
+         }
+     }
+ 
++    if (!ret && abort && session->encoder_drain == MVX_ENC_ABORT &&
++        session->port[MVX_DIR_OUTPUT].stream_on)
++        encoder_empty_last(session);
++
+     /* vb2 will return all ACTIVE buffers. Unlink both host lists first,
+      * without sending completion callbacks that could submit new work.
+      */
+@@ -4362,6 +4495,14 @@
+         return;
+     }
+     session->port[buf->dir].buffer_count--;
++    if (session->is_encoder && buf->dir == MVX_DIR_OUTPUT) {
++        if (session->encoder_drain == MVX_ENC_ABORT) {
++            list_add_tail(&buf->head, &output->buffer_queue);
++            return;
++        }
++        if (session->encoder_drain == MVX_ENC_SENT && (buf->flags & MVX_BUFFER_EOS))
++            session->encoder_drain = MVX_ENC_LAST;
++    }
+ 
+     MVX_SESSION_INFO(session,
+                      "Firmware rsp: Buffer. dir=%u, len=[%u, %u, %u], flags=0x%08x, eos=%u",
+--- a/drivers/media/platform/cix/if/mvx_session.h
++++ b/drivers/media/platform/cix/if/mvx_session.h
+@@ -310,7 +310,16 @@
+     struct mvx_fw_bin *fw_bin;
+     struct mvx_fw_event fw_event;
+     struct completion fw_loaded;
+-    bool encoder_stop_pending; /* Protected by the session mutex. */
++    /* Serialized by the session mutex, including the loader callback. */
++    enum {
++        MVX_ENC_RUNNING,
++        MVX_ENC_WAIT,       /* Input on host, firmware or credit pending */
++        MVX_ENC_SENT,       /* One EOS published to firmware */
++        MVX_ENC_ABORT,      /* Recover coded slots during raw STREAMOFF */
++        MVX_ENC_EMPTY,      /* Host owes the next CAPTURE an empty LAST */
++        MVX_ENC_LAST,       /* LAST returned, waiting for both dequeues */
++        MVX_ENC_STOPPED,
++    } encoder_drain;
+     enum mvx_fw_state fw_state;
+     wait_queue_head_t waitq;
+     struct timer_list watchdog_timer;
+@@ -613,6 +622,12 @@
+  * Return: 0 on success, else error code.
+  */
+ int mvx_session_send_eos(struct mvx_session *session);
++void mvx_encoder_dequeued(struct mvx_session *session, bool last, unsigned int raw);
++int mvx_encoder_start(struct mvx_session *session);
++#if IS_ENABLED(CONFIG_KUNIT)
++int mvx_submit_pending(struct mvx_session *session);
++void fw_bin_ready(struct mvx_fw_bin *bin, void *arg, bool same_thread);
++#endif
+ 
+ /**
+  * mvx_session_streamon() - Enable stream on input or output port.
+--- a/drivers/media/platform/cix/if/v4l2/mvx_v4l2_vidioc.c
++++ b/drivers/media/platform/cix/if/v4l2/mvx_v4l2_vidioc.c
+@@ -501,6 +501,8 @@
+                 q, q->type, cnt);
+ 
+     ret = mvx_session_streamon(&vsession->session, vport->dir);
++    if (!ret && session->is_encoder && vport->dir == MVX_DIR_INPUT)
++        vb2_clear_last_buffer_dequeued(&vsession->port[MVX_DIR_OUTPUT].vb2_queue);
+     if (ret)
+         mvx_session_streamoff(session, vport->dir);
+ 
+@@ -545,6 +547,13 @@
+                 "v4l2: Stop streaming. queue=%px, type=%u.",
+                 q, q->type);
+ 
++    /* A partial coded picture held for merging is host-owned too. */
++    if (vport->dir == MVX_DIR_INPUT && session->is_encoder &&
++        session->encoder_drain == MVX_ENC_SENT && vsession->frame_bits_buf) {
++        list_add(&vsession->frame_bits_buf->buf.head,
++             &session->port[MVX_DIR_OUTPUT].buffer_queue);
++        vsession->frame_bits_buf = NULL;
++    }
+     mvx_session_streamoff(&vsession->session, vport->dir);
+ 
+     /*
+@@ -765,7 +774,13 @@
+     q->mem_ops = &vb2_dma_sg_memops;
+     q->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
+     q->allow_zero_bytesused = true;
+-    if (vport->dir == MVX_DIR_OUTPUT && mvx_is_frame(vport->port->format))
++    /* Report STREAMON/OFF to the encoder even without credits. Keep
++     * the previous two-buffer allocation floor on both queues.
++     */
++    if (vport->vsession->ext->is_encoder) {
++        q->min_reqbufs_allocation = 2;
++        q->MVX_VB2_MIN_BUFFERS_NEEDED = 0;
++    } else if (vport->dir == MVX_DIR_OUTPUT && mvx_is_frame(vport->port->format))
+         q->MVX_VB2_MIN_BUFFERS_NEEDED = 0;
+     else
+         q->MVX_VB2_MIN_BUFFERS_NEEDED = 1;
+@@ -1602,6 +1617,22 @@
+     return 0;
+ }
+ 
++/* During wait_pending() the session mutex is released for IRQ work.
++ * A stream transition is incomplete until vb2 and both MVX ports agree.
++ */
++static bool encoder_transition(struct mvx_v4l2_session *vsession)
++{
++    unsigned int i;
++
++    if (!vsession->session.is_encoder)
++        return false;
++    for (i = 0; i < MVX_DIR_MAX; ++i)
++        if (vb2_is_streaming(&vsession->port[i].vb2_queue) !=
++            vsession->session.port[i].stream_on)
++            return true;
++    return false;
++}
++
+ int mvx_v4l2_vidioc_streamon(struct file *file,
+                  void *priv,
+                  enum v4l2_buf_type type)
+@@ -1617,6 +1648,10 @@
+     if (ret != 0)
+         return ret;
+ 
++    if (encoder_transition(vsession)) {
++        mutex_unlock(&vsession->mutex);
++        return -EBUSY;
++    }
+     ret = vb2_streamon(&vsession->port[dir].vb2_queue, type);
+     if (ret != 0)
+         MVX_SESSION_WARN(&vsession->session,
+@@ -1642,6 +1677,10 @@
+     if (ret != 0)
+         return ret;
+ 
++    if (encoder_transition(vsession)) {
++        mutex_unlock(&vsession->mutex);
++        return -EBUSY;
++    }
+     ret = vb2_streamoff(&vsession->port[dir].vb2_queue, type);
+     if (!ret && vsession->session.error)
+         ret = vsession->session.error;
+@@ -1675,9 +1714,16 @@
+     if (ret != 0)
+         return ret;
+ 
++    cmd->flags = 0;
+     switch (cmd->cmd) {
++    case V4L2_ENC_CMD_START:
++        ret = mvx_encoder_start(&vsession->session);
++        if (!ret)
++            vb2_clear_last_buffer_dequeued(&vsession->port[MVX_DIR_OUTPUT].vb2_queue);
++        break;
+     case V4L2_ENC_CMD_STOP:
+-        ret = mvx_session_send_eos(&vsession->session);
++        ret = encoder_transition(vsession) ? 0 :
++            mvx_session_send_eos(&vsession->session);
+         break;
+     default:
+         MVX_SESSION_WARN(&vsession->session,
+@@ -1700,7 +1746,9 @@
+         return -ENOTTY;
+ 
+     switch (cmd->cmd) {
++    case V4L2_ENC_CMD_START:
+     case V4L2_ENC_CMD_STOP:
++        cmd->flags = 0;
+         return 0;
+     default:
+         return -EINVAL;
+@@ -1934,7 +1982,10 @@
+     }
+ 
+     /* Do not let a later raw frame overtake the deferred EOS. */
+-    if (dir == MVX_DIR_INPUT && vsession->session.encoder_stop_pending) {
++    if (encoder_transition(vsession) ||
++        (dir == MVX_DIR_INPUT && vport->port->stream_on &&
++         vsession->session.encoder_drain != MVX_ENC_RUNNING &&
++         vsession->session.encoder_drain != MVX_ENC_STOPPED)) {
+         mutex_unlock(&vsession->mutex);
+         return -EBUSY;
+     }
+@@ -2022,6 +2073,11 @@
+         goto unlock_mutex;
+     }
+ 
++    if (vsession->session.is_encoder)
++        mvx_encoder_dequeued(&vsession->session,
++            vsession->port[MVX_DIR_OUTPUT].vb2_queue.last_buffer_dequeued,
++            vsession->port[MVX_DIR_INPUT].vb2_queue.queued_count);
++
+     vb = vport->vb2_queue.bufs[b->index];
+     if (dir == MVX_DIR_OUTPUT && (b->flags & V4L2_BUF_FLAG_LAST) &&
+         !vb2_to_mvx_v4l2_buffer(vb)->buf.source_last) {

@@ -1,0 +1,30 @@
+watchdog: sbsa: stop an unexpectedly enabled watchdog before restoring WOR
+
+If firmware returns an enabled timer to an inactive watchdog device,
+the core has no keeper for it. Restore the stopped state before writing
+WOR and leave the existing decision to restart to watchdog_hw_running().
+
+Adapted from jbuck2005's Orange Pi 6 investigation:
+https://github.com/armbian/build/commit/0f0cf316f7c4a750dbc5a224f664ad7cde956a65
+
+These kernels already program WOR on resume. Avoid a shadow timeout
+and extra checks on every start. No Orion reset is attributed to this.
+
+diff --git a/drivers/watchdog/sbsa_gwdt.c b/drivers/watchdog/sbsa_gwdt.c
+--- a/drivers/watchdog/sbsa_gwdt.c
++++ b/drivers/watchdog/sbsa_gwdt.c
+@@ -480,6 +480,14 @@ static int __maybe_unused sbsa_gwdt_resume(struct device *dev)
+ {
+ 	struct sbsa_gwdt *gwdt = dev_get_drvdata(dev);
+ 
++	/*
++	 * Suspend leaves the device stopped. If firmware enabled it, an
++	 * inactive Linux watchdog would otherwise run without a keeper.
++	 * Stop it before updating either half of a split WOR.
++	 */
++	if (readl(gwdt->control_base + SBSA_GWDT_WCS) & SBSA_GWDT_WCS_EN)
++		sbsa_gwdt_stop(&gwdt->wdd);
++
+ 	/*
+ 	 * Firmware is not required to preserve WOR across system sleep, and
+ 	 * some clear it. Enabling the watchdog with WOR = 0 makes it expire

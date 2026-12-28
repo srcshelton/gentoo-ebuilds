@@ -21,7 +21,7 @@ diff --git a/drivers/i2c/busses/i2c-cadence.c b/drivers/i2c/busses/i2c-cadence.c
  };
  
  #define to_cdns_i2c(_nb)	container_of(_nb, struct cdns_i2c, \
-@@ -1442,6 +1444,10 @@ static const struct cdns_platform_data r1p10_i2c_def = {
+@@ -1443,6 +1445,10 @@ static const struct cdns_platform_data r1p10_i2c_def = {
  	.quirks = CDNS_I2C_BROKEN_HOLD_BIT,
  };
  
@@ -32,7 +32,7 @@ diff --git a/drivers/i2c/busses/i2c-cadence.c b/drivers/i2c/busses/i2c-cadence.c
  static const struct of_device_id cdns_i2c_of_match[] = {
  	{ .compatible = "cdns,i2c-r1p10", .data = &r1p10_i2c_def },
  	{ .compatible = "cdns,i2c-r1p14",},
-@@ -1449,6 +1455,26 @@ static const struct of_device_id cdns_i2c_of_match[] = {
+@@ -1450,6 +1456,26 @@ static const struct of_device_id cdns_i2c_of_match[] = {
  };
  MODULE_DEVICE_TABLE(of, cdns_i2c_of_match);
  
@@ -59,7 +59,7 @@ diff --git a/drivers/i2c/busses/i2c-cadence.c b/drivers/i2c/busses/i2c-cadence.c
  /**
   * cdns_i2c_detect_transfer_size - Detect the maximum transfer size supported
   * @id: Device private data structure
-@@ -1480,6 +1506,51 @@ static void cdns_i2c_detect_transfer_size(struct cdns_i2c *id)
+@@ -1481,6 +1507,51 @@ static void cdns_i2c_detect_transfer_size(struct cdns_i2c *id)
  	cdns_i2c_writereg(0, CDNS_I2C_CR_OFFSET);
  }
  
@@ -111,7 +111,7 @@ diff --git a/drivers/i2c/busses/i2c-cadence.c b/drivers/i2c/busses/i2c-cadence.c
  /**
   * cdns_i2c_probe - Platform registration call
   * @pdev:	Handle to the platform device structure
-@@ -1492,10 +1563,10 @@ static void cdns_i2c_detect_transfer_size(struct cdns_i2c *id)
+@@ -1493,10 +1564,10 @@ static void cdns_i2c_detect_transfer_size(struct cdns_i2c *id)
   */
  static int cdns_i2c_probe(struct platform_device *pdev)
  {
@@ -123,7 +123,7 @@ diff --git a/drivers/i2c/busses/i2c-cadence.c b/drivers/i2c/busses/i2c-cadence.c
  
  	id = devm_kzalloc(&pdev->dev, sizeof(*id), GFP_KERNEL);
  	if (!id)
-@@ -1504,11 +1575,9 @@ static int cdns_i2c_probe(struct platform_device *pdev)
+@@ -1505,11 +1576,9 @@ static int cdns_i2c_probe(struct platform_device *pdev)
  	id->dev = &pdev->dev;
  	platform_set_drvdata(pdev, id);
  
@@ -137,7 +137,7 @@ diff --git a/drivers/i2c/busses/i2c-cadence.c b/drivers/i2c/busses/i2c-cadence.c
  
  	id->rinfo.pinctrl = devm_pinctrl_get(&pdev->dev);
  	if (IS_ERR(id->rinfo.pinctrl)) {
-@@ -1530,22 +1599,32 @@ static int cdns_i2c_probe(struct platform_device *pdev)
+@@ -1531,22 +1600,32 @@ static int cdns_i2c_probe(struct platform_device *pdev)
  		return irq;
  
  	id->adap.owner = THIS_MODULE;
@@ -174,7 +174,7 @@ diff --git a/drivers/i2c/busses/i2c-cadence.c b/drivers/i2c/busses/i2c-cadence.c
  	if (IS_ERR(id->reset))
  		return dev_err_probe(&pdev->dev, PTR_ERR(id->reset),
  				     "Failed to request reset.\n");
-@@ -1565,11 +1644,6 @@ static int cdns_i2c_probe(struct platform_device *pdev)
+@@ -1566,11 +1645,6 @@ static int cdns_i2c_probe(struct platform_device *pdev)
  		dev_warn(&pdev->dev, "Unable to register clock notifier.\n");
  	id->input_clk = clk_get_rate(id->clk);
  
@@ -186,7 +186,7 @@ diff --git a/drivers/i2c/busses/i2c-cadence.c b/drivers/i2c/busses/i2c-cadence.c
  #if IS_ENABLED(CONFIG_I2C_SLAVE)
  	/* Set initial mode to master */
  	id->dev_mode = CDNS_I2C_MODE_MASTER;
-@@ -1577,9 +1651,6 @@ static int cdns_i2c_probe(struct platform_device *pdev)
+@@ -1578,9 +1652,6 @@ static int cdns_i2c_probe(struct platform_device *pdev)
  #endif
  	id->ctrl_reg = CDNS_I2C_CR_ACK_EN | CDNS_I2C_CR_NEA | CDNS_I2C_CR_MS;
  
@@ -196,7 +196,7 @@ diff --git a/drivers/i2c/busses/i2c-cadence.c b/drivers/i2c/busses/i2c-cadence.c
  	cdns_i2c_detect_transfer_size(id);
  
  	ret = cdns_i2c_setclk(id->input_clk, id);
-@@ -1658,6 +1729,7 @@ static struct platform_driver cdns_i2c_drv = {
+@@ -1659,6 +1730,7 @@ static struct platform_driver cdns_i2c_drv = {
  	.driver = {
  		.name  = DRIVER_NAME,
  		.of_match_table = cdns_i2c_of_match,
