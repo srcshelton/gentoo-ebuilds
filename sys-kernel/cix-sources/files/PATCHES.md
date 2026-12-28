@@ -500,11 +500,17 @@ restores the saved receive DMA addresses before handing descriptors back
 to the controller. An unprocessed RSS completion can overwrite the address
 in the descriptor.
 
-On an O6 with 7.3.9 and 4 KiB pages, bringing up the RTL8126 reproduced
-SMMU translation faults at IOVA zero even with firmware networking omitted.
-This occurred without an IP address. No reset was established in that run.
-Keep translation enabled. The reset fix alone does not establish fault-free
-wired operation on newer kernels.
+Statistics readers can run before the link worker starts RX and while
+the interface is resetting. The driver now blocks new tally DMA commands
+from reset entry through RX startup under the existing statistics lock.
+The lock is released before polling for reset completion.
+
+O6 reproduced strict SMMU translation faults on port 31 at IOVA zero
+without an IP address, including on 7.3.9 with firmware networking
+omitted. Both 6.18.71 and 7.4.0 reproduced them with the receive reset
+fix on 4 KiB pages. The first event preceded link work on both boots.
+The DMA producer remains unidentified. Keep translation enabled and
+unrestricted wired operation outside the qualified scope.
 
 On the current releases, rtw89 and r8126 use BAR 2 and r8169 uses the
 first memory BAR. They can run without a PCI I/O aperture and clear
@@ -543,6 +549,7 @@ The Linux bridge reports its missing netfilter hook on first use.
 | 7.3 | `7.3.x/80037-r8169-use-only-mmio.patch` | — |
 | 7.4 | `7.4.x/80037-r8169-use-only-mmio.patch` | — |
 | All | `80038-r8126-restore-rx-dma-addresses-on-reset.patch` | — |
+| All | `80039-r8126-gate-tally-dma-across-nic-reset.patch` | — |
 
 </details>
 
