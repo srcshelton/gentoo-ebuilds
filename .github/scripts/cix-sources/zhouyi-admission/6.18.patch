@@ -1,5 +1,5 @@
 diff --git a/drivers/misc/armchina-npu/aipu_job_manager.c b/drivers/misc/armchina-npu/aipu_job_manager.c
-index 03f4cee9919cb65aaf2e989cbd37f2305396e8c6..6229dc6a11a49e308598fb1beb69107c1aeb08b1 100644
+index 77e11ad9aea40549af6699bc25db7a2b59704c25..b60567164fe8fc8d8f0f2986335116c5ca48e98f 100644
 --- a/drivers/misc/armchina-npu/aipu_job_manager.c
 +++ b/drivers/misc/armchina-npu/aipu_job_manager.c
 @@ -2,6 +2,7 @@
@@ -188,15 +188,14 @@ index 03f4cee9919cb65aaf2e989cbd37f2305396e8c6..6229dc6a11a49e308598fb1beb69107c
 +		ktime_get_ns() < manager->trial_deadline_ns;
 +}
 +
- static int aipu_job_manager_destroy_command_pool(struct aipu_job_manager *manager,
- 						 struct aipu_partition *partition,
- 						 bool keep_quiesced)
-@@ -1294,11 +1392,18 @@ static int aipu_job_manager_destroy_command_pool(struct aipu_job_manager *manage
+ /* Sample only while powered and serialized against other pool commands.
+  * IRQ drain can outlive the first idle sample. A late signal (bit 5)
+  * alone also contradicts retirement even without an IRQ level bit.
+@@ -1309,10 +1407,18 @@ static int aipu_job_manager_destroy_command_pool(struct aipu_job_manager *manage
  	ret = partition->ops->destroy_command_pool(partition, 0);
  	if (!ret && partition->irq_obj && partition->irq_obj->irqnum)
  		synchronize_irq(partition->irq_obj->irqnum);
--	if (!ret && IS_IRQ_TO_HANDLE(aipu_read32(partition->reg,
--						    CMD_POOL_INTR_STATUS_REG(partition->id))))
+-	if (!ret && !aipu_v3_pool_clean(partition))
 -		ret = -EBUSY;
 +	/*
 +	 * Test the normal X2 completion assumption only after the matching tail,
@@ -213,7 +212,7 @@ index 03f4cee9919cb65aaf2e989cbd37f2305396e8c6..6229dc6a11a49e308598fb1beb69107c
  	if (!ret) {
  		memset(pool->qlist, 0,
  		       sizeof(*pool->qlist) * AIPU_JOB_QOS_MAX);
-@@ -1351,6 +1456,7 @@ static void aipu_complete_owner(struct aipu_job_manager *manager, struct aipu_fi
+@@ -1365,6 +1471,7 @@ static void aipu_complete_owner(struct aipu_job_manager *manager, struct aipu_fi
  	if (WARN_ON(!owner->p1.active) || --owner->p1.active)
  		return;
  	aipu_mm_acquire_payloads(manager->mm, owner);
@@ -221,7 +220,7 @@ index 03f4cee9919cb65aaf2e989cbd37f2305396e8c6..6229dc6a11a49e308598fb1beb69107c
  	spin_lock_irqsave(&manager->lock, flags);
  	list_for_each_entry_safe(job, next, &owner->p1.pending, pending) {
  		list_del_init(&job->pending);
-@@ -1415,6 +1521,8 @@ static int aipu_stop_pool(struct aipu_job_manager *manager, u32 id,
+@@ -1429,6 +1536,8 @@ static int aipu_stop_pool(struct aipu_job_manager *manager, u32 id,
  	int ret;
  
  	lockdep_assert_held(&manager->op_lock);
@@ -230,7 +229,7 @@ index 03f4cee9919cb65aaf2e989cbd37f2305396e8c6..6229dc6a11a49e308598fb1beb69107c
  	spin_lock_irqsave(&manager->lock, flags);
  	if (!manager->pools[id].created) {
  		spin_unlock_irqrestore(&manager->lock, flags);
-@@ -1425,6 +1533,8 @@ static int aipu_stop_pool(struct aipu_job_manager *manager, u32 id,
+@@ -1439,6 +1548,8 @@ static int aipu_stop_pool(struct aipu_job_manager *manager, u32 id,
  		spin_unlock_irqrestore(&manager->lock, flags);
  		return -EBUSY;
  	}
@@ -239,7 +238,7 @@ index 03f4cee9919cb65aaf2e989cbd37f2305396e8c6..6229dc6a11a49e308598fb1beb69107c
  	manager->faulted_bmap[id] = true;
  	spin_unlock_irqrestore(&manager->lock, flags);
  
-@@ -1437,8 +1547,9 @@ static int aipu_stop_pool(struct aipu_job_manager *manager, u32 id,
+@@ -1451,8 +1562,9 @@ static int aipu_stop_pool(struct aipu_job_manager *manager, u32 id,
  		mutex_lock(&manager->hw_lock);
  		ret = part->ops->abort_command_pool(part, 0);
  		mutex_unlock(&manager->hw_lock);
@@ -251,7 +250,7 @@ index 03f4cee9919cb65aaf2e989cbd37f2305396e8c6..6229dc6a11a49e308598fb1beb69107c
  	}
  	ret = aipu_job_manager_destroy_command_pool(manager, part, false);
  	if (ret)
-@@ -1447,9 +1558,12 @@ static int aipu_stop_pool(struct aipu_job_manager *manager, u32 id,
+@@ -1461,9 +1573,12 @@ static int aipu_stop_pool(struct aipu_job_manager *manager, u32 id,
  	/* Command completion, idle and IRQ drain precede CPU access. */
  	dma_rmb();
  	spin_lock_irqsave(&manager->lock, flags);
@@ -267,7 +266,7 @@ index 03f4cee9919cb65aaf2e989cbd37f2305396e8c6..6229dc6a11a49e308598fb1beb69107c
  	manager->quiescing = aipu_has_pending_event_no_lock(manager);
  	spin_unlock_irqrestore(&manager->lock, flags);
  	aipu_retire_pool(manager, id, event);
-@@ -1775,6 +1889,11 @@ void aipu_job_manager_finish_job_status(struct aipu_job_manager *manager,
+@@ -1789,6 +1904,11 @@ void aipu_job_manager_finish_job_status(struct aipu_job_manager *manager,
  
  	for (poll_iter = 0; poll_iter < snapshot->count; poll_iter++)
  		destroy_aipu_job(manager, snapshot->jobs[poll_iter]);
@@ -280,7 +279,7 @@ index 03f4cee9919cb65aaf2e989cbd37f2305396e8c6..6229dc6a11a49e308598fb1beb69107c
  free_snapshot:
  	kfree(snapshot->status);
 diff --git a/drivers/misc/armchina-npu/aipu_job_manager.h b/drivers/misc/armchina-npu/aipu_job_manager.h
-index a9ba94036acdfd9dc0c55a6d114c2d9c89759662..4b8c39cd516d76157cccf87a8c2dd7c787882e6e 100644
+index afe64997bb9b1a652355cb0a1ca6ad0f8191281d..d0b9e53659a55042edcc9858a0dcfc98fbbbbf4a 100644
 --- a/drivers/misc/armchina-npu/aipu_job_manager.h
 +++ b/drivers/misc/armchina-npu/aipu_job_manager.h
 @@ -212,6 +212,9 @@ struct aipu_job_manager {

@@ -1,4 +1,19 @@
-# Sky1 X2 R2P1 — one ordinary ADD proposed, physical HOLD
+# Sky1 X2 R2P1 — offline controls
+
+The historical one-shot overlay here predates the owned-hold correction.
+Keep it for offline negative tests only. The accepted single-job control
+and sequential candidate are separately pinned at 8b99931a230a and
+48ba069686a6 respectively, on the 71760 stack. Neither is this package.
+
+The ordinary runner now covers 26 cases including real V3 decoding of
+the hold and task in both orders, fresh buffers then reuse, linked and
+independent owners, and the public Compass allocation and release order.
+It injects late register changes after DESTROY to check the 71770 drain
+veto. A dirty sample must retain mappings, block status and signal POLLERR.
+A clean sample is only one part of normal retirement. The simulator's
+fixture cleanup is outside the physical acceptance contract.
+
+## Historical one-shot scope
 
 **No hardware action is authorized.** This is a candidate for independent
 kernel, NPU and Labs review, followed by explicit owner authorization.
