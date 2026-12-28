@@ -103,19 +103,34 @@ def compare_firmware(repo, pptt, mpam, *, profiles=None, revision=FIRMWARE_BUILD
         print(f"Packaged CPU tables passed firmware comparison at {FIRMWARE_BUILD}.")
 
 
-def check_profiles(source, args):
+def replacement_fields(loader, supplemental_only):
+    if supplemental_only:
+        return {}
+    # The retained 7.3 loader predates the board SSDT check. Determine
+    # which identities are mandatory from the consumer, never the header.
+    rtc = "orion_rtc_payload_ok(" in loader
+    fields = {}
+    for (board, family), name in PROFILES.items():
+        profile = {"DSDT": name, "S1XHCSCT": "xhci"}
+        if rtc:
+            profile["ORION" + board.upper()] = "rtc_" + name
+        fields[board, family] = profile
+    return fields
+
+
+def check_profiles(source, args, loader):
     reference = {}
     expected = {b"PPTT": kernel_digest(source, "pptt")}
     if args.mpam:
         expected[b"MPAM"] = kernel_digest(source, "mpam")
     names = {s.decode().lower() for s in expected}
-    if not args.supplemental_only:
-        names.update(PROFILES.values())
-        names.add("xhci")
+    fields = replacement_fields(loader, args.supplemental_only)
+    for profile in fields.values():
+        names.update(profile.values())
     if sorted(names) != sorted(re.findall(r"\.(\w+) = \{", source)):
         raise ValueError("generated header disagrees with the selected profiles and CPU tables")
     modes = ["initramfs"] if args.supplemental_only else ["initramfs", "initramfs-dsdt"]
-    for (board, family), name in PROFILES.items():
+    for board, family in PROFILES:
         for mode in modes:
             base = args.profile_root / board / family / mode / "kernel/firmware/acpi"
             full = mode == "initramfs-dsdt"
@@ -159,10 +174,9 @@ def check_profiles(source, args):
                     data = tables.pop(replacement + ".aml", b"")
                     if (data[:4], data[16:24].rstrip(b" \0")) != identity:
                         raise ValueError(f"{base}: invalid or missing {replacement}.aml")
-                    if replacement in ("DSDT", "S1XHCSCT"):
-                        field = name if replacement == "DSDT" else "xhci"
-                        if digest(data) != kernel_digest(source, field):
-                            raise ValueError(f"{base}: {replacement} differs from the loader identity")
+                    field = fields[board, family].get(replacement)
+                    if field and digest(data) != kernel_digest(source, field):
+                        raise ValueError(f"{base}: {replacement} differs from the loader identity")
                 if tables != supplemental:
                     raise ValueError(f"{base}: full and supplemental payloads disagree")
     if args.firmware_repo:
@@ -188,10 +202,11 @@ def main():
             or not re.fullmatch(r"[0-9a-f]{40}", args.compare_revision)):
         parser.error("comparison requires full archives, --firmware-repo and a full commit ID")
     try:
-        if '#include "cix-orion-package.h"' not in args.tables_source.read_text(encoding="utf-8"):
+        loader = args.tables_source.read_text(encoding="utf-8")
+        if '#include "cix-orion-package.h"' not in loader:
             raise ValueError("the loader does not include the compiled table identities")
         header = args.tables_source.with_name("cix-orion-package.h")
-        check_profiles(header.read_text(encoding="ascii"), args)
+        check_profiles(header.read_text(encoding="ascii"), args, loader)
     except (OSError, ValueError, struct.error) as error:
         raise SystemExit(str(error)) from None
 

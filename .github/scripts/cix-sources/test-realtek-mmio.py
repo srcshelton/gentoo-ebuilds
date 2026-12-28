@@ -223,6 +223,82 @@ def region_calls(source, name):
             f"static void {name}_release(struct pci_dev *pdev) {{ {release} }}")
 
 
+def rx_reset_test(header, source):
+    """Run the reset worker's actual ring walk with unconsumed RSS completions."""
+    reset = function(source, "static void rtl8126_reset_task(struct work_struct *work)\n{")
+    start = reset.index("for (i = 0;", reset.index("rtl8126_tx_desc_init(tp);"))
+    end = reset.index("#ifdef ENABLE_PTP_SUPPORT", start)
+    return "\n".join([
+        r"""
+#include <assert.h>
+#include <stdint.h>
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64, dma_addr_t;
+#define cpu_to_le32(x) (x)
+#define cpu_to_le64(x) (x)
+#define le32_to_cpu(x) (x)
+#define DescOwn (1u << 31)
+#define RingEnd (1u << 30)
+#define RTL8126_MAGIC_NUMBER 0x0badbadbadbadbadULL
+static int barriers, handoffs, unordered;
+#define wmb() (++barriers)
+#define WRITE_ONCE(x, v) do { unordered |= barriers != ++handoffs; (x) = (v); } while (0)
+struct rtl8126_rx_ring {
+    u32 num_rx_desc;
+    struct RxDesc *RxDescArray;
+    u64 RxDescPhyAddr[3];
+    void *Rx_skbuff[3];
+};
+struct rtl8126_private {
+    int InitRxDescType, RxDescLength, num_rx_rings, rx_buf_sz;
+    struct rtl8126_rx_ring rx_ring[1];
+};
+""",
+        *re.findall(r"^#define RsvdMask\w* .*", header, re.M),
+        header[header.index("struct RxDesc {"):header.index("struct ring_info {")],
+        function(header, "static inline void\nrtl8126_make_unusable_by_asic("),
+        function(header, "static inline struct RxDesc*\nrtl8126_get_rxdesc("),
+        source[source.index("static inline void\nrtl8126_set_desc_dma_addr("):
+               source.index("#ifdef ENABLE_PAGE_REUSE", source.index("rtl8126_map_to_asic("))],
+        "static void reset(struct rtl8126_private *tp) { int i;",
+        reset[start:end],
+        r"""
+}
+int main(void)
+{
+    struct RxDescV4 desc[3] = {0};
+    struct rtl8126_private tp = {
+        .InitRxDescType = RX_DESC_RING_TYPE_4, .RxDescLength = sizeof(*desc),
+        .num_rx_rings = 1, .rx_buf_sz = 2048,
+    };
+    struct rtl8126_rx_ring *ring = &tp.rx_ring[0];
+    ring->num_rx_desc = 3;
+    ring->RxDescArray = (struct RxDesc *)desc;
+    for (int i = 0; i < 3; i++)
+        rtl8126_map_to_asic(&tp, ring, (struct RxDesc *)&desc[i],
+                            0x123450000ULL + i * 4096, tp.rx_buf_sz, i);
+    rtl8126_make_unusable_by_asic(&tp, (struct RxDesc *)&desc[1]);
+    barriers = handoffs = 0;
+    ring->Rx_skbuff[0] = ring->Rx_skbuff[2] = &tp;
+    /* Zero RSS, an unmapped slot with a stale saved address, and nonzero RSS. */
+    desc[0].addr = 0;
+    desc[0].RxDescNormalDDWord2.opts1 = 64;
+    desc[2].RxDescNormalDDWord1.RSSInfo = 1;
+    desc[2].RxDescNormalDDWord1.RSSResult = 0xcafe;
+    desc[2].RxDescNormalDDWord2.opts1 = RingEnd | 512;
+    reset(&tp);
+    assert(desc[0].addr == 0x123450000ULL);
+    assert(desc[0].RxDescNormalDDWord2.opts1 == (DescOwn | 2048));
+    assert(!(desc[1].RxDescNormalDDWord2.opts1 & DescOwn));
+    assert(desc[2].addr == 0x123452000ULL);
+    assert(desc[2].RxDescNormalDDWord2.opts1 == (DescOwn | RingEnd | 2048));
+    assert(!unordered && handoffs == 2);
+}
+"""])
+
+
 def main(root):
     wifi = root / "drivers/net/wireless/realtek/rtw89"
     eth = root / "drivers/net/ethernet/realtek/r8126"
@@ -274,13 +350,18 @@ def main(root):
                       function(e, "static void\nrtl8126_esd_checker("),
                       function(e, "static int rtl8126_check_mmio("),
                       region_calls(w, "wifi"), region_calls(e, "eth"), TESTS])
+    compile_and_run(code)
+    compile_and_run(rx_reset_test((eth / "r8126.h").read_text(), e))
+    print("Realtek PCI memory-only resource, lifecycle and RX reset checks passed")
+
+
+def compile_and_run(code):
     with tempfile.TemporaryDirectory() as tmp:
         exe = str(Path(tmp) / "test")
         subprocess.run([*shlex.split(os.environ.get("HOSTCC", "cc")), "-std=gnu11",
                         "-Wall", "-Wextra", "-Werror", "-x", "c", "-", "-o", exe],
                        input=code, text=True, check=True)
         subprocess.run([exe], check=True)
-    print("Realtek PCI memory-only resource, command and lifecycle checks passed")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the replayed EFI parser and ACPI archive selector with host fixtures."""
 
+import hashlib
 import os
 import re
 import shlex
@@ -127,6 +128,7 @@ static unsigned long orion_replacement_pptt;
 #define orion_packaged() (CONFIG_ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD && CONFIG_ACPI_CIX_ORION_PACKAGED_UPGRADE)
 #define orion_filter_topology(count, ...) (count)
 #define ACPI_COMPARE_NAMESEG(a, b) (memcmp(a, b, 4) == 0)
+#define orion_rtc_payload_ok(t, s, seen) ((void)(seen), true)
 #define orion_hash_payload(...) (payload_hashes++)
 #define orion_verify_payload() (payload_checks++, true)
 static void *first_archive;
@@ -379,6 +381,26 @@ def check_loader(tree):
                     run(tables=[*files, original], offer=name != "PPTT.aml", mpam=False)
                     run(tables=[tmp / name if p == original else p for p in files],
                         offer=name != "PPTT.aml", mpam=False)
+                if "orion_rtc_payload_ok" in acpi:
+                    # Pin the complete ERTC AML from the reviewed 57a1efaa9b83
+                    # firmware, including both critical sections, across profiles.
+                    board_ssdt = base / f"ORION{board.upper()}.aml"
+                    if not full:
+                        assert not any(b"RVER" in p.read_bytes() for p in files)
+                    else:
+                        data = board_ssdt.read_bytes()
+                        start = data.index(b"ERTC\x08_HID")
+                        assert data[start-4:start] == b"\x5b\x82\x4a\x4f"
+                        digest = hashlib.sha256(data[start:start + 1272]).hexdigest()
+                        assert digest == "4795f89591db51584100df6438f29252fc25cc0215e9855f91d338b0aaa0f63f"
+                        altered = bytearray(data)
+                        altered[altered.index(b"RVER")] = ord("X")
+                        altered[9] = (altered[9] - sum(altered)) % 256
+                        wrong = tmp / board_ssdt.name
+                        wrong.write_bytes(altered)
+                        run(tables=[wrong if p == board_ssdt else p for p in files], **blocked)
+                        run(tables=[*files, board_ssdt], **blocked)
+                        run(exclude=board_ssdt.name)
                 if full:
                     # Only changes to the DSDT or overlay body should disable xHCI.
                     for name in ("DSDT.aml", "S1XHCSCT.aml", "S1TZSNS.aml"):

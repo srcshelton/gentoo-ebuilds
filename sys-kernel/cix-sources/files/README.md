@@ -17,9 +17,9 @@ the firmware's ACPI tables and the selected kernel configuration.
   one-boot return to native ACPI.
 
 Linux 7.4 is the primary development target and 6.18 is the long-term
-support alternative. The 7.3.10 ebuild remains available during the
+support alternative. The 7.3.11 ebuild remains available during the
 transition. Earlier 7.3 and 6.18 builds ran on O6 with stock Radxa 1.2.4.
-Linux 7.4 has yet to be tested on the board.
+Linux 7.4.0 has also booted on O6 with both 4 KiB and 64 KiB pages.
 O6N support is best-effort. Driver availability alone cannot establish
 whether a specific sensor, panel or audio route works on your board.
 
@@ -27,8 +27,8 @@ whether a specific sensor, panel or audio route works on your board.
 
 | Kernel | Gentoo package | Gentoo patch set | CIX source |
 | --- | --- | --- | --- |
-| [Linux 7.4.0](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v7.4) | `cix-sources-7.4.0` | `7.4-1` base, extras, and experimental | [`cix-linux-main` at `99c1300`](https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780) |
-| [Linux 6.18.71](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v6.18.71) | `cix-sources-6.18.71` | `6.18-81` base and extras | [`cix-linux-main` at `99c1300`](https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780) |
+| [Linux 7.4.0](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v7.4) | `cix-sources-7.4.0-r1` | `7.4-1` base, extras, and experimental | [`cix-linux-main` at `99c1300`](https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780) |
+| [Linux 6.18.71](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v6.18.71) | `cix-sources-6.18.71-r1` | `6.18-81` base and extras | [`cix-linux-main` at `99c1300`](https://github.com/cixtech/cix-linux-main/commit/99c1300ff6f8a1a457d5055782dc21fd5705c780) |
 
 For the changes to upstream Linux, individual drivers and kernel versions,
 see the [patch guide](PATCHES.md).
@@ -54,12 +54,21 @@ refuse these unsigned images.
 
 ### Installing on Debian or Ubuntu
 
+The four O6 firmware 1.2 images checked from [deb-20261217-1](https://github.com/srcshelton/gentoo-ebuilds/releases/tag/deb-20261217-1)
+contain kernel files with numeric owner and group 1001. Avoid those
+images. The corrected packages use root ownership. If already installed,
+verify integrity from a trusted system before relying on those files.
+
+O6 wired operation still needs qualification. The RTL8126 reset fix
+restores receive DMA addresses, but the observed SMMU translation faults
+also occurred without a confirmed reset. Keep IOMMU translation enabled.
+
 Keep your distribution kernel installed and available in the boot menu.
 The following example installs the O6 image for firmware 1.2 and 4 KiB
 pages from the directory containing your downloaded packages.
 
 ```sh
-sudo apt install ./linux-image-7.4.0-cix-o6-acpi-fw1.2-arm64_7.4.0-1_arm64.deb
+sudo apt install ./linux-image-7.4.0-cix-o6-acpi-fw1.2-arm64_7.4.0-2_arm64.deb
 ```
 
 For external modules, install both the flavour headers and their matching
@@ -67,8 +76,8 @@ common package. The flavour headers contain this kernel's configuration
 and module symbol versions. The common package provides shared build files.
 
 ```sh
-sudo apt install ./linux-headers-7.4.0-cix-common_7.4.0-1_arm64.deb \
-  ./linux-headers-7.4.0-cix-o6-acpi-fw1.2-arm64_7.4.0-1_arm64.deb
+sudo apt install ./linux-headers-7.4.0-cix-common_7.4.0-2_arm64.deb \
+  ./linux-headers-7.4.0-cix-o6-acpi-fw1.2-arm64_7.4.0-2_arm64.deb
 ```
 
 Applications normally use the distribution's `linux-libc-dev`. The CIX
@@ -301,6 +310,16 @@ using different argument layouts.
   protocol devices continue to use the kernel drivers.
 
 ## Recovering and reporting a problem
+
+On the O6, COM2 is the UART at `0x040d0000` (115200 8N1). Keep the working
+`ttyAMA0` recovery entry. If additional UARTs change probe order, check the
+device path with `readlink -f /sys/class/tty/ttyAMA0/device` and confirm the
+address in the boot log. Linux can select a console by the serial port device
+name, for example `console=ARMH0011:02:0.0,115200n8` **only** if that name
+belongs to COM2 on the running firmware. Try this on a separate boot entry.
+The ACPI instance and firmware UID do not specify a Linux line number.
+If the clock provider is missing, changing the console name cannot bring
+the UART up. Check the firmware's ACPI SCMI setting on versions that expose it.
 
 For a suspected ACPI problem, try [one boot with native firmware
 tables](ACPI_TABLE_UPGRADE.md#boot-time-controls) using

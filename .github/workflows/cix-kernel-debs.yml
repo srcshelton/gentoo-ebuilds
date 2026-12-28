@@ -31,6 +31,11 @@ on:
       - "sys-kernel/cix-sources/**"
   workflow_dispatch:
     inputs:
+      validation_only:
+        type: boolean
+        description: Run push-equivalent source checks only (packages takes precedence)
+        required: false
+        default: false
       packages:
         type: boolean
         description: Assemble distribution packages for review (no release or tag)
@@ -47,6 +52,7 @@ permissions:
 
 env:
   DEBIAN_FRONTEND: noninteractive
+  # Clean qualification. No compiler objects from other jobs or revisions.
   CCACHE_DISABLE: "1"
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   KBUILD_BUILD_USER: cix
@@ -79,10 +85,23 @@ jobs:
         shell: bash
         env:
           PACKAGES: ${{ inputs.packages }}
+          VALIDATION_ONLY: ${{ inputs.validation_only }}
+          ONLY_LINE: ${{ steps.changes.outputs.only_line }}
         run: |
           args=()
+          if [[ ${ACT:-} != true ]]; then
+            args+=(--shard-validation)
+          fi
           if [[ $PACKAGES != true ]]; then
+            if [[ $VALIDATION_ONLY == true ]]; then
+              echo "Source and configuration validation only. No Debian builds or package qualification." >> "${GITHUB_STEP_SUMMARY}"
+            fi
             args+=(--o6-ssdt-qualification --o6n-full-qualification)
+            # Dispatch and production always retain both maintained lines.
+            if [[ -n $ONLY_LINE && ( ( $GITHUB_EVENT_NAME == pull_request && $GITHUB_BASE_REF == cix-sources-dev ) ||
+                  ( $GITHUB_EVENT_NAME == push && $GITHUB_REF == refs/heads/cix-sources-dev ) ) ]]; then
+              args+=(--only-line "$ONLY_LINE")
+            fi
           fi
           .github/scripts/discover-cix-matrix.py "${args[@]}" --github-output "${GITHUB_OUTPUT}"
 
@@ -130,6 +149,12 @@ jobs:
               if not isinstance(parsed, dict) or "jobs" not in parsed:
                   raise SystemExit(f"{workflow}: missing jobs mapping")
               workflows[workflow] = parsed
+
+          # Builds can finish before validation. Only the join may accept them.
+          assembly = workflows[Path(".github/workflows/cix-kernel-debs.yml")]["jobs"]["assemble"]
+          if (assembly.get("if") != "inputs.packages" or
+                  not {"source-validation", "build"}.issubset(assembly.get("needs", []))):
+              raise SystemExit("Package assembly must require successful validation and builds")
 
           # Official act's local artifact server still needs upload v5 and download v7.
           local = {
@@ -245,7 +270,9 @@ jobs:
     needs: [preflight, discover]
     # Both long-lived branches run source/configuration checks on push.
     # Build images on PRs and explicit runs before publishing the same commit.
-    if: github.event_name != 'push' && needs.discover.outputs.build_required == 'true'
+    if: >-
+      github.event_name != 'push' && needs.discover.outputs.build_required == 'true' &&
+      (inputs.packages || !inputs.validation_only)
     steps:
       - name: Check out overlay
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -286,7 +313,6 @@ jobs:
       - preflight
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix: ${{ fromJson(needs.discover.outputs.ubuntu_config_matrix) }}
     env:
       UBUNTU_CONFIG_SEED: ${{ matrix.seed }}
@@ -402,7 +428,7 @@ jobs:
 
   source-validation:
     if: needs.discover.outputs.build_required == 'true'
-    name: Validate ${{ matrix.version }} CIX configs
+    name: Validate ${{ matrix.version }} CIX configs (${{ matrix.shard || 'all' }})
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     needs:
@@ -410,7 +436,6 @@ jobs:
       - preflight
     strategy:
       fail-fast: false
-      max-parallel: 3
       matrix: ${{ fromJson(needs.discover.outputs.validation_matrix) }}
     container:
       image: debian:trixie-slim@sha256:28de0877c2189802884ccd20f15ee41c203573bd87bb6b883f5f46362d24c5c2
@@ -419,6 +444,7 @@ jobs:
       KERNEL_LINE: ${{ matrix.line }}
       KERNEL_VERSION: ${{ matrix.version }}
       NPU_ABI: ${{ matrix.npu_abi }}
+      VALIDATION_SHARD: ${{ matrix.shard || 'all' }}
       UAPI_PREIMAGE_BOUNDARY: ${{ matrix.uapi_preimage_boundary }}
     steps:
       - name: Install prepare and focused-build dependencies
@@ -465,7 +491,7 @@ jobs:
           python3 --version
 
       - name: Install context-analysis LLVM
-        if: ${{ matrix.line != '6.18' }}
+        if: ${{ matrix.line != '6.18' && matrix.shard != 'strict' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -515,6 +541,17 @@ jobs:
             "${KERNEL_EBUILD}" \
             "${source_dir}"
 
+          validate_configs() {
+            .github/scripts/validate-cix-configs.sh \
+              "${source_dir}" "${build_root}" "${KERNEL_LINE}" "${NPU_ABI}" "${VALIDATION_SHARD}"
+          }
+
+          # Run UAPI and source-wide tests exactly once per line.
+          if [[ $VALIDATION_SHARD == strict ]]; then
+            validate_configs
+            exit 0
+          fi
+
           .github/scripts/cix-sources/create-patched-kernel.sh \
             --force \
             --stop-before-patch "${UAPI_PREIMAGE_BOUNDARY}" \
@@ -524,6 +561,7 @@ jobs:
             "${uapi_preimage_dir}"
           if [[ ${KERNEL_LINE} == 6.18 || ${KERNEL_LINE} == 7.4 ]]; then
             python3 .github/scripts/cix-sources/test-linlondp-acpi-components.py "${source_dir}"
+            python3 .github/scripts/cix-sources/test-panthor-sky1.py "${source_dir}"
             python3 .github/scripts/test-cix-dpu-sequencing.py \
               --kernel-tree "${source_dir}" --work-dir "${work_root}/dpu-tests"
             python3 .github/scripts/test-cix-trm-restrictions.py \
@@ -577,6 +615,10 @@ jobs:
             python3 .github/scripts/cix-sources/test-sky1-thermal.py "${source_dir}"
           fi
 
+          if grep -Fq '/90218-efi-orion-' "${KERNEL_EBUILD}"; then
+            python3 .github/scripts/cix-sources/test-orion-rtc.py "${source_dir}"
+          fi
+
           if grep -Fq '/30125-' "${KERNEL_EBUILD}"; then
             python3 .github/scripts/cix-sources/test-orion-acpi-firmware-veto.py "${source_dir}"
           fi
@@ -603,11 +645,7 @@ jobs:
             "${expected_uapi[@]}"
 
           rm -rf "${work_root}/prepare"
-          .github/scripts/validate-cix-configs.sh \
-            "${source_dir}" \
-            "${build_root}" \
-            "${KERNEL_LINE}" \
-            "${NPU_ABI}"
+          validate_configs
 
   build:
     name: Build ${{ matrix.version }} ${{ matrix.board_package }} debs
@@ -618,11 +656,9 @@ jobs:
       - external-inputs
       - preflight
       - ubuntu-configs
-      - source-validation
     if: ${{ needs.discover.outputs.build_matrix != '{"include":[]}' }}
     strategy:
       fail-fast: false
-      max-parallel: 4
       matrix: ${{ fromJson(needs.discover.outputs.build_matrix) }}
     env:
       KERNEL_EBUILD: ${{ matrix.ebuild }}
@@ -642,7 +678,28 @@ jobs:
       - name: Check out overlay
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # A fresh arm64 runner normally has 106 GiB available. Avoid
+      # purging unrelated packages and images on those runners.
+      - name: Check build space and set compiler parallelism
+        id: space
+        shell: bash
+        run: |
+          set -euo pipefail
+          jobs=$(nproc)
+          # act runs up to four entries of a matrix on the same machine.
+          # Each hosted build has its own runner.
+          if [[ ${ACT:-} == true ]]; then
+            jobs=$(( (jobs + 3) / 4 ))
+          fi
+          echo "CIX_BUILD_JOBS=$jobs" >> "${GITHUB_ENV}"
+          df -h / "${RUNNER_TEMP}" "${GITHUB_WORKSPACE}"
+          if df -Pk / "${RUNNER_TEMP}" "${GITHUB_WORKSPACE}" |
+              awk 'NR > 1 && $4 < 96 * 1024 * 1024 { low=1 } END { exit low || NR < 2 }'; then
+            echo "ample=true" >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: Reclaim runner disk space
+        if: env.ACT != 'true' && steps.space.outputs.ample != 'true'
         uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
           preinstalled-runtimes: true
@@ -803,7 +860,7 @@ jobs:
           tar -xf "${RUNNER_TEMP}/${acpica_archive}" \
             -C "${RUNNER_TEMP}/acpica-${acpica_version}" \
             --strip-components=1
-          make -C "${RUNNER_TEMP}/acpica-${acpica_version}" iasl
+          make -j"${CIX_BUILD_JOBS}" -C "${RUNNER_TEMP}/acpica-${acpica_version}" iasl
           sudo install -m 0755 \
             "${RUNNER_TEMP}/acpica-${acpica_version}/generate/unix/bin/iasl" \
             /usr/local/bin/iasl
@@ -1161,14 +1218,22 @@ jobs:
 
           mkdir -p "${artifact_dir}"
 
+          jobs=$CIX_BUILD_JOBS
+          started=$(date +%s)
           make -C "${source_dir}" \
             O="${build_dir}" \
             ARCH=arm64 \
             LOCALVERSION="-cix-${BOARD_PACKAGE}" \
             KDEB_SOURCENAME="linux-cix" \
             KDEB_PKGVERSION="${KERNEL_DEB_VERSION}" \
-            -j"$(nproc)" \
+            -j"${jobs}" \
             bindeb-pkg
+          built=$(date +%s)
+
+          # Both maintained debian/rules create these lists on entry to
+          # binary-*, after build-arch. No extra make pass or flags. Use
+          # combined time if the filesystem does not report birth times.
+          boundary=$(stat -c %W "${build_dir}"/debian/*.files 2>/dev/null | sort -n | sed -n '1p') || boundary=0
 
           find "${work_root}" -maxdepth 2 -type f -name "*.deb" -print -exec mv {} "${artifact_dir}/" \;
 
@@ -1185,7 +1250,7 @@ jobs:
             dpkg-deb -R "${image_deb}" "${package_root}"
 
             if grep -Fq -- '-arm64-preserve-orion-hifi5-aperture-compatibly.patch' "${KERNEL_EBUILD}"; then
-              if ! find "${package_root}" -type f -path '*/lib/modules/*/kernel/drivers/remoteproc/cix_dsp_rproc.ko*' -print -quit | grep -q .; then
+              if ! find "${package_root}" -type f -path '*/lib/modules/*/kernel/drivers/remoteproc/cix_dsp_rproc.ko*' -print -quit | grep . >/dev/null; then
                 echo "::error::Missing XAF remoteproc module in ${image_deb}" >&2
                 exit 1
               fi
@@ -1193,6 +1258,21 @@ jobs:
 
             image_package="$(dpkg-deb -f "${image_deb}" Package)"
             [[ $image_package == linux-image-* && $image_package != */* ]]
+            release=${image_package#linux-image-}
+            test -s "${package_root}/boot/vmlinuz-${release}"
+            grep -qx CONFIG_BLK_DEV_INITRD=y "${package_root}/boot/config-${release}"
+            for hook in preinst postinst prerm postrm; do
+              script="${package_root}/DEBIAN/${hook}"
+              test -x "${script}"
+              sh -n "${script}"
+              grep -Fxq 'export INITRD=Yes' "${script}"
+              grep -Fq -- "--arg=\"${release}\" --arg=\"/boot/vmlinuz-${release}\"" "${script}"
+            done
+            for index in modules.dep modules.dep.bin; do
+              test -s "${package_root}/lib/modules/${release}/${index}" ||
+                test -s "${package_root}/usr/lib/modules/${release}/${index}"
+            done
+
             install -D -m 0644 \
               "${GITHUB_WORKSPACE}/sys-kernel/cix-sources/files/kconfig_update.py" \
               "${package_root}/usr/share/${image_package}/kconfig_update.py"
@@ -1212,7 +1292,8 @@ jobs:
                   continue
 
               existing = line[len("Depends:"):].strip()
-              missing = [dep for dep in required_depends if dep not in existing]
+              present = {item.strip() for item in existing.split(",")}
+              missing = [dep for dep in required_depends if dep not in present]
               if missing:
                   separator = ", " if existing else " "
                   lines[index] = f"{line}{separator}{', '.join(missing)}"
@@ -1260,7 +1341,8 @@ jobs:
                 | xargs -r md5sum > DEBIAN/md5sums
             )
 
-            dpkg-deb -b "${package_root}" "${image_deb}"
+            chmod 0755 "${package_root}"
+            dpkg-deb --root-owner-group -b "${package_root}" "${image_deb}"
             rm -rf "${package_root}"
           done
 
@@ -1275,6 +1357,19 @@ jobs:
             sha256sum -c SHA256SUMS
             if [[ ${{ inputs.packages || false }} != true ]]; then rm -- *.deb; fi
           )
+
+          checked=$(date +%s)
+          {
+            echo "### ${KERNEL_VERSION} ${BOARD_PACKAGE} ($jobs workers)"
+            if (( boundary > started && boundary <= built )); then
+              echo "- Kernel build including setup: $((boundary - started)) s"
+              echo "- Debian packaging: $((built - boundary)) s"
+            else
+              echo "- Combined bindeb-pkg: $((built - started)) s"
+            fi
+            echo "- Image repack and checksums: $((checked - built)) s"
+            echo "- Compiler cache disabled, no cache transfers"
+          } >> "${GITHUB_STEP_SUMMARY}"
 
           rm -rf "${source_dir}" "${build_dir}" "${work_root}"
 
@@ -1302,6 +1397,7 @@ jobs:
         with:
           name: cix-kernel-build-${{ matrix.version }}-${{ matrix.board_package }}
           path: artifacts/${{ matrix.version }}-${{ matrix.board_package }}/*.deb
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
 
@@ -1311,6 +1407,7 @@ jobs:
         with:
           name: cix-kernel-build-${{ matrix.version }}-${{ matrix.board_package }}
           path: artifacts/${{ matrix.version }}-${{ matrix.board_package }}/*.deb
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
 
@@ -1319,7 +1416,9 @@ jobs:
     name: Share common headers and verify userspace packages
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
-    needs: [discover, build]
+    # Per-variant artifacts are intermediate. Accept packages only after
+    # every source-validation shard and every build has succeeded.
+    needs: [discover, source-validation, build]
     env:
       BUILD_MATRIX: ${{ needs.discover.outputs.build_matrix }}
     steps:
@@ -1365,6 +1464,7 @@ jobs:
         with:
           name: cix-kernel-debs
           path: artifacts/packages/*
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
 
@@ -1374,5 +1474,6 @@ jobs:
         with:
           name: cix-kernel-debs
           path: artifacts/packages/*
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7

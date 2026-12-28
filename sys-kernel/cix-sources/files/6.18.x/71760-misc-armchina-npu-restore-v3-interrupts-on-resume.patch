@@ -1,0 +1,166 @@
+diff --git a/drivers/misc/armchina-npu/aipu.c b/drivers/misc/armchina-npu/aipu.c
+index b219c219530590e1fe87987057c21dcdef006c42..080da0d1a7aa9508947f1c15a90ac77e616bb1e9 100644
+--- a/drivers/misc/armchina-npu/aipu.c
++++ b/drivers/misc/armchina-npu/aipu.c
+@@ -776,7 +776,7 @@ int armchina_aipu_suspend(struct platform_device *p_dev, pm_message_t state)
+ 	if (!ret && priv->soc_ops && priv->soc_ops->disable_clk) {
+ 		ret = priv->soc_ops->disable_clk(partition->dev, priv->soc);
+ 		if (ret) {
+-			rollback_ret = aipu_job_manager_resume(get_job_manager(partition));
++			rollback_ret = aipu_job_manager_resume(get_job_manager(partition), false);
+ 			if (rollback_ret)
+ 				dev_err(partition->dev,
+ 					"failed to restore cluster state after suspend error: %d\n",
+@@ -812,7 +812,7 @@ int armchina_aipu_resume(struct platform_device *p_dev)
+ 			goto out;
+ 	}
+ 
+-	ret = aipu_job_manager_resume(get_job_manager(partition));
++	ret = aipu_job_manager_resume(get_job_manager(partition), true);
+ 	if (ret && priv->soc_ops && priv->soc_ops->disable_clk) {
+ 		rollback_ret = priv->soc_ops->disable_clk(partition->dev, priv->soc);
+ 		if (rollback_ret)
+diff --git a/drivers/misc/armchina-npu/aipu_job_manager.c b/drivers/misc/armchina-npu/aipu_job_manager.c
+index 03f4cee9919cb65aaf2e989cbd37f2305396e8c6..172f1f64127a6a89bc83d8053b22d9e22f3b0c1c 100644
+--- a/drivers/misc/armchina-npu/aipu_job_manager.c
++++ b/drivers/misc/armchina-npu/aipu_job_manager.c
+@@ -1960,8 +1960,42 @@ unlock:
+ 	mutex_unlock(&manager->op_lock);
+ }
+ 
++/*
++ * Sky1 can lose pool interrupt control while runtime suspended. The
++ * scheduler is still excluded and the cores are powered. Never clear an
++ * event here or infer DMA completion from an idle sample.
++ */
++static int restore_v3_pool_irq(struct aipu_partition *p)
++{
++	const u32 mask = EN_ALL_LEVEL_INTRS | EN_ALL_TYPE_INTRS_V3;
++	const u32 normal = EN_CORE_INTR | EN_CLUSTER_INTR | EN_ALL_TYPE_INTRS_V3;
++	u32 pool, irq, tsm, ctrl;
++
++	if (!p->irq_obj || !smp_load_acquire(&p->irq_obj->published) ||
++	    !p->ops->enable_interrupt || aipu_priv_is_removing(p->priv))
++		return -ENODEV;
++
++	pool = aipu_read32(p->reg, CMD_POOL_STATUS_REG(p->id));
++	irq = aipu_read32(p->reg, CMD_POOL_INTR_STATUS_REG(p->id));
++	tsm = aipu_read32(p->reg, TSM_STATUS_REG);
++	if (!IS_CMD_POOL_IDLE(pool) || IS_ABNORMAL(pool) ||
++	    IS_CMD_POOL_SIGNAL(pool) || IS_CMD_POOL_DONE(pool) ||
++	    IS_IRQ_TO_HANDLE(irq) || IS_SIGNAL_IRQ(irq) || IS_CMD_FAIL(tsm))
++		return -EIO;
++
++	ctrl = aipu_read32(p->reg, CMD_POOL_INTR_CTRL_REG(p->id));
++	if (ctrl == U32_MAX)
++		return -EIO;
++	if ((ctrl & mask) == normal)
++		return 0;
++
++	p->ops->enable_interrupt(p, false);
++	ctrl = aipu_read32(p->reg, CMD_POOL_INTR_CTRL_REG(p->id));
++	return (ctrl & mask) == normal ? 0 : -EIO;
++}
++
+ static int config_clusters_no_lock(struct aipu_job_manager *manager,
+-				   const struct aipu_config_clusters *cfg)
++				   const struct aipu_config_clusters *cfg, bool power_up)
+ {
+ 	struct aipu_job *curr = NULL;
+ 	struct aipu_partition *partition;
+@@ -1992,6 +2026,11 @@ static int config_clusters_no_lock(struct aipu_job_manager *manager,
+ 			ret = -EIO;
+ 			goto unlock;
+ 		}
++		/* Resume must never stop or reclaim a surviving pool. */
++		if (power_up && (!manager->pools || manager->pools[partition_idx].created)) {
++			ret = -EBUSY;
++			goto unlock;
++		}
+ 	}
+ 
+ 	/* Validate the whole request before changing any hardware state. */
+@@ -2042,9 +2081,32 @@ static int config_clusters_no_lock(struct aipu_job_manager *manager,
+ 				cfg->clusters[hw_id].en_core_cnt);
+ 		}
+ 	}
+-	atomic_set(&manager->is_suspend, all_disabled);
+-	mutex_unlock(&manager->hw_lock);
+ 	ret = 0;
++	if (power_up) {
++		spin_lock_irqsave(&manager->lock, flags);
++		for (partition_idx = 0; partition_idx < manager->partition_cnt; partition_idx++) {
++			partition = &manager->partitions[partition_idx];
++			if (partition->event_type != AIPU_IRQ_EVENT_NONE ||
++			    aipu_partition_is_faulted_no_lock(manager, partition_idx))
++				ret = -EIO;
++			else
++				ret = restore_v3_pool_irq(partition);
++			if (ret)
++				break;
++		}
++		if (!ret)
++			manager->tec_intr_en = false;
++		spin_unlock_irqrestore(&manager->lock, flags);
++		if (ret) {
++			/* Keep cluster reconfiguration blocked as well as SCHEDULE. */
++			manager->suspend_config = *cfg;
++			manager->suspend_config_valid = true;
++			dev_err(manager->dev, "pool %d IRQ restore failed: %d\n",
++				partition_idx, ret);
++		}
++	}
++	atomic_set(&manager->is_suspend, ret || all_disabled);
++	mutex_unlock(&manager->hw_lock);
+ 
+ clear_quiescing:
+ 	spin_lock_irqsave(&manager->lock, flags);
+@@ -2093,7 +2155,7 @@ int aipu_job_manager_config_clusters(struct aipu_job_manager *manager,
+ 	if (manager->suspend_config_valid)
+ 		ret = -EBUSY;
+ 	else
+-		ret = config_clusters_no_lock(manager, cfg);
++		ret = config_clusters_no_lock(manager, cfg, false);
+ 	mutex_unlock(&manager->op_lock);
+ 	return ret;
+ }
+@@ -2146,7 +2208,7 @@ int aipu_job_manager_suspend(struct aipu_job_manager *manager)
+ 					&partition->clusters[cluster_idx].en_core_cnt);
+ 		}
+ 
+-		ret = config_clusters_no_lock(manager, &cfg);
++		ret = config_clusters_no_lock(manager, &cfg, false);
+ 		if (!ret) {
+ 			manager->suspend_config_valid = true;
+ 		} else {
+@@ -2181,7 +2243,7 @@ unlock:
+ 	return ret;
+ }
+ 
+-int aipu_job_manager_resume(struct aipu_job_manager *manager)
++int aipu_job_manager_resume(struct aipu_job_manager *manager, bool power_up)
+ {
+ 	struct aipu_config_clusters cfg = { 0 };
+ 	struct aipu_partition *partition;
+@@ -2226,7 +2288,7 @@ int aipu_job_manager_resume(struct aipu_job_manager *manager)
+ 			}
+ 		}
+ 
+-		ret = config_clusters_no_lock(manager, &cfg);
++		ret = config_clusters_no_lock(manager, &cfg, power_up);
+ 		if (!ret) {
+ 			memset(&manager->suspend_config, 0,
+ 			       sizeof(manager->suspend_config));
+diff --git a/drivers/misc/armchina-npu/aipu_job_manager.h b/drivers/misc/armchina-npu/aipu_job_manager.h
+index a9ba94036acdfd9dc0c55a6d114c2d9c89759662..afe64997bb9b1a652355cb0a1ca6ad0f8191281d 100644
+--- a/drivers/misc/armchina-npu/aipu_job_manager.h
++++ b/drivers/misc/armchina-npu/aipu_job_manager.h
+@@ -270,7 +270,7 @@ void aipu_job_manager_release_tick_counter(struct aipu_job_manager *manager,
+ int aipu_job_manager_config_clusters(struct aipu_job_manager *manager,
+ 				     struct aipu_config_clusters *cfg);
+ int aipu_job_manager_suspend(struct aipu_job_manager *manager);
+-int aipu_job_manager_resume(struct aipu_job_manager *manager);
++int aipu_job_manager_resume(struct aipu_job_manager *manager, bool power_up);
+ int aipu_job_manager_alloc_grid_id(struct aipu_job_manager *manager,
+ 				   struct aipu_file_ctx *owner);
+ int aipu_job_manager_alloc_exec_id(struct aipu_job_manager *manager,

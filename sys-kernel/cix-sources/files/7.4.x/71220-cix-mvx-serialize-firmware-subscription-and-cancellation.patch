@@ -1,0 +1,334 @@
+media: cix: serialize firmware completion with subscription and cancellation
+
+A failed request can complete before a waiter subscribes. Publish success
+and failure under the bin mutex, detach waiters before calling them and
+give the loader its own lifetime. Never take a session mutex under the
+bin mutex. Cancel an outstanding encoder subscription on streamoff or
+let an already claimed callback observe the stopped session. Drop that
+reference under the session mutex even when a file is being closed.
+
+--- a/drivers/media/platform/cix/if/mvx_firmware_cache.c
++++ b/drivers/media/platform/cix/if/mvx_firmware_cache.c
+@@ -204,7 +204,6 @@
+         IS_ERR_OR_NULL(fw_bin->secure.securefw) == false)
+         mvx_secure_release_firmware(fw_bin->secure.securefw);
+ 
+-    list_del(&fw_bin->cache_head);
+     kfree(fw_bin);
+ }
+ 
+@@ -279,20 +278,21 @@
+ {
+     struct mvx_fw_event *event;
+     struct mvx_fw_event *tmp;
++    LIST_HEAD(events);
+ 
++    /* Publish success and failure under the same lock as subscription.
++     * Detach before taking any session mutex (the reverse order in get).
++     */
+     mutex_lock(&fw_bin->mutex);
++    fw_bin->ready = true;
++    list_splice_init(&fw_bin->event_list, &events);
++    mutex_unlock(&fw_bin->mutex);
+ 
+-    /*
+-     * Inform all clients that the firmware has been loaded. This must be
+-     * done even if the firmware load fails, or else the clients will hung
+-     * waiting for a firmware load the will never happen.
+-     */
+-    list_for_each_entry_safe(event, tmp, &fw_bin->event_list, head) {
+-        list_del(&event->head);
++    list_for_each_entry_safe(event, tmp, &events, head) {
++        list_del_init(&event->head);
+         event->fw_bin_ready(fw_bin, event->arg, false);
+     }
+-
+-    mutex_unlock(&fw_bin->mutex);
++    mvx_fw_cache_put(fw_bin->cache, fw_bin);
+ }
+ 
+ /**
+@@ -530,6 +530,8 @@
+     }
+ 
+     kobject_get(&fw_bin->kobj);
++    /* The loader can outlive every subscribing session. */
++    kobject_get(&fw_bin->kobj);
+ 
+     if (securevideo != false)
+         ret = mvx_secure_request_firmware_nowait(
+@@ -547,6 +549,7 @@
+                   "Failed to request firmware. filename=%s, securevideo=%d.",
+                   fw_bin->filename, securevideo);
+         kobject_put(&fw_bin->kobj);
++        kobject_put(&fw_bin->kobj);
+         goto free_fw_bin;
+     }
+ 
+@@ -666,8 +669,6 @@
+ {
+     struct mvx_fw_cache *cache = kobj_to_fw_cache(kobj);
+ 
+-    if (!IS_ERR_OR_NULL(cache->cache_thread))
+-        kthread_stop(cache->cache_thread);
+     if (cache->kobj_parent != NULL)
+         kobject_put(cache->kobj_parent);
+ }
+@@ -688,8 +689,10 @@
+         int ref;
+ 
+         ref = kref_read(&fw_bin->kobj.kref);
+-        if (ref == 1)
++        if (ref == 1) {
++            list_del_init(&fw_bin->cache_head);
+             kobject_put(&fw_bin->kobj);
++        }
+     }
+ 
+     mutex_unlock(&cache->mutex);
+@@ -749,7 +752,20 @@
+ 
+ void mvx_fw_cache_destruct(struct mvx_fw_cache *cache)
+ {
+-    cache_update(cache);
++    struct mvx_fw_bin *bin, *next;
++
++    /* A cancelled session can now leave just the loader and cache
++     * references. Stop eviction here, never from its own final put.
++     * Each outstanding bin still pins the parent until its last put.
++     */
++    kthread_stop(cache->cache_thread);
++    cache->cache_thread = NULL;
++    mutex_lock(&cache->mutex);
++    list_for_each_entry_safe(bin, next, &cache->fw_bin_list, cache_head) {
++        list_del_init(&bin->cache_head);
++        kobject_put(&bin->kobj);
++    }
++    mutex_unlock(&cache->mutex);
+     kobject_put(&cache->kobj);
+ }
+ 
+@@ -760,7 +776,6 @@
+              struct mvx_hw_ver *hw_ver,
+              bool securevideo)
+ {
+-    int ret;
+     struct mvx_fw_bin *fw_bin;
+ 
+     /* Allocate a new firmware binary or get handle to existing object. */
+@@ -768,42 +783,53 @@
+     if (IS_ERR(fw_bin))
+         return PTR_ERR(fw_bin);
+ 
+-    ret = mutex_lock_interruptible(&fw_bin->mutex);
+-    if (ret != 0) {
+-        mvx_fw_cache_put(cache, fw_bin);
+-        return ret;
+-    }
+-
+-    /*
+-     * If the firmware binary has already been loaded, then the callback
+-     * routine can be called right away.
+-     * Else the callback and argument is enqueued to the firmware
+-     * notification list.
+-     */
+-    if ((fw_bin->securevideo != false &&
+-         IS_ERR_OR_NULL(fw_bin->secure.securefw) == false)) {
+-        mutex_unlock(&fw_bin->mutex);
+-        event->fw_bin_ready(fw_bin, event->arg, true);
+-    } else if (fw_bin->securevideo == false &&
+-           IS_ERR_OR_NULL(fw_bin->nonsecure.fw) == false) {
+-        mutex_unlock(&fw_bin->mutex);
+-        event->fw_bin_ready(fw_bin, event->arg, true);
+-    } else {
+-        list_add(&event->head, &fw_bin->event_list);
++    mutex_lock(&fw_bin->mutex);
++    if (!fw_bin->ready) {
++        event->pending = fw_bin;
++        list_add_tail(&event->head, &fw_bin->event_list);
+         mutex_unlock(&fw_bin->mutex);
++        return 0;
+     }
++    mutex_unlock(&fw_bin->mutex);
+ 
++    /* A failed cached load has no second completion coming. */
++    if (fw_bin->securevideo ? IS_ERR_OR_NULL(fw_bin->secure.securefw) :
++                              IS_ERR_OR_NULL(fw_bin->nonsecure.fw)) {
++        mvx_fw_cache_put(cache, fw_bin);
++        return -EINVAL;
++    }
++    event->fw_bin_ready(fw_bin, event->arg, true);
+     return 0;
+ }
+ 
++/* The caller holds the session mutex. A detached callback owns its
++ * references until it can take that mutex and observe cancellation.
++ */
++bool mvx_fw_cache_cancel(struct mvx_fw_event *event)
++{
++    struct mvx_fw_bin *bin = event->pending;
++
++    if (!bin)
++        return false;
++    mutex_lock(&bin->mutex);
++    if (bin->ready) {
++        mutex_unlock(&bin->mutex);
++        return false;
++    }
++    list_del_init(&event->head);
++    event->pending = NULL;
++    mutex_unlock(&bin->mutex);
++    mvx_fw_cache_put(bin->cache, bin);
++    return true;
++}
++
+ void mvx_fw_cache_put(struct mvx_fw_cache *cache,
+               struct mvx_fw_bin *fw_bin)
+ {
+-    mutex_lock(&cache->mutex);
+-
++    /* Linked bins always have a cache reference. The last put after
++     * removal may release the parent, so do not touch it afterwards.
++     */
+     kobject_put(&fw_bin->kobj);
+-
+-    mutex_unlock(&cache->mutex);
+ }
+ 
+ void mvx_fw_cache_log(struct mvx_fw_bin *fw_bin,
+--- a/drivers/media/platform/cix/if/mvx_firmware_cache.h
++++ b/drivers/media/platform/cix/if/mvx_firmware_cache.h
+@@ -120,6 +120,7 @@
+     struct kobject kobj;
+     struct list_head cache_head;
+     struct list_head event_list;
++    bool ready; /* Includes failed loads. Protected by mutex. */
+     char filename[128];
+     enum mvx_format format;
+     enum mvx_direction dir;
+@@ -153,6 +154,7 @@
+  * notification after the firmware binary has been loaded.
+  */
+ struct mvx_fw_event {
++    struct mvx_fw_bin *pending; /* Protected by the session mutex. */
+     struct list_head head;
+     void (*fw_bin_ready)(struct mvx_fw_bin *fw_bin,
+                  void *arg,
+@@ -187,6 +189,8 @@
+  */
+ void mvx_fw_cache_destruct(struct mvx_fw_cache *cache);
+ 
++bool mvx_fw_cache_cancel(struct mvx_fw_event *event);
++
+ /**
+  * mvx_fw_cache_get() - Get a reference to a firmware binary.
+  * @cache:    Pointer for firmware cache.
+--- a/drivers/media/platform/cix/if/mvx_session.c
++++ b/drivers/media/platform/cix/if/mvx_session.c
+@@ -2954,24 +2954,18 @@
+ {
+     struct mvx_session *session = arg;
+     bool fw_constructed = false;
+-    int lock_failed = 1;
+     int ret;
+ 
+-    /*
+-     * Only lock the mutex if the firmware binary was loaded by a
+-     * background thread.
+-     */
+-    if (same_thread == false) {
+-        lock_failed = mutex_lock_interruptible(session->isession.mutex);
+-        if (lock_failed != 0) {
+-            send_event_error(session, lock_failed);
+-            goto put_fw_bin;
+-        }
+-    }
+-
+-    /* Return firmware binary if session is no longer 'stream on'. */
+-    if (!is_stream_on(session))
++    if (!same_thread)
++        mutex_lock(session->isession.mutex);
++    session->fw_event.pending = NULL;
++    if (!is_stream_on(session) || session->error)
++        goto put_fw_bin;
++    if (bin->securevideo ? IS_ERR_OR_NULL(bin->secure.securefw) :
++                           IS_ERR_OR_NULL(bin->nonsecure.fw)) {
++        send_event_error(session, -EINVAL);
+         goto put_fw_bin;
++    }
+ 
+     /* Create client session. */
+     session->isession.core_mask = session->client_ops->get_core_mask(
+@@ -3002,7 +2996,6 @@
+     fw_constructed = true;
+ 
+     session->fw_bin = bin;
+-    complete(&session->fw_loaded);
+ 
+     mvx_fw_cache_log(bin, session->csession);
+ 
+@@ -3032,12 +3025,7 @@
+         fw_eos(session);
+     }
+ 
+-    if (lock_failed == 0)
+-        mutex_unlock(session->isession.mutex);
+-
+-    mvx_session_put(session);
+-
+-    return;
++    goto done;
+ 
+ unregister_csession:
+     stop_firmware(session);
+@@ -3050,12 +3038,11 @@
+     session->encoder_stop_pending = false;
+     mvx_fw_cache_put(session->cache, bin);
+     session->fw_bin = NULL;
++done:
+     complete(&session->fw_loaded);
+-
+-    if (lock_failed == 0)
++    /* The last put runs the destructor, which drops this mutex. */
++    if (!mvx_session_put(session) && !same_thread)
+         mutex_unlock(session->isession.mutex);
+-
+-    mvx_session_put(session);
+ }
+ 
+ static int calc_afbc_size(struct mvx_session *session,
+@@ -4065,6 +4052,14 @@
+     if (!is_stream_on(session))
+         return 0;
+ 
++    /* A detached encoder callback from a canceled generation must
++     * observe stream-off before this embedded event can be reused.
++     */
++    if (session->is_encoder && IS_ERR(session->fw_bin)) {
++        ret = -EBUSY;
++        goto disable_port;
++    }
++
+     /* Verify that a firmware binary load is not in progress. */
+     if (IS_ERR(session->fw_bin)) {
+         /* Unlock during wait time as the same mutex may be locked in fw_bin_ready() */
+@@ -4135,6 +4130,7 @@
+ 
+     /* Increment session reference count and flag fw bin as pending. */
+     mvx_session_get(session);
++    reinit_completion(&session->fw_loaded);
+     session->fw_bin = ERR_PTR(-EINPROGRESS);
+     session->client_ops->get_hw_ver(session->client_ops, &hw_ver);
+ 
+@@ -4169,6 +4165,11 @@
+     MVX_SESSION_INFO(session, "Stream off. dir=%u.", dir);
+ 
+     port->stream_on = false;
++    if (session->is_encoder && mvx_fw_cache_cancel(&session->fw_event)) {
++        session->fw_bin = NULL;
++        complete(&session->fw_loaded);
++        mvx_session_put(session);
++    }
+     if (dir == MVX_DIR_OUTPUT)
+         session->resume_after_flush = false;
+     session->encoder_stop_pending = false;

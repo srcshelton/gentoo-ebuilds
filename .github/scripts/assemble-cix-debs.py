@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import tarfile
 
 
 def run(*args: str | Path) -> str:
@@ -70,6 +71,26 @@ def inventory(root: Path, *, active_only: bool = False) -> dict[str, tuple]:
     return result
 
 
+def check_archive(deb: Path) -> None:
+    """Check numeric owners and modes before distribution, including pass-through images."""
+    for flag in ("--ctrl-tarfile", "--fsys-tarfile"):
+        cmd = ["dpkg-deb", flag, str(deb)]
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
+            with tarfile.open(fileobj=proc.stdout, mode="r|", bufsize=256 * 1024) as archive:
+                for member in archive:
+                    if (member.uid, member.gid) != (0, 0):
+                        raise ValueError(f"{deb.name} {flag}: {member.name} owned by "
+                                         f"{member.uid}:{member.gid}, expected 0:0")
+                    if not member.issym() and member.mode & 0o6022:
+                        raise ValueError(f"{deb.name} {flag}: unsafe mode "
+                                         f"{member.mode:o} on {member.name}")
+            # Drain trailing tar blocks and check the decompressor's exit status.
+            while proc.stdout.read(65536):
+                pass
+            if proc.wait():
+                raise subprocess.CalledProcessError(proc.returncode, cmd)
+
+
 def build_package(root: Path, output: Path) -> Path:
     fields = read_control((root / "DEBIAN/control").read_text(encoding="utf-8"))
     payload = inventory(root)
@@ -93,7 +114,7 @@ def build_package(root: Path, output: Path) -> Path:
 
 
 def split_headers(roots: list[Path], pv: str, version: str, output: Path) -> dict:
-    """Keep every original path, replacing shared regular files with relative symlinks."""
+    """Share identical regular files while preserving the external module build tree."""
     common_name = f"linux-headers-{pv}-cix-common"
     common = roots[0].parent / "common"
     common.mkdir()
@@ -111,6 +132,12 @@ def split_headers(roots: list[Path], pv: str, version: str, output: Path) -> dic
         link = root / "lib/modules" / release / "build"
         if not link.is_symlink() or os.readlink(link) != f"/usr/src/{fields['Package']}":
             raise ValueError(f"unexpected module build link: {link}")
+        # Linux 7.4 install-extmod-build copies the compatibility link but
+        # omits tools/docs. External modules do not use in-tree doc checks.
+        doc = tree / "scripts/kernel-doc"
+        if (doc.is_symlink() and os.readlink(doc) == "../tools/docs/kernel-doc"
+                and not doc.exists() and not doc.parent.is_symlink()):
+            doc.unlink()
         trees.append(tree)
         originals.append(inventory(root))
         snapshots.append(inventory(tree))
@@ -274,6 +301,8 @@ def assemble(inputs: Path, output: Path, work: Path, matrix: dict) -> dict:
         write_control(canonical_libc, fields)
         build_package(canonical_libc, output)
         report[version]["libc_variants_verified"] = len(rows)
+    for deb in sorted(output.glob("*.deb")):
+        check_archive(deb)
     (output / "package-sharing.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report
 

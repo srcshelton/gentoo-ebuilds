@@ -1,0 +1,43 @@
+From 1223ebe9604b2eca5d8f56c15a239b03ae332a83 Mon Sep 17 00:00:00 2001
+From: Maíra Canal <mcanal@igalia.com>
+Date: Sun, 22 Nov 2026 19:14:52 -0300
+Subject: drm/panthor: Refuse to export WB_MMAP BOs
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+When a buffer is shared through dma-buf, clients are expected to bracket
+their CPU accesses with DMA_BUF_IOCTL_SYNC, but there's no way to ensure
+they do. With WC mappings, there are no CPU cache lines to maintain, so
+waiting on fences is enough. With WB mappings, a missed sync can leave
+dirty cache lines behind, which may later be written back over data the
+GPU produced for another client.
+
+To avoid this, don't allow WB_MMAP BOs to be shared. PanVK already keeps
+WB_MMAP BOs private, so this makes the kernel enforce the same policy.
+
+Suggested-by: Faith Ekstrand <faith.ekstrand@collabora.com>
+Suggested-by: Boris Brezillon <boris.brezillon@collabora.com>
+Reviewed-by: Steven Price <steven.price@arm.com>
+Link: https://patch.msgid.link/20261122-pan-drop-dma-buf-hooks-v2-4-2ed42dce9db6@igalia.com
+Signed-off-by: Maíra Canal <mcanal@igalia.com>
+
+Backport the GEM export guard only. Keep the installed headers identical
+and document the sharing restriction in the overlay inventory.
+Upstream: https://gitlab.freedesktop.org/drm/misc/kernel/-/commit/1223ebe9604b2eca5d8f56c15a239b03ae332a83
+
+diff --git a/drivers/gpu/drm/panthor/panthor_gem.c b/drivers/gpu/drm/panthor/panthor_gem.c
+index 22b57ab6f929..730567d97f46 100644
+--- a/drivers/gpu/drm/panthor/panthor_gem.c
++++ b/drivers/gpu/drm/panthor/panthor_gem.c
+@@ -577,6 +577,10 @@ panthor_gem_prime_export(struct drm_gem_object *obj, int flags)
+ 	if (to_panthor_bo(obj)->exclusive_vm_root_gem)
+ 		return ERR_PTR(-EINVAL);
+ 
++	/* WB_MMAP BOs can't be shared. */
++	if (to_panthor_bo(obj)->flags & DRM_PANTHOR_BO_WB_MMAP)
++		return ERR_PTR(-EINVAL);
++
+ 	return drm_gem_dmabuf_export(dev, &exp_info);
+ }
+ 

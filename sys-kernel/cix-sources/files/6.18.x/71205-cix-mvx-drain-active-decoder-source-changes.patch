@@ -1,0 +1,1053 @@
+media: cix: drain old decoder buffers through LAST on source change
+
+Follow the stateful V4L2 decoder dynamic resolution change sequence
+and the return-before-OUTPUT_FLUSHED rule in CIX MVE v2/v3
+mve_response_sequence_parameters. Keep the submitted payload and
+buffer ownership distinct from the newly reported format. The initial
+sequence is not a drain. A change on an active capture queue must
+finish with LAST, including when the final picture is already gone.
+
+https://docs.kernel.org/userspace-api/media/v4l/dev-decoder.html
+
+--- a/drivers/media/platform/cix/if/mvx_buffer.h
++++ b/drivers/media/platform/cix/if/mvx_buffer.h
+@@ -200,6 +200,8 @@
+     bool is_contiguous;
+     /* Only planes[0] owns pages. Component lengths stay fixed until free. */
+     bool single_buffer;
++    bool drain_only; /* Returned reference without a new-layout QBUF. */
++    bool source_last; /* Resolution boundary, distinct from firmware EOS. */
+     unsigned int data_offset;
+ };
+ 
+--- a/drivers/media/platform/cix/if/mvx_buffer_test.c
++++ b/drivers/media/platform/cix/if/mvx_buffer_test.c
+@@ -508,7 +508,8 @@
+ struct mvx_test_fw {
+ 	struct mvx_session session;
+ 	struct mvx_client_ops ops;
+-	unsigned int terminated, errors;
++	unsigned int terminated, errors, changes, returned, last, flushes;
++	struct mvx_fw_msg reply;
+ };
+ 
+ static void mvx_test_timeout(struct timer_list *timer)
+@@ -528,6 +529,20 @@
+ 
+ 	if (event == MVX_SESSION_EVENT_ERROR)
+ 		fw->errors++;
++	if (event == MVX_SESSION_EVENT_PORT_CHANGED) {
++		struct mvx_session_port *p = &s->port[MVX_DIR_OUTPUT];
++
++		p->width = p->new_width;
++		p->height = p->new_height;
++		p->pending_source_change_event = false;
++		fw->changes++;
++	}
++	if (event == MVX_SESSION_EVENT_BUFFER) {
++		struct mvx_buffer *b = arg;
++
++		fw->returned++;
++		fw->last += b->source_last;
++	}
+ }
+ 
+ static int mvx_test_flush_failure(struct mvx_fw *fw, struct mvx_fw_msg *msg)
+@@ -589,7 +604,283 @@
+ 	}
+ }
+ 
++static int mvx_test_region(enum mvx_fw_region region, u32 *begin, u32 *end)
++{
++	*begin = 0x100000;
++	*end = 0x40000000;
++	return 0;
++}
++
++static int mvx_test_rpc(struct mvx_fw *fw)
++{
++	return 0;
++}
++
++static int mvx_test_irq(struct mvx_client_session *csession)
++{
++	return 0;
++}
++
++static int mvx_test_put(struct mvx_fw *fw, struct mvx_fw_msg *msg)
++{
++	struct mvx_test_fw *t = container_of(fw, struct mvx_test_fw, session.fw);
++
++	if (msg->code != MVX_FW_CODE_FLUSH || msg->flush.dir != MVX_DIR_OUTPUT)
++		return -EINVAL;
++	t->flushes++;
++	return 0;
++}
++
++static int mvx_test_get(struct mvx_fw *fw, struct mvx_fw_msg *msg)
++{
++	struct mvx_test_fw *t = container_of(fw, struct mvx_test_fw, session.fw);
++
++	if (t->reply.code == MVX_FW_CODE_MAX)
++		return 0;
++	*msg = t->reply;
++	t->reply.code = MVX_FW_CODE_MAX;
++	return 1;
++}
++
++static void mvx_test_sequence(struct mvx_test_fw *t, bool active)
++{
++	struct mvx_session *s = &t->session;
++	struct mvx_session_port *p = &s->port[MVX_DIR_OUTPUT];
++
++	mvx_test_init(t);
++	t->ops.update_load = mvx_test_irq;
++	t->ops.send_irq = mvx_test_irq;
++	s->fw.ops.get_region = mvx_test_region;
++	s->fw.ops.handle_rpc = mvx_test_rpc;
++	s->fw.ops.handle_fw_ram_print = mvx_test_rpc;
++	s->fw.ops.get_message = mvx_test_get;
++	s->fw.ops.put_message = mvx_test_put;
++	mutex_init(&s->fw.mem_mutex);
++	s->switched_in = true;
++	s->fw_state = MVX_FW_STATE_RUNNING;
++	s->port[MVX_DIR_INPUT].format = MVX_FORMAT_H264;
++	s->dsl_ratio.hor = s->dsl_ratio.ver = 1;
++	p->sequence_seen = active;
++	p->format = MVX_FORMAT_YUV420_NV12;
++	p->pool.format = p->format;
++	p->pool.pixelformat = p->pixelformat = V4L2_PIX_FMT_NV12;
++	p->pool.nplanes = p->nplanes = 2;
++	p->pool.width = p->width = s->orig_width = 896;
++	p->pool.height = p->height = s->orig_height = 480;
++	p->pool.size[0] = p->size[0] = 896 * 480;
++	p->pool.size[1] = p->size[1] = 896 * 240;
++	p->pool.stride[0] = p->pool.stride[1] = p->stride[0] = p->stride[1] = 896;
++	p->buffer_allocated = 12;
++	t->reply.code = MVX_FW_CODE_ALLOC_PARAM;
++	t->reply.alloc_param.width = active ? 1366 : 896;
++	t->reply.alloc_param.height = active ? 768 : 480;
++	mvx_session_irq(&s->isession);
++	t->reply.code = MVX_FW_CODE_SEQ_PARAM;
++	t->reply.seq_param.bitdepth_luma = t->reply.seq_param.bitdepth_chroma = 8;
++	t->reply.seq_param.chroma_format = 1;
++	t->reply.seq_param.planar.buffers_min = 4;
++	mvx_session_irq(&s->isession);
++}
++
++static void mvx_test_flushed(struct mvx_test_fw *t)
++{
++	t->reply.code = MVX_FW_CODE_FLUSH;
++	t->reply.flush.dir = MVX_DIR_OUTPUT;
++	mvx_session_irq(&t->session.isession);
++}
++
++static void mvx_change_test(struct kunit *test)
++{
++	struct mvx_test_fw *t = kunit_kzalloc(test, sizeof(*t), GFP_KERNEL);
++	struct mvx_buffer *frames = kunit_kcalloc(test, 10, sizeof(*frames), GFP_KERNEL);
++	struct mvx_session_port *p;
++	unsigned int i;
++
++	KUNIT_ASSERT_NOT_NULL(test, t);
++	KUNIT_ASSERT_NOT_NULL(test, frames);
++	mvx_test_sequence(t, true);
++	p = &t->session.port[MVX_DIR_OUTPUT];
++	KUNIT_ASSERT_EQ(test, t->changes, 1);
++	KUNIT_ASSERT_EQ(test, t->flushes, 1);
++	KUNIT_ASSERT_EQ(test, mvx_session_start(&t->session), -EBUSY);
++	/* O6 LTS case 16 -> 21. Two old pictures were dequeued before
++	 * SOURCE_CHANGE, ten more were returned after the new G_FMT.
++	 */
++	p->buffer_count = 10;
++	for (i = 0; i < 10; i++) {
++		struct mvx_buffer *b = &frames[i];
++
++		b->dir = MVX_DIR_OUTPUT;
++		b->format = MVX_FORMAT_YUV420_NV12;
++		b->width = 896;
++		b->height = 480;
++		b->nplanes = 2;
++		b->flags = MVX_BUFFER_FRAME_PRESENT;
++		b->planes[0].filled = 896 * 480;
++		b->planes[1].filled = 896 * 240;
++		t->reply.code = MVX_FW_CODE_BUFFER;
++		t->reply.buf = b;
++		mvx_session_irq(&t->session.isession);
++		KUNIT_EXPECT_EQ(test, t->returned, i);
++		KUNIT_EXPECT_EQ(test, p->size[0], 1366 * 768);
++		KUNIT_EXPECT_EQ(test, p->size[1], 1366 * 384);
++		KUNIT_EXPECT_EQ(test, p->nplanes, 2);
++		KUNIT_EXPECT_EQ(test, b->planes[1].filled, 896 * 240);
++	}
++	KUNIT_EXPECT_EQ(test, t->last, 0);
++	mvx_test_flushed(t);
++	KUNIT_EXPECT_EQ(test, t->returned, 10);
++	KUNIT_EXPECT_EQ(test, t->last, 1);
++	KUNIT_EXPECT_TRUE(test, frames[9].source_last);
++	KUNIT_EXPECT_EQ(test, mvx_session_start(&t->session), -ENOSPC);
++	KUNIT_EXPECT_EQ(test, t->errors, 0);
++}
++
++static void mvx_empty_last_test(struct kunit *test)
++{
++	unsigned int i;
++
++	for (i = 0; i < 2; i++) {
++		struct mvx_test_fw *t = kunit_kzalloc(test, sizeof(*t), GFP_KERNEL);
++		struct mvx_buffer b = { .dir = MVX_DIR_OUTPUT, .nplanes = 2 };
++
++		KUNIT_ASSERT_NOT_NULL(test, t);
++		mvx_test_sequence(t, true);
++		b.planes[0].filled = 123;
++		b.planes[1].offset = 32;
++		if (i)
++			KUNIT_ASSERT_EQ(test, mvx_session_qbuf(&t->session, b.dir, &b), 0);
++		KUNIT_EXPECT_EQ(test, t->returned, 0);
++		mvx_test_flushed(t);
++		if (!i) {
++			KUNIT_EXPECT_EQ(test, t->returned, 0);
++			KUNIT_ASSERT_EQ(test, mvx_session_qbuf(&t->session, b.dir, &b), 0);
++		}
++		KUNIT_EXPECT_EQ(test, t->returned, 1);
++		KUNIT_EXPECT_EQ(test, t->last, 1);
++		KUNIT_EXPECT_EQ(test, b.planes[0].filled | b.planes[1].offset, 0);
++		KUNIT_EXPECT_FALSE(test, b.flags & MVX_BUFFER_EOS);
++		KUNIT_ASSERT_EQ(test, mvx_session_qbuf(&t->session, b.dir, &b), 0);
++		KUNIT_EXPECT_EQ(test, t->returned, 1);
++		KUNIT_EXPECT_FALSE(test, b.source_last);
++		KUNIT_EXPECT_EQ(test, t->errors, 0);
++		KUNIT_EXPECT_EQ(test, mvx_session_streamoff(&t->session, b.dir), 0);
++		KUNIT_EXPECT_TRUE(test, list_empty(&b.head));
++	}
++}
++
++static void mvx_change_failure_test(struct kunit *test)
++{
++	struct mvx_test_fw *initial = kunit_kzalloc(test, sizeof(*initial), GFP_KERNEL);
++	struct mvx_test_fw *t = kunit_kzalloc(test, sizeof(*t), GFP_KERNEL);
++	struct mvx_session_port *p;
++
++	KUNIT_ASSERT_NOT_NULL(test, initial);
++	KUNIT_ASSERT_NOT_NULL(test, t);
++	mvx_test_sequence(initial, false);
++	KUNIT_EXPECT_EQ(test, initial->changes, 1);
++	KUNIT_EXPECT_EQ(test, initial->flushes, 0);
++	KUNIT_EXPECT_EQ(test, initial->session.port[MVX_DIR_OUTPUT].drain, MVX_DRAIN_NONE);
++	KUNIT_EXPECT_TRUE(test, mvx_capture_compatible(&initial->session.port[MVX_DIR_OUTPUT]));
++	mvx_test_sequence(t, true);
++	p = &t->session.port[MVX_DIR_OUTPUT];
++	p->buffer_count = 1;
++	mvx_test_flushed(t);
++	KUNIT_EXPECT_EQ(test, t->errors, 1);
++	KUNIT_EXPECT_EQ(test, t->last, 0);
++	KUNIT_EXPECT_EQ(test, mvx_session_streamoff(&t->session, MVX_DIR_OUTPUT), -EIO);
++	KUNIT_EXPECT_EQ(test, t->terminated, 1);
++	KUNIT_EXPECT_EQ(test, p->drain, MVX_DRAIN_NONE);
++}
++
++static void mvx_test_return(struct mvx_session *s, enum mvx_session_event event, void *arg)
++{
++	if (event == MVX_SESSION_EVENT_BUFFER)
++		mvx_v4l2_buffer_update(mvx_buffer_to_v4l2_buffer(arg));
++}
++
++static void mvx_release_test(struct kunit *test)
++{
++	extern const struct vb2_ops mvx_vb2_ops;
++	struct mvx_v4l2_session *v = kunit_kzalloc(test, sizeof(*v), GFP_KERNEL);
++	struct mvx_v4l2_buffer *b = kunit_kzalloc(test, sizeof(*b), GFP_KERNEL);
++	struct v4l2_decoder_cmd cmd = { .cmd = V4L2_DEC_CMD_START };
++	struct file file = {};
++	struct mvx_v4l2_port *vp;
++	struct mvx_session_port *p;
++	struct vb2_buffer *vb;
++	unsigned int i;
++
++	KUNIT_ASSERT_NOT_NULL(test, v);
++	KUNIT_ASSERT_NOT_NULL(test, b);
++	v->ext = kunit_kzalloc(test, sizeof(*v->ext), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, v->ext);
++	file.private_data = &v->fh;
++	mutex_init(&v->mutex);
++	p = &v->session.port[MVX_DIR_OUTPUT];
++	INIT_LIST_HEAD(&p->buffer_queue);
++	INIT_LIST_HEAD(&p->buffer_done_queue);
++	vp = &v->port[MVX_DIR_OUTPUT];
++	vp->port = p;
++	vp->vsession = v;
++	vp->dir = MVX_DIR_OUTPUT;
++	vp->vb2_queue.drv_priv = vp;
++	vb = to_vb2_buf(b);
++	vb->vb2_queue = &vp->vb2_queue;
++	vb->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
++	vb->memory = VB2_MEMORY_DMABUF;
++	b->buf.dir = MVX_DIR_OUTPUT;
++	b->buf.format = MVX_FORMAT_YUV420_NV12;
++	v->session.switched_in = true;
++	v->session.fw_state = MVX_FW_STATE_RUNNING;
++	v->session.event = mvx_test_return;
++	p->stream_on = p->sequence_seen = true;
++	p->format = MVX_FORMAT_YUV420_P010;
++	p->pixelformat = V4L2_PIX_FMT_P010;
++	p->pool.pixelformat = V4L2_PIX_FMT_NV12;
++	p->pool.format = MVX_FORMAT_YUV420_NV12;
++	p->nplanes = p->pool.nplanes = b->buf.nplanes = 2;
++	for (i = 0; i < 2; i++) {
++		/* Old single-buffer and split callbacks after 10-bit promotion.
++		 * There is deliberately no DMA mapping to submit.
++		 */
++		p->single_buffer = p->pool.single_buffer = b->buf.single_buffer = i;
++		vb->num_planes = i ? 1 : 2;
++		vb->planes[0].bytesused = vb->planes[1].bytesused = 512;
++		b->vb2_v4l2_buffer.flags = V4L2_BUF_FLAG_MVX_BUFFER_FRAME_PRESENT;
++		p->in_port_changing = true;
++		b->buf.format = 0; /* DMA-BUF import reconstructed the slot. */
++		p->drain = MVX_DRAIN_EMPTY;
++		mvx_vb2_ops.buf_queue(vb);
++		KUNIT_EXPECT_EQ(test, p->drain, MVX_DRAIN_LAST);
++		KUNIT_EXPECT_EQ(test, b->buf.format, MVX_FORMAT_YUV420_NV12);
++		KUNIT_EXPECT_EQ(test, vb->planes[0].bytesused, 0);
++		if (!i)
++			KUNIT_EXPECT_EQ(test, vb->planes[1].bytesused, 0);
++		KUNIT_EXPECT_TRUE(test, b->vb2_v4l2_buffer.flags & V4L2_BUF_FLAG_LAST);
++		KUNIT_EXPECT_FALSE(test, b->vb2_v4l2_buffer.flags &
++				   (V4L2_BUF_FLAG_ERROR | V4L2_BUF_FLAG_MVX_BUFFER_FRAME_PRESENT |
++				    V4L2_BUF_FLAG_END_OF_SUB_FRAME));
++		KUNIT_EXPECT_TRUE(test, b->buf.source_last);
++		KUNIT_EXPECT_TRUE(test, b->buf.drain_only);
++		KUNIT_EXPECT_EQ(test, mvx_v4l2_vidioc_decoder_cmd(&file, NULL, &cmd), -EBUSY);
++		vp->vb2_queue.last_buffer_dequeued = true;
++		KUNIT_EXPECT_EQ(test, mvx_v4l2_vidioc_decoder_cmd(&file, NULL, &cmd), -ENOSPC);
++		/* A compatible pool may resume after DQBUF(LAST). */
++		p->pixelformat = p->pool.pixelformat;
++		p->format = b->buf.format;
++		KUNIT_ASSERT_EQ(test, mvx_v4l2_vidioc_decoder_cmd(&file, NULL, &cmd), 0);
++		KUNIT_EXPECT_FALSE(test, vp->vb2_queue.last_buffer_dequeued);
++		p->pixelformat = V4L2_PIX_FMT_P010;
++		p->format = MVX_FORMAT_YUV420_P010;
++	}
++}
++
+ static struct kunit_case mvx_buffer_test_cases[] = {
++	KUNIT_CASE(mvx_release_test),
++	KUNIT_CASE(mvx_change_test),
++	KUNIT_CASE(mvx_empty_last_test),
++	KUNIT_CASE(mvx_change_failure_test),
+ 	KUNIT_CASE(mvx_streamoff_test),
+ 	KUNIT_CASE(mvx_encoder_stop_test),
+ 	KUNIT_CASE(mvx_resolution_test),
+--- a/drivers/media/platform/cix/if/mvx_session.c
++++ b/drivers/media/platform/cix/if/mvx_session.c
+@@ -2553,51 +2553,6 @@
+     return ret;
+ }
+ 
+-static struct mvx_session_format_map *get_format_map_by_mvx_format(enum mvx_format format)
+-{
+-    int i;
+-
+-    for (i = 0; i < ARRAY_SIZE(mvx_raw_fmts); i++)
+-        if (mvx_raw_fmts[i].format == format)
+-            return &mvx_raw_fmts[i];
+-
+-    for (i = 0; i < ARRAY_SIZE(mvx_compressed_fmts); i++)
+-        if (mvx_compressed_fmts[i].format == format)
+-            return &mvx_compressed_fmts[i];
+-
+-    return NULL;
+-}
+-
+-static void revert_frame_format(struct mvx_session *session,
+-            enum mvx_direction dir,
+-            struct mvx_buffer *buf)
+-{
+-    struct mvx_session_port *port = &session->port[dir];
+-    struct mvx_session_format_map *new_format = get_format_map_by_mvx_format(port->format);
+-    struct mvx_session_format_map *old_format = get_format_map_by_mvx_format(port->old_format);
+-    if (new_format != NULL && old_format != NULL && old_format->bpp <= new_format->bpp) {
+-        unsigned int size[MVX_BUFFER_NPLANES] = { 0 };
+-        unsigned int stride[MVX_BUFFER_NPLANES] = { 0 };
+-        int ret;
+-        int i;
+-
+-        for (i = 0; i < buf->nplanes; i++)
+-            stride[i] = buf->planes[i].stride;
+-        ret = mvx_buffer_frame_dim(port->old_format, port->single_buffer, port->width, port->height, &port->nplanes,
+-                       stride, size, session->setting_stride);
+-        if (ret != 0)
+-            return; // just return here as nothing is changed so far
+-
+-        buf->format = port->old_format;
+-        port->format = port->old_format;
+-        port->pixelformat = port->old_pixelformat;
+-        port->nplanes = buf->nplanes;
+-        memcpy(port->stride, stride, sizeof(*stride) * MVX_BUFFER_NPLANES);
+-        memcpy(port->size, size, sizeof(*size) * MVX_BUFFER_NPLANES);
+-        session->event(session, MVX_SESSION_EVENT_PORT_CHANGED, (void *)MVX_DIR_OUTPUT);
+-    }
+-}
+-
+ /**
+  * queue_buffer() - Put buffer to firmware queue.
+  * @session: Session whose firmware queue receives the buffer.
+@@ -2629,6 +2584,13 @@
+     if (dir == MVX_DIR_OUTPUT) {
+         port->scaling_shift = (buf->flags & MVX_BUFFER_FRAME_FLAG_SCALING_MASK) >> 14;
+     }
++    /* A release callback may have skipped new-layout preparation.
++     * Even a subsequent metadata change cannot authorize that slot.
++     */
++    if (buf->drain_only) {
++        buf->flags |= MVX_BUFFER_FRAME_NEED_REALLOC;
++        return -EAGAIN;
++    }
+     if (mvx_buffer_is_mapped(buf) == false) {
+         /*
+          * In dual AFBC downscaling case, allocate a buffer for AFBC frame in
+@@ -2673,16 +2635,6 @@
+         return -EAGAIN;
+     }
+     /*
+-     * In case of port format and buffer format mismatch, it means
+-     * driver updated format after received SEQ_PARAM message from
+-     * fw, but client didn't get format and reallocate buffers. Try
+-     * to change the port format to buffer foramt if the format is
+-     * supported by VPU post-processing.
+-     */
+-    if (mvx_is_frame(port->format) != false && !session->is_encoder &&
+-        !port->single_buffer && port->format != port->old_format)
+-        revert_frame_format(session, dir, buf);
+-    /*
+      * Update frame dimensions. They might have changed due to a resolution
+      * change.
+      */
+@@ -3813,15 +3765,15 @@
+             return ret;
+         }
+     }
+-    if (mvx_is_bitstream(port->format) && format != port->format)
++    if (mvx_is_bitstream(port->format) && format != port->format) {
++        session->port[MVX_DIR_OUTPUT].sequence_seen = false;
+         release_fw_bin(session);
++    }
+ 
+     /* Update port settings. */
+     port->format = format;
+-    port->old_format = format;
+     port->pixelformat = pixelformat;
+     port->single_buffer = single_buffer;
+-    port->old_pixelformat = pixelformat;
+     port->width = *width;
+     port->height = *height;
+     port->nplanes = *nplanes;
+@@ -3874,6 +3826,49 @@
+     return 0;
+ }
+ 
++bool mvx_capture_compatible(const struct mvx_session_port *p)
++{
++    return p->nplanes && p->nplanes <= MVX_BUFFER_NPLANES &&
++           p->pool.format == p->format && p->pool.pixelformat == p->pixelformat &&
++           p->pool.width == p->width && p->pool.height == p->height &&
++           p->pool.interlaced == p->interlaced &&
++           p->pool.single_buffer == p->single_buffer &&
++           p->pool.nplanes == p->nplanes && p->buffer_allocated >= p->buffer_min &&
++           !memcmp(p->pool.size, p->size, p->nplanes * sizeof(*p->size)) &&
++           !memcmp(p->pool.stride, p->stride, p->nplanes * sizeof(*p->stride));
++}
++
++/* The MVE sequence-parameter contract returns every old output before
++ * OUTPUT_FLUSHED. Keep one picture for LAST, or use an empty host-owned
++ * slot. If every picture is already with the client, its next QBUF
++ * supplies the marker. Neither G_FMT nor an empty done list is a fence.
++ */
++static void finish_source_change(struct mvx_session *session)
++{
++    struct mvx_session_port *p = &session->port[MVX_DIR_OUTPUT];
++    struct mvx_buffer *buf;
++    unsigned int i;
++
++    if (!list_empty(&p->buffer_done_queue)) {
++        buf = list_first_entry(&p->buffer_done_queue, struct mvx_buffer, head);
++    } else {
++        if (list_empty(&p->buffer_queue)) {
++            p->drain = MVX_DRAIN_EMPTY;
++            return;
++        }
++        buf = list_first_entry(&p->buffer_queue, struct mvx_buffer, head);
++        mvx_buffer_clear(buf);
++        buf->user_data = 0;
++        buf->data_offset = 0;
++        for (i = 0; i < buf->nplanes; i++)
++            buf->planes[i].offset = 0;
++    }
++    list_del_init(&buf->head);
++    buf->source_last = true;
++    p->drain = MVX_DRAIN_LAST;
++    session->event(session, MVX_SESSION_EVENT_BUFFER, buf);
++}
++
+ int mvx_session_qbuf(struct mvx_session *session,
+              enum mvx_direction dir,
+              struct mvx_buffer *buf)
+@@ -3882,8 +3877,19 @@
+     if (session->error != 0)
+         return session->error;
+ 
++    buf->source_last = false;
+     buf->in_flags = buf->flags;
+ 
++    if (dir == MVX_DIR_OUTPUT && !session->is_encoder &&
++        session->port[dir].in_port_changing) {
++        struct mvx_session_port *p = &session->port[dir];
++
++        list_add_tail(&buf->head, &p->buffer_queue);
++        if (p->drain == MVX_DRAIN_EMPTY)
++            finish_source_change(session);
++        return 0;
++    }
++
+     if (is_fw_loaded(session) == false ||
+         session->port[dir].is_flushing != false ||
+         (session->port[dir].in_port_changing == true && session->port[dir].pending_source_change_event == false)) {
+@@ -3985,16 +3991,14 @@
+         }
+     }
+ 
+-    /*
+-     * If capture port is streamed on without stream-off during port changing,
+-     * need to send flush message to VPU here to finish port changing.
+-     * Otherwise, VPU firmware will get hang.
++    /* A CAPTURE pool allocated after initial discovery may already
++     * have buffers waiting on the host. Never submit an older pool as
++     * the new layout. The flush wait must not hold port_changing_mutex.
+      */
+     if (dir == MVX_DIR_OUTPUT && session->port[dir].in_port_changing) {
+-        return_done_buffers(session, dir);
+-        flush_and_qbufs(session, dir);
+-        session->port[dir].in_port_changing = false;
+-        session->port[dir].hold_off_buffer_done = false;
++        ret = mvx_session_start(session);
++        if (ret)
++            goto disable_port;
+     }
+ 
+     /* If a firmware binary is already loaded, then we are done. */
+@@ -4108,7 +4112,9 @@
+         list_del_init(&buf->head);
+     list_for_each_entry_safe(buf, tmp, &port->buffer_done_queue, head)
+         list_del_init(&buf->head);
+-    port->hold_off_buffer_done = false;
++    if (dir == MVX_DIR_INPUT)
++        session->port[MVX_DIR_OUTPUT].sequence_seen = false;
++    port->drain = MVX_DRAIN_NONE;
+     port->in_port_changing = false;
+     port->pending_source_change_event = false;
+     port->received_seq_param = false;
+@@ -4117,14 +4123,22 @@
+ 
+ int mvx_session_start(struct mvx_session *session)
+ {
+-    if (session->port[MVX_DIR_OUTPUT].in_port_changing == true) {
+-        session->port[MVX_DIR_OUTPUT].in_port_changing = false;
+-        session->port[MVX_DIR_OUTPUT].hold_off_buffer_done = false;
+-        return_done_buffers(session, MVX_DIR_OUTPUT);
+-        return flush_and_qbufs(session, MVX_DIR_OUTPUT);
+-    }
++    struct mvx_session_port *p = &session->port[MVX_DIR_OUTPUT];
+ 
+-    return 0;
++    if (session->error)
++        return session->error;
++    if (!p->in_port_changing)
++        return 0;
++    if ((p->pending_source_change_event && p->sequence_seen) || p->is_flushing ||
++        p->drain == MVX_DRAIN_EMPTY || p->drain == MVX_DRAIN_FLUSH)
++        return -EBUSY;
++    if (!mvx_capture_compatible(p))
++        return -ENOSPC;
++
++    p->drain = MVX_DRAIN_NONE;
++    p->in_port_changing = false;
++    return_done_buffers(session, MVX_DIR_OUTPUT);
++    return flush_and_qbufs(session, MVX_DIR_OUTPUT);
+ }
+ 
+ static void mvx_handle_alloc_param (struct mvx_session *session, struct mvx_fw_msg *msg)
+@@ -4132,7 +4146,7 @@
+     struct mvx_session_port *input = &session->port[MVX_DIR_INPUT];
+     struct mvx_session_port *output = &session->port[MVX_DIR_OUTPUT];
+ 
+-    output->in_port_changing = msg->alloc_param.width != session->orig_width;
++    output->in_port_changing |= msg->alloc_param.width != session->orig_width;
+     output->in_port_changing |= msg->alloc_param.height != session->orig_height;
+     if (mvx_is_afbc(output->format))
+         output->in_port_changing |= msg->alloc_param.afbc_alloc_bytes != output->afbc_alloc_bytes;
+@@ -4208,61 +4222,50 @@
+                 output->interlaced);
+ }
+ 
++static void announce_source_change(struct mvx_session *session)
++{
++    struct mvx_session_port *p = &session->port[MVX_DIR_OUTPUT];
++    bool active = p->stream_on && p->sequence_seen;
++
++    if (p->drain != MVX_DRAIN_NONE)
++        return;
++
++    session->event(session, MVX_SESSION_EVENT_PORT_CHANGED, (void *)MVX_DIR_OUTPUT);
++    if (!active)
++        return;
++
++    p->drain = MVX_DRAIN_FLUSH;
++    session->resume_after_flush = false;
++    if (!p->is_flushing)
++        fw_flush(session, MVX_DIR_OUTPUT);
++}
++
+ static void mvx_handle_buffer_general(struct mvx_session *session, struct mvx_fw_msg *msg)
+ {
+     struct mvx_buffer *buf = msg->buf;
+ 
++    if (!session->port[buf->dir].buffer_count) {
++        send_event_error(session, -EIO);
++        return;
++    }
+     session->port[buf->dir].buffer_count--;
+     session->event(session, MVX_SESSION_EVENT_BUFFER, buf);
+ }
+ 
+ static void mvx_handle_buffer(struct mvx_session *session, struct mvx_fw_msg *msg)
+ {
+-    uint32_t i;
+-    uint32_t stride[MVX_BUFFER_NPLANES] = { 0 };
+-    bool send_buffer_event = true;
+     struct mvx_buffer *buf = msg->buf;
+     struct mvx_session_port *output = &session->port[MVX_DIR_OUTPUT];
+ 
+-    /*
+-     * There is no point to flush or invalidate input buffer
+-     * after it was returned from the HW.
++    /* mvx_buffer_frame_set validated and recorded each plane's payload
++     * when the buffer was submitted. The firmware conversion clears it
++     * on empty returns. Visible AV1 dimensions and a newer ALLOC_PARAM
++     * must never resize a submitted plane or overwrite the new G_FMT.
+      */
+-    if(buf->dir == MVX_DIR_OUTPUT && mvx_is_frame(buf->format)) {
+-        if (!(buf->flags & MVX_BUFFER_FRAME_PRESENT)) {
+-            int i=0;
+-            for(i=0;i<buf->nplanes;i++) {
+-                if (output->size[i] > mvx_buffer_size(buf, i) ||
+-                    session->port[buf->dir].buffer_allocated < session->port[buf->dir].buffer_min)
+-                    buf->flags |= MVX_BUFFER_FRAME_NEED_REALLOC;
+-            }
+-        }
+-    }
+-
+-    if (buf->dir == MVX_DIR_OUTPUT && session->port[MVX_DIR_INPUT].format == MVX_FORMAT_AV1 &&
+-        (buf->width != output->width || buf->height != output->height) &&
+-        mvx_is_afbc(session->port[MVX_DIR_OUTPUT].format) == false) {
+-        uint32_t i;
+-        uint32_t filled[MVX_BUFFER_NPLANES] = { 0 };
+-        uint32_t stride[MVX_BUFFER_NPLANES] = { 0 };
+-
+-        output->nplanes = 0;
+-        memset(stride, 0, sizeof(stride));
+-        mvx_buffer_frame_dim(output->format, output->single_buffer, buf->width, buf->height, &output->nplanes,
+-                    stride, filled, session->setting_stride);
+-        for (i = 0; i < buf->nplanes; i++)
+-            (void)mvx_buffer_filled_set(buf, i, filled[i], 0);
+-
+-        MVX_SESSION_INFO(session,
+-                "Firmware rsp: Buffer. dir=%u, len=[%u, %u, %u], flags=0x%08x, eos=%u",
+-                buf->dir,
+-                filled[0],
+-                filled[1],
+-                filled[2],
+-                buf->flags,
+-                (buf->flags & MVX_BUFFER_EOS) != 0);
++    if (!session->port[buf->dir].buffer_count) {
++        send_event_error(session, -EIO);
++        return;
+     }
+-
+     session->port[buf->dir].buffer_count--;
+ 
+     MVX_SESSION_INFO(session,
+@@ -4274,91 +4277,6 @@
+                      buf->flags,
+                      (buf->flags & MVX_BUFFER_EOS) != 0);
+ 
+-    // if (buf->dir == MVX_DIR_OUTPUT && !session->isession.securevideo)
+-    //     mvx_buffer_synch(buf, DMA_FROM_DEVICE);
+-
+-    /*
+-     * During port changing, driver doesn't dequeue the output frame buffer
+-     * to client but add it to pending queue. If client doesn't re-allocate
+-     * and intends to re-use the buffer, it should issue V4L2_DEC_CMD_START.
+-     * And the buffer will be enqueued to FW in V4L2_DEC_CMD_START handler.
+-     *
+-     * For empty buffer with flags = 0, it doesn't contain valid information
+-     * to client, so just put it to buffer_queue which can be re-queued to
+-     * VPU. Also, some clients, like gstreamer v4l2 plug-in, always treat
+-     * empty buffer as an eos signal, which is not expected when buffer flags
+-     * doesn't have EOS. So most likely it should be re-queued sliently.
+-     */
+-    if (buf->dir == MVX_DIR_OUTPUT && mvx_is_frame(buf->format)) {
+-        output->frames_since_last_buffer_rejected++;
+-        if (output->frames_since_last_buffer_rejected > MVX_DECODE_MAX_REJECTED_BUFFER_INTERVAL)
+-            output->buffer_rejected_flag = false;
+-        if (buf->planes[0].filled == 0 &&
+-            (buf->flags == 0 || (buf->flags & MVX_BUFFER_FRAME_NEED_REALLOC) != 0)) {
+-            list_add_tail(&buf->head, &output->buffer_queue);
+-            send_buffer_event = false;
+-        } else if (output->in_port_changing == true) {
+-            if (!buf->single_buffer) {
+-                output->nplanes = 0;
+-                for (i = 0; i < buf->nplanes; i++)
+-                    stride[i] = buf->planes[i].stride;
+-                // update output buffer size for dump when resolution changed
+-                mvx_buffer_frame_dim(output->format, output->single_buffer, buf->width, buf->height, &output->nplanes,
+-                            stride, output->size, session->setting_stride);
+-            }
+-            if (buf->width != output->width || buf->height != output->height) {
+-                // When resolution changed only in ALLOC_PARAM msg
+-                // Hold these output buffers in port->buffer_done_queue
+-                // Then send MVX_SESSION_EVENT_PORT_CHANGED to client
+-                output->hold_off_buffer_done = true;
+-                session->event(session, MVX_SESSION_EVENT_PORT_CHANGED, (void *)MVX_DIR_OUTPUT);
+-            }
+-            if (output->hold_off_buffer_done) {
+-                list_add_tail(&buf->head, &output->buffer_done_queue);
+-                send_buffer_event = false;
+-            }
+-        }
+-
+-        if (buf->width > 0 && buf->height > 0 && (buf->flags & MVX_BUFFER_FRAME_PRESENT)) {
+-            for (i = 0; i < buf->nplanes; i++)
+-                (void)mvx_buffer_filled_set(buf, i, buf->single_buffer ?
+-                                buf->planes[i].length : output->size[i], 0);
+-        }
+-    }
+-    if (send_buffer_event)
+-        session->event(session, MVX_SESSION_EVENT_BUFFER, buf);
+-
+-    /*
+-     * If buffer is too small, fw will send ALLOC_PARAM msg first, so
+-     * flag in_port_changing should be set. And driver should send PORT_CHANGED
+-     * event to client to request buffer re-allocation.
+-     */
+-    if (buf->flags & MVX_BUFFER_REJECTED && output->in_port_changing == true) {
+-        /*
+-         * some rejected buffer may be last buffer with previous resolution
+-         * or ineffective.
+-         * so we judge non-key frmae resolution change by both rejected flag
+-         * and variable width or height.
+-         */
+-        if (buf->width != output->width || buf->height != output->height) {
+-            if (!output->buffer_rejected_flag ) {
+-                output->buffer_rejected_flag = true;
+-                output->frames_since_last_buffer_rejected = 0;
+-                output->last_buffer_width = output->width;
+-                output->last_buffer_height = output->height;
+-                session->event(session, MVX_SESSION_EVENT_PORT_CHANGED, (void *)MVX_DIR_OUTPUT);
+-            } else {
+-                if ( output->last_buffer_width == output->width && output->last_buffer_height == output->height) {
+-                    output->buffer_rejected_flag = true;
+-                    output->frames_since_last_buffer_rejected = 0;
+-                } else {
+-                    send_event_error(session, -EINVAL);
+-                    return;
+-                }
+-            }
+-        }
+-    }
+-
+     if ((mvx_log_perf.enabled & MVX_LOG_PERF_FPS) && session->ts &&
+         buf->planes[0].filled > 0 && buf->dir == MVX_DIR_OUTPUT) {
+         if ((session->is_encoder && (buf->flags & MVX_BUFFER_EOF)) ||
+@@ -4375,6 +4293,40 @@
+             mutex_unlock(&session->fps_mutex);
+         }
+     }
++
++    if (buf->dir == MVX_DIR_OUTPUT && mvx_is_frame(buf->format)) {
++        bool picture = buf->flags & MVX_BUFFER_FRAME_PRESENT;
++
++        /* Some streams only issue ALLOC_PARAM. Announce a rejected or
++         * changed frame once, without overwriting the pool geometry.
++         */
++        if (output->pending_source_change_event &&
++            ((buf->flags & MVX_BUFFER_REJECTED) ||
++             (picture && (buf->width != output->width ||
++                          buf->height != output->height))))
++            announce_source_change(session);
++
++        if (output->drain == MVX_DRAIN_FLUSH) {
++            if (picture && !(buf->flags & MVX_BUFFER_REJECTED)) {
++                return_done_buffers(session, MVX_DIR_OUTPUT);
++                list_add_tail(&buf->head, &output->buffer_done_queue);
++            } else {
++                list_add_tail(&buf->head, &output->buffer_queue);
++            }
++            return;
++        }
++        if (!picture && !(buf->flags & (MVX_BUFFER_EOS | MVX_BUFFER_CORRUPT)) &&
++            (!buf->flags || (buf->flags & (MVX_BUFFER_REJECTED |
++                                          MVX_BUFFER_FRAME_NEED_REALLOC)))) {
++            list_add_tail(&buf->head, &output->buffer_queue);
++            return;
++        }
++        if (picture)
++            output->sequence_seen = true;
++    }
++
++    /* vb2 may release or requeue the slot immediately. */
++    session->event(session, MVX_SESSION_EVENT_BUFFER, buf);
+ }
+ 
+ static void mvx_handle_display_size(struct mvx_session *session, struct mvx_fw_msg *msg)
+@@ -4387,10 +4339,14 @@
+         return;
+ 
+     if (mvx_is_afbc(output->format) == false)  {
+-        output->nplanes = 0;
+-        memset(stride, 0, sizeof(stride));
+-        mvx_buffer_frame_dim(output->format, output->single_buffer, msg->disp_size.display_width, msg->disp_size.display_height,
+-            &output->nplanes, stride, output->display_size, session->setting_stride);
++        uint8_t nplanes = 0;
++
++        if (mvx_buffer_frame_dim(output->format, output->single_buffer,
++                     msg->disp_size.display_width, msg->disp_size.display_height,
++                     &nplanes, stride, output->display_size, session->setting_stride)) {
++            send_event_error(session, -EOVERFLOW);
++            return;
++        }
+ 
+         MVX_SESSION_INFO(session, "Firmware rsp: display size. len=[%u, %u, %u]",
+                         output->display_size[0],
+@@ -4453,6 +4409,13 @@
+     }
+     session->port[msg->flush.dir].is_flushing = false;
+     session->port[msg->flush.dir].flushed = true;
++    if (msg->flush.dir == MVX_DIR_OUTPUT) {
++        struct mvx_session_port *p = &session->port[MVX_DIR_OUTPUT];
++
++        p->received_seq_param = false;
++        if (p->stream_on && p->drain == MVX_DRAIN_FLUSH)
++            finish_source_change(session);
++    }
+     if (msg->flush.dir == MVX_DIR_OUTPUT && session->resume_after_flush) {
+         struct mvx_session_port *p = &session->port[MVX_DIR_OUTPUT];
+ 
+@@ -4513,8 +4476,6 @@
+         return;
+     }
+ 
+-    p->old_format = p->format;
+-    p->old_pixelformat = p->pixelformat;
+ 
+     if (bitdepth == map->bitdepth) {
+         return;
+@@ -4619,8 +4580,8 @@
+     if (mvx_is_frame(p->format) && !mvx_is_afbc(p->format))
+         mvx_session_update_buffer_count(session, MVX_DIR_OUTPUT);
+ 
+-    if (p->in_port_changing == true)
+-        session->event(session, MVX_SESSION_EVENT_PORT_CHANGED, (void *)MVX_DIR_OUTPUT);
++    if (p->in_port_changing)
++        announce_source_change(session);
+     else if (!p->is_flushing) {
+         /* SEQ_PARAM requires a flush even for an unchanged layout. Use
+          * its response instead of an unreferenced worker racing close.
+@@ -4629,6 +4590,7 @@
+         session->resume_after_flush = true;
+         fw_flush(session, MVX_DIR_OUTPUT);
+     }
++    p->sequence_seen = true;
+ 
+     session->client_ops->update_load(session->csession);
+ }
+--- a/drivers/media/platform/cix/if/mvx_session.h
++++ b/drivers/media/platform/cix/if/mvx_session.h
+@@ -80,7 +80,6 @@
+ #define MVX_DECODE_AV1_PLANNAR_BUFFER_NUM 7
+ #define MVX_DECODE_PLANNAR_BUFFER_NUM 4
+ 
+-#define MVX_DECODE_MAX_REJECTED_BUFFER_INTERVAL  15
+ 
+ /****************************************************************************
+  * Types
+@@ -153,6 +152,21 @@
+     bool single_buffer;
+     struct list_head buffer_queue;
+     struct list_head buffer_done_queue;
++    /* Queue allocation stays fixed while G_FMT moves to the next sequence. */
++    struct {
++        enum mvx_format format;
++        unsigned int pixelformat, width, height, nplanes;
++        unsigned int size[MVX_BUFFER_NPLANES];
++        unsigned int stride[MVX_BUFFER_NPLANES];
++        bool single_buffer, interlaced;
++    } pool;
++    bool sequence_seen;
++    enum {
++        MVX_DRAIN_NONE,
++        MVX_DRAIN_FLUSH,
++        MVX_DRAIN_EMPTY,
++        MVX_DRAIN_LAST,
++    } drain;
+     bool is_flushing;
+     bool flushed;
+     bool interlaced;
+@@ -173,15 +187,8 @@
+     unsigned int afbc_crop_left;
+     unsigned int afbc_crop_top;
+     bool in_port_changing;
+-    bool hold_off_buffer_done;
+     bool received_seq_param;
+     bool pending_source_change_event;
+-    enum mvx_format old_format;
+-    unsigned int old_pixelformat;
+-    bool buffer_rejected_flag;
+-    int frames_since_last_buffer_rejected;
+-    int last_buffer_width;
+-    int last_buffer_height;
+ };
+ 
+ /**
+@@ -629,6 +636,7 @@
+  * Return: 0 on success, else error code.
+  */
+ int mvx_session_start(struct mvx_session *session);
++bool mvx_capture_compatible(const struct mvx_session_port *p);
+ 
+ /**
+  * mvx_session_irq() - Handle IRQ event from the client.
+--- a/drivers/media/platform/cix/if/v4l2/mvx_v4l2_buffer.c
++++ b/drivers/media/platform/cix/if/v4l2/mvx_v4l2_buffer.c
+@@ -192,7 +192,7 @@
+     if (V4L2_TYPE_IS_OUTPUT(b->type) != false && get_bytesused(b) == 0)
+         flags |= V4L2_BUF_FLAG_LAST;
+ 
+-    if (flags & V4L2_BUF_FLAG_LAST)
++    if (V4L2_TYPE_IS_OUTPUT(b->type) && (flags & V4L2_BUF_FLAG_LAST))
+         buf->flags |= MVX_BUFFER_EOS;
+ 
+     if (mvx_is_frame(buf->format) && buf->dir == MVX_DIR_INPUT) {
+@@ -513,12 +513,16 @@
+     struct vb2_v4l2_buffer *b = &vbuf->vb2_v4l2_buffer;
+     struct mvx_buffer *buf = &vbuf->buf;
+ 
++    if (buf->dir == MVX_DIR_OUTPUT && mvx_is_frame(buf->format))
++        b->flags &= ~(V4L2_BUF_FLAG_MVX_BUFFER_FRAME_PRESENT |
++                  V4L2_BUF_FLAG_MVX_BUFFER_NEED_REALLOC);
++
+     b->flags &= ~(V4L2_BUF_FLAG_ERROR |
+               V4L2_BUF_FLAG_KEYFRAME |
+               V4L2_BUF_FLAG_LAST |
+               V4L2_BUF_FLAG_END_OF_SUB_FRAME);
+ 
+-    if (buf->flags & MVX_BUFFER_EOS)
++    if ((buf->flags & MVX_BUFFER_EOS) || buf->source_last)
+         b->flags |= V4L2_BUF_FLAG_LAST;
+ 
+     if (buf->flags & MVX_BUFFER_SYNCFRAME)
+--- a/drivers/media/platform/cix/if/v4l2/mvx_v4l2_vidioc.c
++++ b/drivers/media/platform/cix/if/v4l2/mvx_v4l2_vidioc.c
+@@ -311,6 +311,22 @@
+     unsigned int i, port_format_bpp, display_size_format_bpp;
+     unsigned int allocated = *plane_cnt ? port->buffer_allocated : 0;
+ 
++    if (!session->is_encoder && vport->dir == MVX_DIR_OUTPUT) {
++        if (allocated && port->drain != MVX_DRAIN_NONE)
++            return -EBUSY;
++        if (!allocated) {
++            port->pool.format = port->format;
++            port->pool.pixelformat = port->pixelformat;
++            port->pool.width = port->width;
++            port->pool.height = port->height;
++            port->pool.nplanes = port->nplanes;
++            port->pool.single_buffer = port->single_buffer;
++            port->pool.interlaced = port->interlaced;
++            memcpy(port->pool.size, port->size, sizeof(port->size));
++            memcpy(port->pool.stride, port->stride, sizeof(port->stride));
++        }
++    }
++
+     /*
+      * If the output frame resolution is not known, then there is no need
+      * to allocate buffers yet. But 1 buffer will be needed to carry
+@@ -579,6 +595,20 @@
+     MVX_SESSION_VERBOSE(session,
+                 "v4l2: Queue buffer. b=%px, type=%u, index=%u.",
+                 b, b->type, b->index);
++    if (!session->is_encoder && dir == MVX_DIR_OUTPUT &&
++        vport->port->in_port_changing && !mvx_capture_compatible(vport->port)) {
++        /* A release callback can QBUF an old reference after G_FMT.
++         * Keep it on the host. Only an empty LAST may consume this slot.
++         */
++        /* Re-importing a DMA-BUF can reconstruct and zero the slot. */
++        vbuf->buf.format = vport->port->pool.format;
++        vbuf->buf.drain_only = true;
++        ret = mvx_session_qbuf(session, dir, &vbuf->buf);
++        if (ret)
++            goto failed;
++        return;
++    }
++    vbuf->buf.drain_only = false;
+     vbuf->buf.format = vport->port->format;
+     if (vsession->session.force_key_frame && dir == MVX_DIR_INPUT) {
+         struct vb2_v4l2_buffer *vb2_v4l2 = to_vb2_v4l2_buffer(b);
+@@ -1733,7 +1763,14 @@
+         ret = mvx_session_send_eos(&vsession->session);
+         break;
+     case V4L2_DEC_CMD_START:
++        if (vsession->session.port[MVX_DIR_OUTPUT].drain != MVX_DRAIN_NONE &&
++            !vsession->port[MVX_DIR_OUTPUT].vb2_queue.last_buffer_dequeued) {
++            ret = -EBUSY;
++            break;
++        }
+         ret = mvx_session_start(&vsession->session);
++        if (!ret)
++            vb2_clear_last_buffer_dequeued(&vsession->port[MVX_DIR_OUTPUT].vb2_queue);
+         break;
+     default:
+         MVX_SESSION_WARN(&vsession->session,
+@@ -1920,6 +1957,16 @@
+         return -EAGAIN;
+     }
+ 
++    /* Also reject stale allocations retained across STREAMOFF. A
++     * release callback during the drain can still return its old slot.
++     */
++    if (dir == MVX_DIR_OUTPUT && !vsession->session.is_encoder &&
++        vport->port->buffer_allocated && !vport->port->in_port_changing &&
++        vport->port->sequence_seen && !mvx_capture_compatible(vport->port)) {
++        mutex_unlock(&vsession->mutex);
++        return -ENOSPC;
++    }
++
+     /* Do not let a later raw frame overtake the deferred EOS. */
+     if (dir == MVX_DIR_INPUT && vsession->session.encoder_stop_pending) {
+         mutex_unlock(&vsession->mutex);
+@@ -2004,7 +2051,9 @@
+         goto unlock_mutex;
+     }
+ 
+-    if ((dir == MVX_DIR_OUTPUT) && (b->flags & V4L2_BUF_FLAG_LAST)) {
++    vb = vport->vb2_queue.bufs[b->index];
++    if (dir == MVX_DIR_OUTPUT && (b->flags & V4L2_BUF_FLAG_LAST) &&
++        !vb2_to_mvx_v4l2_buffer(vb)->buf.source_last) {
+         const struct v4l2_event event = {
+             .type = V4L2_EVENT_EOS
+         };
+@@ -2016,7 +2065,6 @@
+      * offset is added to the memory pointer and subtraced from the
+      * bytesused.
+      */
+-    vb = vport->vb2_queue.bufs[b->index];
+     if (V4L2_TYPE_IS_MULTIPLANAR(vb->type) == false) {
+         b->bytesused -= vb->planes[0].data_offset;
+ 

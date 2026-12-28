@@ -8,6 +8,10 @@ information available to Linux. These corrections
 apply at boot and leave the installed firmware untouched. Use your usual
 bootloader.
 
+The full profiles keep the SPI1 controller available without assigning the
+optional header pins. The stock tables refer to a pin group that the board
+does not define. Using SPI1 on the header requires a matching pin configuration.
+
 ## Available profiles
 
 | Profile | What changes | When to choose it |
@@ -404,6 +408,36 @@ The same full DSDTs name the two existing I²S2 DMA descriptors `tx`, then
 The O6N full DSDT also supplies the approximately 98 °C GPU-average
 critical trip from native O6N firmware 1.3.2, using the existing
 `\_SB.TZGT` sensor. O6 receives the same trip through `O6GCRT.aml`.
+
+## RTC arbitration
+
+EFI owns the HYM8563. On O6 and O6N, Linux 6.18 and 7.4 use the
+loaded ACPI namespace to decide whether EFI time calls can share
+`ERTC.RTMX` with the GPIO alarm method. The boot message
+`sharing ERTC.RTMX with AML (RVER 1)` confirms the pairing. The
+worker waits up to 50 ms for the mutex before entering firmware.
+This bounds contention only. A timed-out caller cannot release a
+worker's lock. An incompatible version or incomplete contract
+blocks EFI time services.
+
+The four full profiles compile the complete versioned ERTC device
+from Orion Unofficial `57a1efaa9b83`. Keep each board SSDT with its
+matching kernel and profile. An altered or duplicate packaged board
+SSDT causes Linux to skip the profile. The existing firmware veto,
+native table checks and explicit exclusions still apply. Supplemental
+profiles leave ERTC to the installed firmware. The retained 7.3
+fallback uses the original tables and has no worker guard.
+
+An unversioned namespace retains legacy EFI access. Even if a mutex
+named `RTMX` exists, AML can still race alarm changes there.
+The new contract covers arbitration only. It cannot add firmware wake
+services, repair a legacy EFI implementation or establish wake from
+suspend or shutdown. A missed or inconsistent queued wake alarm
+blocks suspend on a paired clock. The deadline must be a future
+minute in the current month and year. HYM8563 has no month or year
+comparator. EFI does not expose the weekday mask, so locking alone
+cannot qualify a legacy alarm driver for wake. Check the deadline and explicitly
+disarm expired alarms before another attempt.
 
 ## Kernel configuration reference
 

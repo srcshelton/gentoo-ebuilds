@@ -64,6 +64,7 @@ BDEPEND="
 PATCHES=(
 	"${FILESDIR}"/7.4.x/50010-cifs-fix-softdep-declarations.patch
 	"${FILESDIR}"/50020-rtc-efi-restore-verified-wakeup-alarm.patch
+	"${FILESDIR}"/7.4.x/90218-efi-orion-arbitrate-rtc-operations.patch
 )
 
 # Applied explicitly between vendor replacements and the post-vendor series.
@@ -467,6 +468,7 @@ src_prepare() {
 		"${FILESDIR}"/40095-pci-sky1-teardown-root-bus-and-link.patch
 		"${FILESDIR}"/7.4.x/50030-net-bridge-warn-for-missing-netfilter-on-first-device.patch
 		"${FILESDIR}"/7.4.x/50060-watchdog-sbsa-gwdt-use-cix-sky1-refresh-value.patch
+		"${FILESDIR}"/7.4.x/50065-watchdog-sbsa-stop-unexpectedly-enabled-watchdog-on-resume.patch
 		"${FILESDIR}"/50130-spi-cadence-add-audited-cix-acpi-support.patch
 		"${FILESDIR}"/60010-usb-cdns3-sky1-declare-phy-dependency.patch
 		"${FILESDIR}"/7.4.x/60020-usb-cadence-fix-resume-order-and-v2-marker.patch
@@ -519,6 +521,16 @@ src_prepare() {
 		"${FILESDIR}"/71150-cix-mvx-fix-single-planar-dmabuf-capture.patch
 		"${FILESDIR}"/71160-cix-mvx-harden-fault-and-lifecycle-recovery.patch
 		"${FILESDIR}"/71170-cix-mvx-reject-unsafe-suspend-and-pm-faults.patch
+		"${FILESDIR}"/7.4.x/71180-cix-mvx-validate-capture-layout-and-restore-full-crop.patch
+		"${FILESDIR}"/7.4.x/71185-cix-mvx-negotiate-unknown-size-vp8-and-mmap-limits.patch
+		"${FILESDIR}"/7.4.x/71190-cix-mvx-support-single-buffer-yuv420-and-p010.patch
+		"${FILESDIR}"/7.4.x/71195-cix-mvx-defer-encoder-stop-during-firmware-load.patch
+		"${FILESDIR}"/7.4.x/71200-cix-mvx-fence-firmware-before-returning-buffers.patch
+		"${FILESDIR}"/7.4.x/71205-cix-mvx-drain-active-decoder-source-changes.patch
+		"${FILESDIR}"/7.4.x/71210-cix-mvx-reject-impossible-decoder-mmap-pools.patch
+		"${FILESDIR}"/7.4.x/71215-cix-mvx-validate-shared-nv12-component-imports.patch
+		"${FILESDIR}"/7.4.x/71220-cix-mvx-serialize-firmware-subscription-and-cancellation.patch
+		"${FILESDIR}"/7.4.x/71225-cix-mvx-complete-encoder-drain-across-queue-startup.patch
 		"${FILESDIR}"/7.4.x/71500-misc-armchina-npu-import-sky1-driver.patch
 		"${FILESDIR}"/71510-misc-armchina-npu-harden-raw-register-io.patch
 		"${FILESDIR}"/71520-misc-armchina-npu-restrict-to-cix-sky1-v3.patch
@@ -542,6 +554,11 @@ src_prepare() {
 		"${FILESDIR}"/71695-misc-armchina-npu-annotate-locking-guards.patch
 		"${FILESDIR}"/71700-misc-armchina-npu-keep-v3-tcbs-in-asid0.patch
 		"${FILESDIR}"/71710-misc-armchina-npu-recover-closing-command-pools.patch
+		"${FILESDIR}"/7.4.x/71720-misc-armchina-npu-fence-r2p1-dma-and-command-pools.patch
+		"${FILESDIR}"/71730-misc-armchina-npu-reject-ambiguous-v3-idle.patch
+		"${FILESDIR}"/71740-misc-armchina-npu-batch-private-dma-ownership.patch
+		"${FILESDIR}"/7.4.x/71750-misc-armchina-npu-streamline-retirement-and-report-held-pools.patch
+		"${FILESDIR}"/7.4.x/71760-misc-armchina-npu-restore-v3-interrupts-on-resume.patch
 		"${FILESDIR}"/72000-media-cix-import-armcb-isp-driver.patch
 		"${FILESDIR}"/72010-media-cix-harden-armcb-isp-platform-subdevices.patch
 		"${FILESDIR}"/72015-media-cix-harden-armcb-isp-v4l2-streaming.patch
@@ -572,6 +589,7 @@ src_prepare() {
 		"${FILESDIR}"/80035-net-realtek-r8126-demote-routine-reset-message.patch
 		"${FILESDIR}"/80036-r8126-use-only-mmio.patch
 		"${FILESDIR}"/7.4.x/80037-r8169-use-only-mmio.patch
+		"${FILESDIR}"/80038-r8126-restore-rx-dma-addresses-on-reset.patch
 		"${FILESDIR}"/7.4.x/80070-pci-disable-aspm-for-sky1-smmu-faulting-endpoints.patch
 		"${FILESDIR}"/7.4.x/80080-iommu-arm-smmu-v3-fix-duplicate-stream-cleanup.patch
 		"${FILESDIR}"/7.4.x/90040-hwmon-cix-add-safe-acpi-fan-control.patch
@@ -594,6 +612,12 @@ src_prepare() {
 		"${FILESDIR}"/7.4.x/90096-soc-cix-add-firmware-scratch-diagnostics.patch \
 		"${FILESDIR}"/90098-pstore-ramoops-parse-firmware-node-properties.patch || die
 	eapply "${FILESDIR}"/90210-drm-panthor-correct-sky1-acpi-dma-coherency.patch || die
+	eapply "${FILESDIR}"/7.4.x/90211-drm-panthor-return-the-allocated-heap-chunk.patch || die
+	eapply "${FILESDIR}"/7.4.x/90212-drm-panthor-omit-global-fault-addresses.patch || die
+	eapply "${FILESDIR}"/7.4.x/90213-drm-panthor-avoid-engine-time-overflow.patch || die
+	eapply "${FILESDIR}"/7.4.x/90214-drm-panthor-allow-absent-nvmem-provider.patch || die
+	eapply "${FILESDIR}"/7.4.x/90215-drm-panthor-avoid-sky1-system-cache-allocation.patch || die
+	eapply "${FILESDIR}"/7.4.x/90216-drm-panthor-keep-write-back-mappings-private.patch || die
 	eapply "${FILESDIR}"/7.4.x/90219-arm64-add-orion-o6-hifi5-ownership-policy.patch || die
 	eapply "${FILESDIR}"/7.4.x/90220-arm64-quarantine-orion-o6-legacy-hifi5-memory.patch || die
 	eapply "${FILESDIR}"/7.4.x/90221-arm64-preserve-orion-hifi5-aperture-compatibly.patch || die
@@ -606,6 +630,7 @@ _src_compile_asl() {
 	local file="${1:-}"
 	local dest="${2:-}"
 	local prefix=''
+	local ertc=''
 
 	[[ -s "${file:-}" ]] ||
 		die "_src_compile_asl() called on unreadable/empty file '${file:-}'"
@@ -679,6 +704,12 @@ _src_compile_asl() {
 			;;
 		'ORIONO6'|'ORIONO6N')
 			prefix=$( basename "${file}" .asl ) || die
+			# Keep fallback tables unchanged. Compile the complete
+			# versioned device only alongside the EFI worker guard.
+			ertc="${FILESDIR}/acpi-table-upgrade/shared/shared"
+			awk -f "${ertc}/orion-ertc.awk" "${ertc}/orion-ertc-v1.asli" "${file}" > "${T}/${prefix}.asl" ||
+				die "cannot compose the ERTC contract for ${file}"
+			file="${T}/${prefix}.asl"
 			;;
 		*)
 			die "_src_compile_asl() called with unknown file '${file:-}'"
@@ -829,7 +860,7 @@ src_compile() {
 			done
 		done
 
-		bash "${FILESDIR}/build-orion-package-id.sh" "${dst}" \
+		bash "${FILESDIR}/build-orion-package-id.sh" "${dst}" rtc-v1 \
 			> "${S}/drivers/acpi/cix-orion-package.h" ||
 			die "Cannot record Orion table identities"
 

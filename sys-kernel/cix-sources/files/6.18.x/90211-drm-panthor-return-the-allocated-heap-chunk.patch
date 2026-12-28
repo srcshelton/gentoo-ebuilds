@@ -1,0 +1,151 @@
+From 5813be3db7b7043fb4059fcde76569a53822cc6c Mon Sep 17 00:00:00 2001
+From: Osama Abdelkader <osama.abdelkader@gmail.com>
+Date: Fri, 13 Nov 2026 21:47:16 +0100
+Subject: drm/panthor: Fix race when retrieving the new chunk in
+ panthor_heap_grow()
+
+panthor_heap_grow() allocates a new chunk with panthor_alloc_heap_chunk(),
+which adds the chunk at the head of heap->chunks under heap->lock, and
+then drops the lock. panthor_heap_grow() then assumes the head of the
+list is the chunk it just added, and reads its GPU VA through
+list_first_entry() without holding heap->lock.
+
+panthor_heap_grow() and panthor_heap_return_chunk() only take pool->lock
+in read mode, and tiler OOM events of different groups are processed in
+parallel on the unbound heap_alloc_wq. If two groups use the same heap
+context, they can modify the chunk list concurrently:
+
+  group A OOM work                     group B OOM work
+  alloc C_A, list_add()
+                                       alloc C_B, list_add()
+  list_first_entry() -> C_B
+                                       group scheduled out:
+                                       panthor_heap_return_chunk(C_B)
+                                         list_del(), destroy BO, kfree()
+  C_B->bo                              <- use-after-free
+
+Even without the free, both groups end up being handed the same chunk,
+and the chunk allocated by group A is never linked to the heap context.
+
+Fix this by having panthor_alloc_heap_chunk() return the GPU VA of the
+chunk it allocated, retrieved before the chunk is published in the list,
+instead of looking it up afterwards. Do the same for the initial chunks
+allocated by panthor_heap_create(), so the first chunk GPU VA is
+returned by panthor_alloc_heap_chunks() rather than retrieved from the
+list.
+
+Fixes: 9cca48fa4f89 ("drm/panthor: Add the heap logical block")
+Cc: stable@vger.kernel.org
+Assisted-by: Claude:claude-opus-5.5
+Signed-off-by: Osama Abdelkader <osama.abdelkader@gmail.com>
+Reviewed-by: Boris Brezillon <boris.brezillon@collabora.com>
+Reviewed-by: Liviu Dudau <liviu.dudau@arm.com>
+Reviewed-by: Steven Price <steven.price@arm.com>
+Link: https://patch.msgid.link/20261113204717.35195-1-osama.abdelkader@gmail.com
+Signed-off-by: Steven Price <steven.price@arm.com>
+Upstream: https://gitlab.freedesktop.org/drm/misc/kernel/-/commit/5813be3db7b7043fb4059fcde76569a53822cc6c
+
+diff --git a/drivers/gpu/drm/panthor/panthor_heap.c b/drivers/gpu/drm/panthor/panthor_heap.c
+index d236e9ceade4..b413b6fcae5f 100644
+--- a/drivers/gpu/drm/panthor/panthor_heap.c
++++ b/drivers/gpu/drm/panthor/panthor_heap.c
+@@ -138,7 +138,8 @@ static void panthor_free_heap_chunk(struct panthor_heap_pool *pool,
+ 
+ static int panthor_alloc_heap_chunk(struct panthor_heap_pool *pool,
+ 				    struct panthor_heap *heap,
+-				    bool initial_chunk)
++				    bool initial_chunk,
++				    u64 *chunk_gpu_va)
+ {
+ 	struct panthor_heap_chunk *chunk;
+ 	struct panthor_heap_chunk_header *hdr;
+@@ -180,6 +181,14 @@ static int panthor_alloc_heap_chunk(struct panthor_heap_pool *pool,
+ 
+ 	panthor_kernel_bo_vunmap(chunk->bo);
+ 
++	/*
++	 * Retrieve the GPU VA before the chunk becomes visible in the heap
++	 * chunk list: once heap->lock is released, a concurrent grow or
++	 * return_chunk on the same heap can modify the list, and the chunk
++	 * can be freed.
++	 */
++	*chunk_gpu_va = panthor_kernel_bo_gpuva(chunk->bo);
++
+ 	mutex_lock(&heap->lock);
+ 	list_add(&chunk->node, &heap->chunks);
+ 	heap->chunk_count++;
+@@ -209,13 +218,19 @@ static void panthor_free_heap_chunks(struct panthor_heap_pool *pool,
+ 
+ static int panthor_alloc_heap_chunks(struct panthor_heap_pool *pool,
+ 				     struct panthor_heap *heap,
+-				     u32 chunk_count)
++				     u32 chunk_count,
++				     u64 *first_chunk_gpu_va)
+ {
+ 	int ret;
+ 	u32 i;
+ 
++	/*
++	 * Chunks are inserted at the head of the list, so the last chunk
++	 * allocated is the first chunk of the heap.
++	 */
+ 	for (i = 0; i < chunk_count; i++) {
+-		ret = panthor_alloc_heap_chunk(pool, heap, true);
++		ret = panthor_alloc_heap_chunk(pool, heap, true,
++					       first_chunk_gpu_va);
+ 		if (ret)
+ 			return ret;
+ 	}
+@@ -279,7 +294,6 @@ int panthor_heap_create(struct panthor_heap_pool *pool,
+ 			u64 *first_chunk_gpu_va)
+ {
+ 	struct panthor_heap *heap;
+-	struct panthor_heap_chunk *first_chunk;
+ 	struct panthor_vm *vm;
+ 	int ret = 0;
+ 	u32 id;
+@@ -314,15 +328,11 @@ int panthor_heap_create(struct panthor_heap_pool *pool,
+ 	heap->max_chunks = max_chunks;
+ 	heap->target_in_flight = target_in_flight;
+ 
+-	ret = panthor_alloc_heap_chunks(pool, heap, initial_chunk_count);
++	ret = panthor_alloc_heap_chunks(pool, heap, initial_chunk_count,
++					first_chunk_gpu_va);
+ 	if (ret)
+ 		goto err_free_heap;
+ 
+-	first_chunk = list_first_entry(&heap->chunks,
+-				       struct panthor_heap_chunk,
+-				       node);
+-	*first_chunk_gpu_va = panthor_kernel_bo_gpuva(first_chunk->bo);
+-
+ 	down_write(&pool->lock);
+ 	/* The pool has been destroyed, we can't create a new heap. */
+ 	if (!pool->vm) {
+@@ -436,8 +446,8 @@ int panthor_heap_grow(struct panthor_heap_pool *pool,
+ {
+ 	u64 offset = heap_gpu_va - panthor_kernel_bo_gpuva(pool->gpu_contexts);
+ 	u32 heap_id = (u32)offset / panthor_heap_ctx_stride(pool->ptdev);
+-	struct panthor_heap_chunk *chunk;
+ 	struct panthor_heap *heap;
++	u64 chunk_gpu_va;
+ 	int ret;
+ 
+ 	if (offset > U32_MAX || heap_id >= MAX_HEAPS_PER_POOL)
+@@ -472,14 +482,11 @@ int panthor_heap_grow(struct panthor_heap_pool *pool,
+ 	 * further jobs in this queue fail immediately instead of having to
+ 	 * wait for the job timeout.
+ 	 */
+-	ret = panthor_alloc_heap_chunk(pool, heap, false);
++	ret = panthor_alloc_heap_chunk(pool, heap, false, &chunk_gpu_va);
+ 	if (ret)
+ 		goto out_unlock;
+ 
+-	chunk = list_first_entry(&heap->chunks,
+-				 struct panthor_heap_chunk,
+-				 node);
+-	*new_chunk_gpu_va = (panthor_kernel_bo_gpuva(chunk->bo) & GENMASK_ULL(63, 12)) |
++	*new_chunk_gpu_va = (chunk_gpu_va & GENMASK_ULL(63, 12)) |
+ 			    (heap->chunk_size >> 12);
+ 	ret = 0;
+ 

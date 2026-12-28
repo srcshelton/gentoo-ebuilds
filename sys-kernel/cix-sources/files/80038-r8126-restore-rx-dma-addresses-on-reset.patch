@@ -1,0 +1,28 @@
+diff --git a/drivers/net/ethernet/realtek/r8126/r8126_n.c b/drivers/net/ethernet/realtek/r8126/r8126_n.c
+index 3a9be7cde9eeec4ec02ff923e7dfc0ee25c763d5..f4b7e3e47eb928b42fba2d2d303e3150c9ee10fb 100644
+--- a/drivers/net/ethernet/realtek/r8126/r8126_n.c
++++ b/drivers/net/ethernet/realtek/r8126/r8126_n.c
+@@ -12432,7 +12432,22 @@ static void rtl8126_reset_task(struct work_struct *work)
+                         struct RxDesc *desc;
+ 
+                         desc = rtl8126_get_rxdesc(tp, ring->RxDescArray, entry);
+-                        rtl8126_mark_to_asic(tp, desc, tp->rx_buf_sz);
++                        /* A completion can still be in the ring after NAPI
++                         * stops. V4 writes RSS information over the DMA
++                         * address. Only republish a live software mapping.
++                         */
++#ifdef ENABLE_PAGE_REUSE
++                        if (!ring->rx_buffer[entry].page) {
++#else
++                        if (!ring->Rx_skbuff[entry]) {
++#endif
++                                rtl8126_make_unusable_by_asic(tp, desc);
++                                continue;
++                        }
++
++                        rtl8126_map_to_asic(tp, ring, desc,
++                                            ring->RxDescPhyAddr[entry],
++                                            tp->rx_buf_sz, entry);
+                 }
+         }
+ 

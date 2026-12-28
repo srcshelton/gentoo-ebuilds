@@ -113,7 +113,7 @@ class MetadataTests(unittest.TestCase):
     def test_7_4_inherits_seed_and_excludes_standby(self):
         with tempfile.TemporaryDirectory(prefix="cix-matrix-test-") as directory:
             package = Path(directory)
-            for version in ("6.18.62", "7.3.10", "7.4.7", "7.4.6-r10"):
+            for version in ("6.18.62", "7.3.11", "7.4.7", "7.4.6-r10"):
                 (package / f"cix-sources-{version}.ebuild").touch()
             selected = MATRIX.select_ebuilds(package)
             entry = selected[-1]
@@ -527,10 +527,130 @@ class RefreshTests(unittest.TestCase):
 
 
 class VersionCheckTests(unittest.TestCase):
+    def test_armbian_patch_trees(self):
+        old = {"cix-6.18": "a" * 40, "cix-7.3": "b" * 40}
+        new = {"cix-7.4": "c" * 40, "cix-7.3": "b" * 40}
+
+        def tree(sha, files):
+            return {"sha": sha, "truncated": False, "tree": [
+                {"type": "blob", "path": k, "sha": v} for k, v in files.items()]}
+
+        trees = [tree(old["cix-6.18"], {"one.patch": "x", "two.patch": "y"}),
+                 tree(new["cix-7.4"], {"three.patch": "x", "four.patch": "z"})]
+        with patch.object(VERSIONS, "fetch_upstream", side_effect=trees) as fetch:
+            self.assertEqual(VERSIONS.armbian_changes(old, old), [])
+            self.assertEqual(VERSIONS.armbian_changes(old, new), [
+                "new series cix-7.4", "removed series cix-6.18",
+                "renamed cix-6.18/one.patch -> cix-7.4/three.patch",
+                "removed cix-6.18/two.patch", "added cix-7.4/four.patch"])
+            self.assertEqual(fetch.call_count, 2)
+        trees[1]["tree"][0]["path"] = "two.patch"
+        with patch.object(VERSIONS, "fetch_upstream", side_effect=trees):
+            self.assertIn("modified cix-6.18/two.patch", VERSIONS.armbian_changes(
+                old, {**old, "cix-6.18": new["cix-7.4"]}))
+
+    def test_armbian_advisory(self):
+        head = {"sha": "c" * 40}
+        entry = {"name": "cix-6.18", "type": "dir", "sha": "a" * 40}
+        for replies, expected in [
+            ([head, [entry], [entry, dict(entry, name="other")]], "unchanged"),
+            ([head, [entry], [{"name": "other"}], {"truncated": True}], "unavailable"),
+            ([TimeoutError()], "unavailable"),
+            ([head, [entry], [{"name": "other"}],
+              {"truncated": False, "tree": [], "sha": entry["sha"]}], "removed series"),
+        ]:
+            with tempfile.TemporaryDirectory() as tmp, patch.object(
+                VERSIONS, "fetch_upstream", side_effect=replies
+            ), patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(Path(tmp) / "summary")), \
+                 contextlib.redirect_stdout(io.StringIO()) as output:
+                VERSIONS.check_armbian()
+                self.assertIn(expected, output.getvalue())
+                self.assertEqual("::warning" in output.getvalue(), expected != "unchanged")
+
+    def test_o6n_advisory(self):
+        base = {"sha": VERSIONS.O6N_REVIEW}
+        head = {"sha": "a" * 40}
+        other = {"filename": "app-benchmarks/glmark2/Manifest", "status": "added"}
+        renamed = dict(other, status="renamed", previous_filename="kernel/patches/old.patch")
+        change = {"merge_base_commit": base, "files": [other]}
+        relevant = [dict(other, filename=path) for path in (
+            "media-video/cix-vpu-driver/files/x\n::error::injection", "tests/usb-c/report",
+            "sci-ml/cix-npu-driver/Manifest")]
+        ref = base["sha"] + "..." + head["sha"]
+        for replies, expected in [
+            ([base], ""),
+            ([head, change], ""),
+            ([head, dict(change, files=[renamed])], "affecting kernel."),
+            ([head, dict(change, files=relevant)], "kernel, multimedia, NPU, firmware diagnostics"),
+            ([head, dict(change, files=[other] * 300)], "unavailable"),
+            ([head, dict(change, merge_base_commit=head)], "unavailable"),
+            ([head, {}], "unavailable"),
+            ([{"sha": "main\n::error::"}], "unavailable"),
+            ([TimeoutError()], "unavailable"),
+        ]:
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as tmp, patch.object(
+                VERSIONS, "fetch_upstream", side_effect=replies
+            ) as fetch, patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(Path(tmp) / "summary")), \
+                 contextlib.redirect_stdout(io.StringIO()) as output:
+                VERSIONS.check_o6n()
+                self.assertEqual(fetch.call_count, len(replies))
+                summary = Path(tmp) / "summary"
+                if not expected:
+                    self.assertFalse(summary.exists())
+                    self.assertFalse(output.getvalue())
+                    continue
+                for report in (output.getvalue(), summary.read_text()):
+                    self.assertIn(expected, report)
+                    self.assertNotIn("::error::", report)
+                    if expected != "unavailable":
+                        self.assertIn("/compare/" + ref, report)
+
+    def test_act_release_advisory(self):
+        stable = {"tag_name": "v0.2.100", "draft": False, "prerelease": False}
+        for release, newer in (
+            (stable, True),
+            ({**stable, "tag_name": "v0.3.0"}, True),
+            ({**stable, "tag_name": "v0.2.99"}, False),
+            ({**stable, "tag_name": "v0.2.9"}, False),
+            ({**stable, "tag_name": "v0.3.0-rc.1"}, False),
+            ({**stable, "draft": True}, False),
+            ({**stable, "prerelease": True}, False),
+            ({"tag_name": "v0.3.0"}, False),
+            (None, False),
+            (TimeoutError(), False),
+        ):
+            with self.subTest(release=release), tempfile.TemporaryDirectory() as directory:
+                summary = Path(directory) / "summary"
+                output = io.StringIO()
+                with (
+                    patch.object(VERSIONS, "LAST_ASSESSED_ACT", "v0.2.99"),
+                    patch.object(VERSIONS, "fetch_upstream", side_effect=[release]) as fetch,
+                    patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)),
+                    patch.object(sys, "argv", ["check-cix-source-versions.py", "--act-only"]),
+                    contextlib.redirect_stdout(output),
+                ):
+                    VERSIONS.main()
+                fetch.assert_called_once_with("https://api.github.com/repos/nektos/act/releases/latest")
+                self.assertEqual("::warning" in output.getvalue(), newer)
+                self.assertEqual(summary.exists(), newer)
+                if newer:
+                    text = summary.read_text()
+                    for expected in (release["tag_name"], "v0.2.99", "ACT_CURRENT_ARTIFACTS=1", "SHA-256"):
+                        self.assertIn(expected, text)
+
     def test_comparisons_and_retirement(self):
         base = ("6.18.60", "7.4.7")
         maintained = ("6.18.60", "7.4.7")
         cases = (
+            ((*base, "7.3.11"), (*maintained, "7.3.11"), 0, "Linux 7.3 (retained): cix-sources 7.3.11, Gentoo 7.3.11"),
+            ((*base, "7.3.10"), (*maintained, "7.3.10", "7.3.11"), 0, "is out of date. Gentoo 7.3.11 is available"),
+            ((*base, "7.3.10"), (*maintained, "7.3.11"), 0, "Linux 7.3 (retained):",
+             "cix-sources 7.3.10 is out of date. Gentoo 7.3.11 is available."),
+            ((*base, "7.3.10"), (*maintained, "7.3.9"), 0, "Linux 7.3 (retained):", "is ahead of Gentoo 7.3.9"),
+            ((*base, "7.3.9-r3"), (*maintained, "7.3.10-r1"), 0, "Linux 7.3 (retained):", "Gentoo 7.3.10-r1 is available"),
+            ((*base, "7.3.11-r1"), (*maintained, "7.3.11-r2"), 0, "cix-sources 7.3.11-r1, Gentoo 7.3.11-r2"),
+            ((*base, "7.3.10"), maintained, 0, "Linux 7.4:", "no Linux 7.3 series listed"),
+            ((*base, "7.3.10"), ("6.18.61", "7.4.7", "7.3.11"), 1, "out of date: Linux 6.18", "Gentoo 7.3.11"),
             (base, ("6.18.61", "7.4.7"), 1, "out of date: Linux 6.18"),
             (base, ("7.2.15",), 1, "missing Gentoo series: Linux 7.4: cix-sources 7.4.7, upstream absent"),
             (base[:1], maintained, 1, "Missing required maintained cix-sources line(s): 7.4"),
@@ -541,23 +661,30 @@ class VersionCheckTests(unittest.TestCase):
             (("6.18.60-r9", "7.4.7"), ("6.18.60-r10", "7.4.7"), 0, "cix-sources 6.18.60-r9, Gentoo 6.18.60-r10"),
             (("6.18.60-r10", "7.4.7"), ("6.18.60-r9", "7.4.7"), 0, "cix-sources 6.18.60-r10, Gentoo 6.18.60-r9"),
             (("6.18.60-r0", "7.4.7-r1"), ("6.18.60", "7.4.7-r3"), 0, "cix-sources 7.4.7-r1, Gentoo 7.4.7-r3"),
-            ((*base, "6.18.59-r2"), maintained, 1, "absent from Gentoo metadata: cix-sources-6.18.59-r2.ebuild"),
+            ((*base, "6.18.59-r2"), maintained, 0, "Linux 6.18:", "cix-sources 6.18.59-r2 is out of date"),
             ((*base, "6.18.59-r2"), (*maintained, "6.18.59-r1"), 0, "cix-sources 6.18.60, Gentoo 6.18.60"),
         )
-        for local, upstream, code, diagnostic in cases:
+        for local, upstream, code, diagnostic, *warnings in cases:
             with self.subTest(local=local, upstream=upstream), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 for v in local:
                     (root / f"cix-sources-{v}.ebuild").touch()
                 metadata = root / "upstream.json"
                 metadata.write_text(json.dumps([{"name": f"gentoo-sources-{v}.ebuild"} for v in upstream]))
+                summary = root / "summary"
                 result = subprocess.run([sys.executable, SCRIPTS / "check-cix-source-versions.py",
                                          "--package-dir", root, "--upstream-json", metadata],
+                                        env={**os.environ, "GITHUB_STEP_SUMMARY": str(summary)},
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertIn(diagnostic, result.stdout + result.stderr)
+                self.assertEqual(result.stdout.count("::warning title=Retained CIX kernel::"), len(warnings))
+                self.assertEqual(summary.exists(), bool(warnings))
+                for warning in warnings:
+                    self.assertIn(warning, result.stdout)
+                    self.assertIn(warning, summary.read_text())
                 if code == 0:
-                    self.assertNotIn("out of date", result.stdout)
+                    self.assertNotIn("out of date: Linux", result.stdout)
 
     def test_broken_upstream_is_not_retirement(self):
         for payload in ("[]", "{}", "[null]", "not JSON"):
