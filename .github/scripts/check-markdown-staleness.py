@@ -4,7 +4,7 @@ import argparse
 import re
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
-from cix_repo import MAINTAINED_LINES, PACKAGE, VERSION, Repository
+from cix_repo import MAINTAINED_LINES, PACKAGE, PUBLISHED_DEB_REVISIONS, VERSION, Repository
 
 PATCH_NAME = re.compile(r'(?<![\w-])((?:vendor:)?[\w.+/-]+\.patch)\b')
 DEB_NAME = re.compile(r'\b(linux-(?:image|headers|libc-dev)[\w.+-]*_[\w.+~-]+_\w+\.deb)\b')
@@ -82,9 +82,9 @@ def check(repo):
                     fail(f'stale CIX source pin {short}; expected {", ".join(sorted(pins))}')
             for name in DEB_NAME.findall(line):
                 valid = False
-                for _, v, _ in latest.values():
-                    kernel, _, revision = v.partition('-r')
-                    debver = f'{kernel}-{int(revision or 0) + 1}'
+                # Installation examples refer to published binaries, not the next CI build.
+                for kernel in current:
+                    debver = f'{kernel}-{PUBLISHED_DEB_REVISIONS.get(kernel, 1)}'
                     names = {f'linux-libc-dev_{debver}_arm64.deb',
                              f'linux-headers-{kernel}-cix-common_{debver}_arm64.deb'}
                     for kind in ('image', 'headers'):

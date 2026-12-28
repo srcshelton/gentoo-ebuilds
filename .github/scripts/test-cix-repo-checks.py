@@ -376,9 +376,9 @@ PATCHES=''')
         src = PACKAGE / 'cix-sources-6.18.62.ebuild'
         self.write(src.with_name('cix-sources-6.18.62-r1.ebuild'), (self.root / src).read_text())
         self.append_doc('| [Linux 6.18.62](https://example.org) | `cix-sources-6.18.62-r1` | '
-                        '`6.18-70` base and extras | `linux-libc-dev_6.18.62-2_arm64.deb` |')
+                        '`6.18-70` base and extras | `linux-libc-dev_6.18.62-1_arm64.deb` |')
         self.assertEqual(self.run_check(markdown), '')
-        self.append_doc('`linux-libc-dev_6.18.62-1_arm64.deb`')
+        self.append_doc('`linux-libc-dev_6.18.62-2_arm64.deb`')
         self.assertIn('stale/invalid package example', self.run_check(markdown))
 
     def test_stale_ebuild(self):

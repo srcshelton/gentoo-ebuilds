@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 
-from cix_repo import MAINTAINED_LINES, UBUNTU_CONFIG_SEED_BY_LINE, release_ebuilds
+from cix_repo import MAINTAINED_LINES, PUBLISHED_DEB_REVISIONS, UBUNTU_CONFIG_SEED_BY_LINE, release_ebuilds
 
 
 # Both maintained stacks expose the separate NPU backends. The source
@@ -60,13 +60,14 @@ def select_ebuilds(package_dir: Path) -> list[dict[str, object]]:
         seed = UBUNTU_CONFIG_SEED_BY_LINE[line]
         (major, minor, patch, revision), ebuild = ebuilds[line]
         pv = f"{major}.{minor}.{patch}"
+        deb_revision = PUBLISHED_DEB_REVISIONS.get(pv, 0) + 1
         selected.append({
             "line": line,
             "pv": pv,
-            "version": pv if revision == 0 else f"{pv}-r{revision}",
+            "version": ebuild.stem.removeprefix("cix-sources-"),
             "pr": f"r{revision}",
-            "deb_revision": revision + 1,
-            "deb_version": f"{pv}-{revision + 1}",
+            "deb_revision": deb_revision,
+            "deb_version": f"{pv}-{deb_revision}",
             "ebuild": ebuild.as_posix(),
             "npu_abi": "separate",
             "uapi_preimage_boundary": UAPI_PREIMAGE_BOUNDARY,
