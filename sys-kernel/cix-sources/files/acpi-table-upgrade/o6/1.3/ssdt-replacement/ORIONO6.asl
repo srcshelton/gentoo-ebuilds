@@ -322,6 +322,8 @@ DefinitionBlock ("", "SSDT", 2, "RADXA", "ORIONO6", 0x00000002)
             }
         }
 
+        // O6 EC host fixes from Orion firmware 3a33459e5bd0 (EC.asl).
+        // Copyright 2024 Cix Technology Group Co., Ltd. (BSD-2-Clause-Patent)
         Device (EC0)
         {
             Name (_UID, Zero)  // _UID: Unique ID
@@ -426,8 +428,15 @@ DefinitionBlock ("", "SSDT", 2, "RADXA", "ORIONO6", 0x00000002)
                 CR = Local0
                 AR = (Arg0 & 0x03FF)
                 Local3 = Zero
+                Local6 = 0x000F4240
                 While ((Arg1 != Zero))
                 {
+                    If (!Local6)
+                    {
+                        Return (0x02)
+                    }
+
+                    Local6--
                     Local0 = ISR /* \_SB_.EC0_.ISR_ */
                     ISR = Local0
                     If ((Local0 & 0x08))
@@ -634,14 +643,35 @@ DefinitionBlock ("", "SSDT", 2, "RADXA", "ORIONO6", 0x00000002)
             {
                 Local0 = CR /* \_SB_.EC0_.CR__ */
                 CR = (Local0 | 0x40)
-                While ((CR & 0x40)){}
+                Local1 = 0x000F4240
+                While ((CR & 0x40))
+                {
+                    If (!Local1)
+                    {
+                        Return (0x02)
+                    }
+
+                    Local1--
+                }
+
+                Return (Zero)
             }
 
             Method (TRAS, 4, Serialized)
             {
-                Acquire (ECMX, 0xFFFF)
+                If ((((Arg1 > SizeOf (Arg0)) || (Arg3 < 0x0A)) || (Arg3 > SizeOf (Arg2))))
+                {
+                    Return (One)
+                }
+
+                If (Acquire (ECMX, 0x0064))
+                {
+                    Return (0x02)
+                }
+
                 If (\_SB.AMTX (\_SB.I2C6.MXID, 0x1A))
                 {
+                    Release (ECMX)
                     Return (One)
                 }
 
@@ -653,7 +683,11 @@ DefinitionBlock ("", "SSDT", 2, "RADXA", "ORIONO6", 0x00000002)
                         Break
                     }
 
-                    CLRF ()
+                    If ((CLRF () != Zero))
+                    {
+                        Break
+                    }
+
                     Local1 = ISR /* \_SB_.EC0_.ISR_ */
                     ISR = Local1
                     If ((WRIT (0x76, Arg1, Arg0, Zero) != Zero))
@@ -679,22 +713,96 @@ DefinitionBlock ("", "SSDT", 2, "RADXA", "ORIONO6", 0x00000002)
                     Return (One)
                 }
 
-                \_SB.RMTX (\_SB.I2C6.MXID, 0x1A)
+                Local0 = \_SB.RMTX (\_SB.I2C6.MXID, 0x1A)
                 Release (ECMX)
-                CreateByteField (Arg2, One, LENG)
-                If ((LENG != Arg3))
+                If (Local0)
                 {
                     Return (One)
                 }
 
-                CreateByteField (Arg2, 0x03, CSUM)
-                Mid (Arg2, 0x02, (LENG - 0x02), Local1)
-                If ((CSUM != (CKSB (Local1) & 0xFF)))
+                Return (ECHK (Arg2, Arg3))
+            }
+
+            Method (ECHK, 2, Serialized)
+            {
+                Local0 = DerefOf (Arg0 [One])
+                If ((Local0 < 0x0A) || (Local0 > Arg1) || (Arg1 > SizeOf (Arg0)) ||
+                    (DerefOf (Arg0 [0x02]) != 0x03) || (DerefOf (Arg0 [0x04]) != Zero) ||
+                    (DerefOf (Arg0 [0x06]) != Zero) || (DerefOf (Arg0 [0x07]) != (Local0 - 0x0A)) ||
+                    (DerefOf (Arg0 [0x08]) != Zero) || (DerefOf (Arg0 [0x09]) != Zero))
+                {
+                    Return (One)
+                }
+
+                // Outer status must agree with the checksummed v3 result.
+                Local1 = DerefOf (Arg0 [0x05])
+                If ((DerefOf (Arg0 [Zero]) != Local1) ||
+                    (DerefOf (Arg0 [0x03]) != (CKSB (Mid (Arg0, 0x02, Local0 - 0x02)) & 0xFF)))
+                {
+                    Return (One)
+                }
+
+                If (((Local1 == 0x10) && (Local0 == 0x0A)))
+                {
+                    Return (0x10)
+                }
+
+                If ((Local1 || (Local0 != Arg1)))
                 {
                     Return (One)
                 }
 
                 Return (Zero)
+            }
+
+            // Retry only validated BUSY replies. Prime reads before sampling
+            // the pin again. TRAS releases the bus before each wait.
+            Method (GXFR, 2, Serialized)
+            {
+                Local0 = Zero
+                Local1 = 0x03
+                While (Local1)
+                {
+                    Local2 = Buffer (Arg1){}
+                    Local3 = TRAS (Arg0, SizeOf (Arg0), Local2, Arg1)
+                    If ((Local3 == 0x10))
+                    {
+                        Local1--
+                        If (!Local1)
+                        {
+                            Break
+                        }
+                    }
+                    Else
+                    {
+                        If ((Local3 != Zero))
+                        {
+                            Break
+                        }
+
+                        If ((Arg1 == 0x0A))
+                        {
+                            Return (Zero)
+                        }
+
+                        If (Local0)
+                        {
+                            Local4 = DerefOf (Local2 [0x0A])
+                            If ((Local4 <= One))
+                            {
+                                Return (Local4)
+                            }
+
+                            Break
+                        }
+
+                        Local0 = One
+                    }
+
+                    Sleep (0x14)
+                }
+
+                Return (Ones)
             }
 
             Method (EVNT, 0, Serialized)
@@ -744,8 +852,7 @@ DefinitionBlock ("", "SSDT", 2, "RADXA", "ORIONO6", 0x00000002)
                 GVAL = Arg1
                 Mid (Local1, One, (SizeOf (Local1) - One), Local0)
                 CSUM = (CKSB (Local0) & 0xFF)
-                Local2 = Buffer (0x0B){}
-                TRAS (Local1, SizeOf (Local1), Local2, SizeOf (Local2))
+                Return (GXFR (Local1, 0x0A))
             }
 
             Method (RDGP, 1, Serialized)
@@ -760,12 +867,7 @@ DefinitionBlock ("", "SSDT", 2, "RADXA", "ORIONO6", 0x00000002)
                 GNUM = Arg0
                 Mid (Local1, One, (SizeOf (Local1) - One), Local0)
                 CSUM = (CKSB (Local0) & 0xFF)
-                Local2 = Buffer (0x0B){}
-                TRAS (Local1, SizeOf (Local1), Local2, SizeOf (Local2))
-                Sleep (0x14)
-                TRAS (Local1, SizeOf (Local1), Local2, SizeOf (Local2))
-                CreateByteField (Local2, 0x0A, GVAL)
-                Return (GVAL) /* \_SB_.EC0_.RDGP.GVAL */
+                Return (GXFR (Local1, 0x0B))
             }
 
             Method (SFAT, 0, Serialized)
@@ -926,6 +1028,11 @@ DefinitionBlock ("", "SSDT", 2, "RADXA", "ORIONO6", 0x00000002)
                     CreateByteField (Local3, 0x0B, TMPF)
                     TMPI = ToInteger (TMPI)
                     TMPF = ToInteger (TMPF)
+                    If (((((TMPI == Zero) && (TMPF == Zero)) || (TMPF > 0x63)) || (TMPI == 0xFF)))
+                    {
+                        Return (Zero)
+                    }
+
                     Local0 = (TMPI * 0x0A)
                     Local1 = (TMPF / 0x0A)
                     Local0 += Local1

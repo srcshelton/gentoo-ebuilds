@@ -389,6 +389,15 @@ variant. With both flags off, Linux keeps the firmware IORT.
 | `MPAM.aml` | `shared/shared/mpam/MPAM.asl` | Linux 7.4 | Describes the DSU-120 controller at `0x0f010000` and links it to PPTT Cache ID 1. Omits the optional error interrupt. |
 | `IORT.aml` | `shared/1.2/iort/{httu,msi,httu-msi}.aml` | O6 and O6N 1.2 full, optional | HTTU marks coherent SMMUv3 access and enables hardware access and dirty-table updates. MSI supplies ITS mappings for the Sky1 PCIe and platform SMMUs. |
 
+Both O6 full replacements validate EC reply lengths, status, version and
+checksum. GPIO reads discard the first valid sample before reading again.
+Only an explicit BUSY response triggers a bounded retry. A failed transfer
+or bus release cannot supply a valid pin value. The EC thermal zone (ECTZ)
+reports malformed or unavailable samples as zero for the kernel filter
+(30145). A valid reply may still contain a cached temperature. These host
+checks require no EC firmware update. Supplemental profiles and systems
+where native firmware vetoes replacement use the installed EC methods.
+
 The full DSDTs assign separate mailbox resources to the HiFi5 XAF FIFO
 (channel 9) and SOF doorbell (channel 8). They leave the firmware 1.3
 50 MiB reservation intact. DMA0 uses SCMI clock 239 and DMA1 uses local
