@@ -37,13 +37,20 @@ for option in "ARM64_${3}K_PAGES" KUNIT DMA_API_DEBUG PCI_HOST_GENERIC ARMCHINA_
 	grep -qx "CONFIG_$option=y" "$cfg" || { echo "missing CONFIG_$option" >&2; exit 1; }
 done
 # No source edits or Kconfig hooks in the shipped kernel.
-cases=21
+cases=26
 flags="-include $suite"
 if grep -Fq 'bool trial_started;' "$src/drivers/misc/armchina-npu/aipu_job_manager.h"; then
 	cases=11
 	flags+=" -DZY_ADMISSION_TEST"
 fi
 "${kmake[@]}" "CFLAGS_aipu_mm.o=$flags" Image
+# A restored source archive can predate objects from the other profile.
+# Catch a stale V3 backend before launching the guest.
+if ! grep -Fq 'bool trial_started;' "$src/drivers/misc/armchina-npu/aipu_job_manager.h" &&
+	LC_ALL=C grep -aFq 'X2 pool stop sample=' "$out/arch/arm64/boot/Image"; then
+	echo "diagnostic V3 object in ordinary test image, use a fresh guest build directory" >&2
+	exit 1
+fi
 log=$out/zhouyi.log
 timeout 90 qemu-system-aarch64 -M virt,iommu=smmuv3,gic-version=3 -cpu max -m 768M \
 	-smp 2 -device pci-testdev -nodefaults -nographic -serial stdio -no-reboot \

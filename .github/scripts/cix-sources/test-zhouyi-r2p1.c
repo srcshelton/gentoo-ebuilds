@@ -36,8 +36,9 @@ struct zy_fixture {
 	struct aipu_buf_request payload[2];
 	struct aipu_buf_request tcbs[2];
 	struct aipu_job_desc desc[2];
-#ifdef ZY_ADMISSION_TEST
 	struct aipu_operations ops;
+	u32 late_pool, late_irq, late_tsm;
+#ifdef ZY_ADMISSION_TEST
 	unsigned int destroys;
 	bool duplicate;
 	bool command_error;
@@ -616,8 +617,15 @@ static void zy_rebind(struct kunit *test)
 }
 
 #include "test-zhouyi-overlap.h"
+#include "test-zhouyi-ordinary.h"
+#include "test-zhouyi-compass.h"
 
 static struct kunit_case zy_cases[] = {
+	KUNIT_CASE(zy_retirement_window),
+	KUNIT_CASE(zy_ordinary_reuse),
+	KUNIT_CASE(zy_linked_routing),
+	KUNIT_CASE(zy_open_routing),
+	KUNIT_CASE(zy_compass_release),
 	KUNIT_CASE(zy_link_reuse),
 	KUNIT_CASE(zy_stall_close),
 	KUNIT_CASE(zy_rejected),

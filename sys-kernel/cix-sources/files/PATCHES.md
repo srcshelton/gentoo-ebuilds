@@ -972,6 +972,11 @@ An unresolved stop or failed live link wakes affected opens with POLLERR.
 Treat this as an error and leave the buffers untouched. A poll error
 does not transfer ownership or generate a completion record.
 
+After DESTROY and IRQ synchronization, R2P1 rechecks idle, pool and IRQ
+events and command failure before clearing the pool. This includes a
+signal without an interrupt level bit. An inconsistent observation keeps
+the chain pinned and reports the failed stop to its owners.
+
 On powered resume the R2P1 driver checks each idle pool after restoring
 the clusters. It restores the normal core and cluster interrupt mask if
 lost and verifies the readback before admitting work. A pending event or
@@ -1023,8 +1028,10 @@ failed readback prevents submission. R2P0 uses its own scheduler.
 | 6.18.71, 7.4.0 | `71740-misc-armchina-npu-batch-private-dma-ownership.patch` | — |
 | 6.18 | `6.18.x/71750-misc-armchina-npu-streamline-retirement-and-report-held-pools.patch` | — |
 | 6.18 | `6.18.x/71760-misc-armchina-npu-restore-v3-interrupts-on-resume.patch` | — |
+| 6.18 | `6.18.x/71770-misc-armchina-npu-recheck-retirement-after-irq-drain.patch` | — |
 | 7.4 | `7.4.x/71750-misc-armchina-npu-streamline-retirement-and-report-held-pools.patch` | — |
 | 7.4 | `7.4.x/71760-misc-armchina-npu-restore-v3-interrupts-on-resume.patch` | — |
+| 7.4 | `7.4.x/71770-misc-armchina-npu-recheck-retirement-after-irq-drain.patch` | — |
 
 </details>
 
