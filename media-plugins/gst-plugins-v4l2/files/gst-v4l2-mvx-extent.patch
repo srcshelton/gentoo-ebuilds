@@ -1,0 +1,135 @@
+diff --git a/sys/v4l2/gstv4l2bufferpool.c b/sys/v4l2/gstv4l2bufferpool.c
+index 4e59743..d79caff 100644
+--- a/sys/v4l2/gstv4l2bufferpool.c
++++ b/sys/v4l2/gstv4l2bufferpool.c
+@@ -1340,6 +1340,22 @@ gst_v4l2_buffer_pool_dqbuf (GstV4l2BufferPool * pool, GstBuffer ** buffer,
+     goto eos;
+   }
+ 
++  /* Empty LAST was handled above. Never expand a short DQ payload to the
++   * allocation size or allow unreported offsets into a packed plane. */
++  if (obj->packed_mvx && (group->n_mem != 1 ||
++          group->planes[0].data_offset != 0 ||
++          group->planes[0].bytesused != info->size ||
++          group->planes[0].length < info->size ||
++          group->mem[0]->offset != 0 || group->mem[0]->size != info->size ||
++          group->mem[0]->maxsize < info->size)) {
++    GST_ELEMENT_ERROR (obj->element, RESOURCE, READ,
++        ("Invalid packed MVX capture buffer"),
++        ("Expected %" G_GSIZE_FORMAT " bytes at offset zero", info->size));
++    gst_v4l2_buffer_pool_complete_release_buffer (bpool, outbuf, FALSE);
++    *buffer = NULL;
++    return GST_FLOW_ERROR;
++  }
++
+   timestamp = GST_TIMEVAL_TO_TIME (group->buffer.timestamp);
+ 
+   for (i = 0; i < group->n_mem; i++) {
+diff --git a/sys/v4l2/gstv4l2object.c b/sys/v4l2/gstv4l2object.c
+index 939743f..6b62e54 100644
+--- a/sys/v4l2/gstv4l2object.c
++++ b/sys/v4l2/gstv4l2object.c
+@@ -3624,6 +3624,54 @@ gst_v4l2_object_extrapolate_info (GstV4l2Object * v4l2object,
+     info->size = offs;
+ }
+ 
++/* Recognise the fixed MVX layout before generic alignment can replace
++ * the driver's pitch. AUTO selects the capture transport later, during
++ * pool setup. Do not infer a layout from page-rounded dma-buf capacity. */
++static gboolean
++gst_v4l2_object_is_packed_mvx (GstV4l2Object * obj,
++    const struct v4l2_format *format, const GstVideoInfoDmaDrm * info,
++    const GstVideoAlignment * align)
++{
++  const GstVideoInfo *v = &info->vinfo;
++  const struct v4l2_pix_format_mplane *p = &format->fmt.pix_mp;
++  guint64 y;
++  guint pitch = p->plane_fmt[0].bytesperline;
++  guint depth;
++
++  if (obj->type != V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE ||
++      strcmp ((const char *) obj->vcap.driver, "mvx") != 0 ||
++      !GST_V4L2_IS_M2M (obj->device_caps) ||
++      !(obj->device_caps & V4L2_CAP_STREAMING) ||
++      (obj->req_mode != GST_V4L2_IO_AUTO &&
++          obj->req_mode != GST_V4L2_IO_DMABUF) ||
++      p->num_planes != 1 ||
++      info->drm_modifier != DRM_FORMAT_MOD_LINEAR ||
++      GST_VIDEO_INFO_IS_INTERLACED (v) ||
++      v->width <= 0 || v->height <= 0 || (v->width & 1) ||
++      (v->height & 1) || v->width != p->width || v->height != p->height ||
++      align->padding_left ||
++      align->padding_top || align->padding_bottom ||
++      align->stride_align[0] || align->stride_align[1])
++    return FALSE;
++
++  if (p->pixelformat == V4L2_PIX_FMT_NV12 &&
++      GST_VIDEO_INFO_FORMAT (v) == GST_VIDEO_FORMAT_NV12 &&
++      info->drm_fourcc == DRM_FORMAT_NV12)
++    depth = 1;
++  else if (p->pixelformat == V4L2_PIX_FMT_P010 &&
++      GST_VIDEO_INFO_FORMAT (v) == GST_VIDEO_FORMAT_P010_10LE &&
++      info->drm_fourcc == DRM_FORMAT_P010)
++    depth = 2;
++  else
++    return FALSE;
++
++  y = (guint64) pitch * p->height;
++  return pitch >= (guint64) v->width * depth && pitch % (2 * depth) == 0 &&
++      v->stride[0] == pitch && v->stride[1] == pitch &&
++      v->offset[0] == 0 && v->offset[1] == y &&
++      v->size == y + y / 2 && p->plane_fmt[0].sizeimage == v->size;
++}
++
+ static void
+ gst_v4l2_object_save_format (GstV4l2Object * v4l2object,
+     struct v4l2_fmtdesc *fmtdesc, struct v4l2_format *format,
+@@ -3631,6 +3679,7 @@ gst_v4l2_object_save_format (GstV4l2Object * v4l2object,
+ {
+   const GstVideoFormatInfo *finfo = info->vinfo.finfo;
+   gboolean standard_stride = TRUE;
++  gboolean packed_mvx = FALSE;
+   gint stride, pstride, padded_width, padded_height, i;
+ 
+   if (GST_VIDEO_INFO_FORMAT (&info->vinfo) == GST_VIDEO_FORMAT_ENCODED) {
+@@ -3719,12 +3768,20 @@ gst_v4l2_object_save_format (GstV4l2Object * v4l2object,
+     gst_v4l2_object_extrapolate_info (v4l2object, &info->vinfo, align, stride);
+   }
+ 
++  packed_mvx = gst_v4l2_object_is_packed_mvx (v4l2object, format, info, align);
++
+   /* adjust the offset to take into account left and top */
+   if (GST_VIDEO_FORMAT_INFO_IS_TILED (finfo)) {
+     if ((align->padding_left + align->padding_top) > 0)
+       GST_WARNING_OBJECT (v4l2object->dbg_obj,
+           "Left and top padding is not permitted for tiled formats");
+     memset (v4l2object->plane_size, 0, sizeof (v4l2object->plane_size));
++  } else if (packed_mvx && (info->vinfo.stride[0] & 3)) {
++    /* align_full would recalculate both pitches rounded up to four bytes. */
++    standard_stride = FALSE;
++    memset (v4l2object->plane_size, 0, sizeof (v4l2object->plane_size));
++    v4l2object->plane_size[0] = info->vinfo.offset[1];
++    v4l2object->plane_size[1] = info->vinfo.size - info->vinfo.offset[1];
+   } else {
+     if (!gst_video_info_align_full (&info->vinfo, align,
+             v4l2object->plane_size)) {
+@@ -3749,6 +3806,7 @@ store_info:
+   if (v4l2object->n_v4l2_planes > 1)
+     v4l2object->need_video_meta = TRUE;
+ 
++  v4l2object->packed_mvx = packed_mvx;
+   v4l2object->info = *info;
+   v4l2object->align = *align;
+   v4l2object->format = *format;
+diff --git a/sys/v4l2/gstv4l2object.h b/sys/v4l2/gstv4l2object.h
+index 4b14b7e..749e28d 100644
+--- a/sys/v4l2/gstv4l2object.h
++++ b/sys/v4l2/gstv4l2object.h
+@@ -156,6 +156,7 @@ struct _GstV4l2Object {
+ 
+   /* Features */
+   gboolean need_video_meta;
++  gboolean packed_mvx;
+   gboolean has_alpha_component;
+ 
+   /* only used if the device supports MPLANE

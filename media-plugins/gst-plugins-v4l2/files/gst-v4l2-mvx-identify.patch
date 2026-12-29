@@ -1,0 +1,42 @@
+v4l2: identify packed MVX export pools separately from other DMA-BUFs
+
+diff --git a/sys/v4l2/gstv4l2bufferpool.c b/sys/v4l2/gstv4l2bufferpool.c
+index 371848b..dbefe84 100644
+--- a/sys/v4l2/gstv4l2bufferpool.c
++++ b/sys/v4l2/gstv4l2bufferpool.c
+@@ -1861,6 +1861,11 @@ gst_v4l2_buffer_pool_new (GstV4l2Object * obj, GstCaps * caps)
+   g_object_ref_sink (pool);
+   g_free (name);
+ 
++  /* Consumers must only opt in for a decoder-owned, linear MVX pool.
++   * A copied buffer does not inherit the pool or this marker. */
++  if (obj->packed_mvx && obj->mode == GST_V4L2_IO_DMABUF)
++    g_object_set_data (G_OBJECT (pool), "gst-mvx-packed-v1", GINT_TO_POINTER (1));
++
+   pool->video_fd = fd;
+   pool->obj = obj;
+ 
+diff --git a/sys/v4l2/gstv4l2videodec.c b/sys/v4l2/gstv4l2videodec.c
+index c5acd6f..9cf19c2 100644
+--- a/sys/v4l2/gstv4l2videodec.c
++++ b/sys/v4l2/gstv4l2videodec.c
+@@ -139,6 +139,11 @@ gst_v4l2_video_dec_open (GstVideoDecoder * decoder)
+   if (gst_caps_is_empty (self->probed_sinkcaps))
+     goto no_encoded_format;
+ 
++  /* Scope the native GL caps preference to a directly linked MVX decoder. */
++  g_object_set_data (G_OBJECT (self), "gst-mvx-decoder-v1",
++      !strcmp ((const char *) self->v4l2output->vcap.driver, "mvx")
++      ? GINT_TO_POINTER (1) : NULL);
++
+   self->supports_source_change =
+       gst_v4l2_object_subscribe_event (self->v4l2capture,
+       V4L2_EVENT_SOURCE_CHANGE);
+@@ -172,6 +177,7 @@ gst_v4l2_video_dec_close (GstVideoDecoder * decoder)
+   GstV4l2VideoDec *self = GST_V4L2_VIDEO_DEC (decoder);
+ 
+   GST_DEBUG_OBJECT (self, "Closing");
++  g_object_set_data (G_OBJECT (self), "gst-mvx-decoder-v1", NULL);
+ 
+   gst_v4l2_object_close (self->v4l2output);
+   gst_v4l2_object_close (self->v4l2capture);

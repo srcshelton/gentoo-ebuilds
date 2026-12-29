@@ -1,0 +1,120 @@
+diff --git a/sys/v4l2/gstv4l2allocator.c b/sys/v4l2/gstv4l2allocator.c
+index bece373..4d4a1f2 100644
+--- a/sys/v4l2/gstv4l2allocator.c
++++ b/sys/v4l2/gstv4l2allocator.c
+@@ -761,7 +761,7 @@ error:
+ }
+ 
+ GstV4l2Return
+-gst_v4l2_allocator_stop (GstV4l2Allocator * allocator)
++gst_v4l2_allocator_stop (GstV4l2Allocator * allocator, gint retiring_fd)
+ {
+   GstV4l2Object *obj = allocator->obj;
+   struct v4l2_requestbuffers breq = { 0, obj->type, allocator->memory };
+@@ -793,10 +793,17 @@ gst_v4l2_allocator_stop (GstV4l2Allocator * allocator)
+   }
+ 
+   if (!GST_V4L2_ALLOCATOR_IS_ORPHANED (allocator)) {
+-    /* Not all drivers support rebufs(0), so warn only */
+-    if (obj->ioctl (obj->video_fd, VIDIOC_REQBUFS, &breq) < 0)
++    if (retiring_fd >= 0) {
++      if (obj->ioctl (retiring_fd, VIDIOC_REQBUFS, &breq) < 0) {
++        GST_ERROR_OBJECT (allocator, "retired capture REQBUFS(0) failed: %s",
++            g_strerror (errno));
++        ret = GST_V4L2_ERROR;
++      }
++    } else if (obj->ioctl (obj->video_fd, VIDIOC_REQBUFS, &breq) < 0) {
++      /* Not all drivers support reqbufs(0), so warn only */
+       GST_WARNING_OBJECT (allocator,
+           "error releasing buffers buffers: %s", g_strerror (errno));
++    }
+   }
+ 
+   allocator->count = 0;
+diff --git a/sys/v4l2/gstv4l2allocator.h b/sys/v4l2/gstv4l2allocator.h
+index 5c70376..a62d8fd 100644
+--- a/sys/v4l2/gstv4l2allocator.h
++++ b/sys/v4l2/gstv4l2allocator.h
+@@ -129,7 +129,8 @@ GstV4l2Allocator*    gst_v4l2_allocator_new            (GstObject *parent, GstV4
+ guint                gst_v4l2_allocator_start          (GstV4l2Allocator * allocator,
+                                                         guint32 count, guint32 memory);
+ 
+-GstV4l2Return        gst_v4l2_allocator_stop           (GstV4l2Allocator * allocator);
++GstV4l2Return        gst_v4l2_allocator_stop           (GstV4l2Allocator * allocator,
++                                                        gint retiring_fd);
+ 
+ gboolean             gst_v4l2_allocator_orphan         (GstV4l2Allocator * allocator);
+ 
+diff --git a/sys/v4l2/gstv4l2bufferpool.c b/sys/v4l2/gstv4l2bufferpool.c
+index d79caff..371848b 100644
+--- a/sys/v4l2/gstv4l2bufferpool.c
++++ b/sys/v4l2/gstv4l2bufferpool.c
+@@ -800,7 +800,8 @@ gst_v4l2_buffer_pool_group_released (GstV4l2BufferPool * pool,
+ 
+   g_atomic_int_set (&pool->buffer_state[index], BUFFER_STATE_FREE);
+ 
+-  gst_v4l2_buffer_pool_resurrect_buffer (pool);
++  if (!g_atomic_int_get (&pool->retiring))
++    gst_v4l2_buffer_pool_resurrect_buffer (pool);
+ }
+ 
+ static gboolean
+@@ -1018,7 +1019,9 @@ gst_v4l2_buffer_pool_vallocator_stop (GstV4l2BufferPool * pool)
+   if (!pool->vallocator)
+     return TRUE;
+ 
+-  vret = gst_v4l2_allocator_stop (pool->vallocator);
++  /* The pool owns this duplicate until finalize, including deferred stop. */
++  vret = gst_v4l2_allocator_stop (pool->vallocator,
++      g_atomic_int_get (&pool->retiring) ? pool->video_fd : -1);
+ 
+   if (vret == GST_V4L2_BUSY)
+     GST_WARNING_OBJECT (pool, "some buffers are still outstanding");
+@@ -1183,6 +1186,13 @@ gst_v4l2_buffer_pool_qbuf (GstV4l2BufferPool * pool, GstBuffer * buf,
+ 
+   GST_OBJECT_LOCK (pool);
+ 
++  if (g_atomic_int_get (&pool->retiring)) {
++    GST_DEBUG_OBJECT (pool, "returning retired capture buffer %u to pool",
++        group->buffer.index);
++    GST_OBJECT_UNLOCK (pool);
++    return GST_FLOW_FLUSHING;
++  }
++
+   index = group->buffer.index;
+ 
+   old_buffer_state =
+diff --git a/sys/v4l2/gstv4l2bufferpool.h b/sys/v4l2/gstv4l2bufferpool.h
+index fe4d3a7..045a572 100644
+--- a/sys/v4l2/gstv4l2bufferpool.h
++++ b/sys/v4l2/gstv4l2bufferpool.h
+@@ -69,6 +69,7 @@ struct _GstV4l2BufferPool
+   GCond empty_cond;
+ 
+   gboolean orphaned;
++  gint retiring;                /* terminal, not a flush or decoder STOP */
+ 
+   GstV4l2Allocator *vallocator;
+   GstAllocator *allocator;
+diff --git a/sys/v4l2/gstv4l2object.c b/sys/v4l2/gstv4l2object.c
+index 6b62e54..ea9041e 100644
+--- a/sys/v4l2/gstv4l2object.c
++++ b/sys/v4l2/gstv4l2object.c
+@@ -5356,6 +5356,17 @@ gst_v4l2_object_stop (GstV4l2Object * v4l2object)
+   pool = gst_v4l2_object_get_buffer_pool (v4l2object);
+   if (pool) {
+     if (!gst_v4l2_buffer_pool_orphan (v4l2object)) {
++      /* A held display picture delays pool stop past device close. Serialize
++       * terminal retirement with QBUF, before dropping our pool reference.
++       * Live drain and ordinary flushing must continue to accept returns. */
++      if (v4l2object->packed_mvx && v4l2object->mode == GST_V4L2_IO_DMABUF) {
++        GstV4l2BufferPool *capture = GST_V4L2_BUFFER_POOL (pool);
++
++        GST_OBJECT_LOCK (capture);
++        g_atomic_int_set (&capture->retiring, TRUE);
++        GST_DEBUG_OBJECT (capture, "retiring packed capture pool");
++        GST_OBJECT_UNLOCK (capture);
++      }
+       GST_DEBUG_OBJECT (v4l2object->dbg_obj, "deactivating pool");
+       gst_buffer_pool_set_active (pool, FALSE);
+ 

@@ -1,0 +1,566 @@
+glupload: transfer linear MVX NV12 and P010 into native GL textures
+
+Use GstEGLImage and GL image copies on Panfrost. A failed import can
+fall back to a synchronized CPU read. Keep the source alive and fail
+the stream if completion is uncertain. Keep unmarked pools on the
+upstream path. Plane lookup follows GStreamer's gstglupload.c.
+
+diff --git a/ext/gl/gstgluploadelement.c b/ext/gl/gstgluploadelement.c
+index af22a95..3bdeadc 100644
+--- a/ext/gl/gstgluploadelement.c
++++ b/ext/gl/gstgluploadelement.c
+@@ -165,6 +165,21 @@ gst_gl_upload_element_get_unit_size (GstBaseTransform * trans, GstCaps * caps,
+   return TRUE;
+ }
+ 
++static gboolean
++mvx_decoder_peer (GstBaseTransform * bt)
++{
++  GstPad *peer = gst_pad_get_peer (GST_BASE_TRANSFORM_SINK_PAD (bt));
++  if (!peer)
++    return FALSE;
++  GstElement *element = gst_pad_get_parent_element (peer);
++  gst_object_unref (peer);
++  if (!element)
++    return FALSE;
++  gboolean mvx = g_object_get_data (G_OBJECT (element), "gst-mvx-decoder-v1") != NULL;
++  gst_object_unref (element);
++  return mvx;
++}
++
+ static GstCaps *
+ _gst_gl_upload_element_transform_caps (GstBaseTransform * bt,
+     GstPadDirection direction, GstCaps * caps, GstCaps * filter)
+@@ -203,6 +218,42 @@ _gst_gl_upload_element_transform_caps (GstBaseTransform * bt,
+   ret_caps =
+       gst_gl_upload_transform_caps (ul, context, direction, caps, filter);
+ 
++  if (direction == GST_PAD_SINK && gst_caps_is_fixed (caps) && ret_caps &&
++      mvx_decoder_peer (bt) &&
++      !gst_caps_features_contains (gst_caps_get_features (caps, 0),
++          GST_CAPS_FEATURE_MEMORY_GL_MEMORY)) {
++    const GstStructure *in = gst_caps_get_structure (caps, 0);
++    const gchar *fmt = gst_structure_get_string (in, "format");
++    if (g_strcmp0 (fmt, "DMA_DRM") == 0) {
++      const gchar *drm = gst_structure_get_string (in, "drm-format");
++      if (g_strcmp0 (drm, "NV12") == 0) fmt = "NV12";
++      if (g_strcmp0 (drm, "P010") == 0) fmt = "P010_10LE";
++    }
++    if (g_strcmp0 (fmt, "NV12") == 0 || g_strcmp0 (fmt, "P010_10LE") == 0) {
++      GstCaps *prefer = gst_caps_new_simple ("video/x-raw",
++          "format", G_TYPE_STRING, fmt, "texture-target", G_TYPE_STRING, "2D", NULL);
++      gst_caps_set_features (prefer, 0, gst_caps_features_new (
++              GST_CAPS_FEATURE_MEMORY_GL_MEMORY, NULL));
++      GstCaps *matching;
++      if (gst_caps_features_contains (gst_caps_get_features (caps, 0), "memory:DMABuf")) {
++        /* A linear source can still be copied on an EGL implementation
++         * that has no DMA-BUF import extension. Retain colour and timing. */
++        GstCaps *raw = gst_caps_copy (caps);
++        gst_caps_set_features (raw, 0, gst_caps_features_new (
++                GST_CAPS_FEATURE_MEMORY_GL_MEMORY, NULL));
++        gst_structure_remove_field (gst_caps_get_structure (raw, 0), "drm-format");
++        gst_caps_set_simple (raw, "format", G_TYPE_STRING, fmt, "texture-target",
++            G_TYPE_STRING, "2D", NULL);
++        matching = filter ? gst_caps_intersect (raw, filter) : gst_caps_ref (raw);
++        gst_caps_unref (raw);
++      } else {
++        matching = gst_caps_intersect (prefer, ret_caps);
++      }
++      gst_caps_unref (prefer);
++      ret_caps = gst_caps_merge (matching, ret_caps);
++    }
++  }
++
+   gst_object_unref (ul);
+   if (context)
+     gst_object_unref (context);
+@@ -277,6 +328,8 @@ _gst_gl_upload_element_set_caps (GstBaseTransform * bt, GstCaps * in_caps,
+   return gst_gl_upload_set_caps (upload->upload, in_caps, out_caps);
+ }
+ 
++#include "mvx-upload.h"
++
+ GstFlowReturn
+ gst_gl_upload_element_prepare_output_buffer (GstBaseTransform * bt,
+     GstBuffer * buffer, GstBuffer ** outbuf)
+@@ -295,6 +348,18 @@ gst_gl_upload_element_prepare_output_buffer (GstBaseTransform * bt,
+   if (!upload->upload)
+     return GST_FLOW_NOT_NEGOTIATED;
+ 
++  PlaneResult route = try_planes (bt, buffer, outbuf);
++  if (route == PLANE_ERROR) {
++    GST_ELEMENT_ERROR (bt, RESOURCE, FAILED, ("Unsafe or incomplete DMA-BUF transfer"), (NULL));
++    return GST_FLOW_ERROR;
++  }
++  if (route > 0) {
++    if (!bclass->copy_metadata (bt, buffer, *outbuf)) {
++      gst_clear_buffer (outbuf);
++      return GST_FLOW_ERROR;
++    }
++    return GST_FLOW_OK;
++  }
+ again:
+   ret = gst_gl_upload_perform_with_buffer (upload->upload, buffer, outbuf);
+   if (ret == GST_GL_UPLOAD_RECONFIGURE) {
+diff --git a/ext/gl/meson.build b/ext/gl/meson.build
+index d7dc127..6f4cc31 100644
+--- a/ext/gl/meson.build
++++ b/ext/gl/meson.build
+@@ -2,7 +2,7 @@ opengl_sources = [
+   'gstopengl.c',
+   'gstglelement.c',
+   'gstglalpha.c',
+-  'gstgluploadelement.c',
++  'gstgluploadelement.c', 'planes.c',
+   'gstgldownloadelement.c',
+   'gstglcolorconvertelement.c',
+   'gstglfilterbin.c',
+@@ -97,7 +97,7 @@ if get_option('gl').disabled() or not gstgl_dep.found()
+   subdir_done()
+ endif
+ 
+-optional_deps = []
++optional_deps = [dependency('epoxy')]
+ gl_objc_args = []
+ 
+ if gl_dep.found() # have desktop GL
+diff --git b/ext/gl/mvx-planes.h b/ext/gl/mvx-planes.h
+new file mode 100644
+index 0000000..8e318e0
+--- /dev/null
++++ b/ext/gl/mvx-planes.h
+@@ -0,0 +1,14 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#pragma once
++#include <gst/video/video.h>
++typedef struct _GstGLContext GstGLContext;
++typedef enum { PLANE_ERROR=-1, PLANE_SKIP, PLANE_COPY, PLANE_IMPORT } PlaneResult;
++typedef struct {
++    GstVideoInfo info;
++    GObject *owner;
++    int fd[2];
++    gsize offset[2], length[2];
++    gboolean aligned;
++} PlaneLayout;
++PlaneResult mvx_plane_layout(GstBuffer *, const GstVideoInfo *, PlaneLayout *);
++PlaneResult mvx_plane_upload(GstGLContext *, GstBuffer *, const PlaneLayout *, const guint [2]);
+diff --git b/ext/gl/mvx-upload.h b/ext/gl/mvx-upload.h
+new file mode 100644
+index 0000000..4414c2a
+--- /dev/null
++++ b/ext/gl/mvx-upload.h
+@@ -0,0 +1,137 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "mvx-planes.h"
++#include <gst/allocators/gstdmabuf.h>
++#include <gst/video/video-info-dma.h>
++#include <gst/gl/gl.h>
++
++typedef struct {
++  GstBuffer *input, *output;
++  GstVideoInfo dst;
++  PlaneLayout layout;
++  PlaneResult result;
++} UploadPlanes;
++
++static void
++upload_planes (GstGLContext *context, gpointer arg)
++{
++  UploadPlanes *job = arg;
++  GstGLMemoryAllocator *alloc = (GstGLMemoryAllocator *)
++      gst_allocator_find (GST_GL_MEMORY_ALLOCATOR_NAME);
++  if (!alloc)
++    return;
++  GstGLVideoAllocationParams *params =
++      gst_gl_video_allocation_params_new (context, NULL, &job->dst, 0,
++          NULL, GST_GL_TEXTURE_TARGET_2D, 0);
++  GstGLFormat formats[] = { GST_GL_RED, GST_GL_RG };
++  if (GST_VIDEO_INFO_FORMAT (&job->dst) == GST_VIDEO_FORMAT_P010_10LE) {
++    formats[0] = GST_GL_R16;
++    formats[1] = GST_GL_RG16;
++  }
++  gboolean ok = params && gst_gl_memory_setup_buffer (alloc, job->output,
++      params, formats, NULL, 0);
++  if (params)
++    gst_gl_allocation_params_free ((GstGLAllocationParams *) params);
++  gst_object_unref (alloc);
++  if (!ok || gst_buffer_n_memory (job->output) != 2)
++    return;
++  GstMapInfo maps[2];
++  guint id[2];
++  int i;
++  for (i = 0; i < 2; i++) {
++    GstMemory *mem = gst_buffer_peek_memory (job->output, i);
++    if (!gst_memory_map (mem, &maps[i], GST_MAP_WRITE | GST_MAP_GL))
++      break;
++    id[i] = *(guint *) maps[i].data;
++  }
++  if (i == 2)
++    job->result = mvx_plane_upload (context, job->input, &job->layout, id);
++  while (i > 0) {
++    i--;
++    gst_memory_unmap (gst_buffer_peek_memory (job->output, i), &maps[i]);
++  }
++  if (job->result > 0) {
++    GstGLSyncMeta *sync = gst_buffer_add_gl_sync_meta (context, job->output);
++    if (!sync)
++      job->result = PLANE_ERROR;
++    else
++      gst_gl_sync_meta_set_sync_point (sync, context);
++  }
++}
++
++/* Same GLMemory format as the CPU route. Never let a decoder-owned
++ * surface escape into an arbitrary downstream context. */
++static PlaneResult
++try_planes (GstBaseTransform *bt, GstBuffer *buffer, GstBuffer **outbuf)
++{
++  /* A FourCC or a DMA-BUF alone does not imply an MVX layout. */
++  if (!buffer->pool ||
++      !g_object_get_data (G_OBJECT (buffer->pool), "gst-mvx-packed-v1"))
++    return PLANE_SKIP;
++  if (gst_buffer_n_memory (buffer) != 1 ||
++      !gst_is_dmabuf_memory (gst_buffer_peek_memory (buffer, 0)))
++    return PLANE_ERROR;
++  GstCaps *in = gst_pad_get_current_caps (GST_BASE_TRANSFORM_SINK_PAD (bt));
++  GstCaps *out = gst_pad_get_current_caps (GST_BASE_TRANSFORM_SRC_PAD (bt));
++  UploadPlanes job = { .input = buffer, .result = PLANE_ERROR };
++  GstVideoInfo info;
++  if (!in || !out) goto done;
++  const GstStructure *structure = gst_caps_get_structure (in, 0);
++  const char *fmt = gst_structure_get_string (structure, "format");
++  const char *drm_name = gst_structure_get_string (structure, "drm-format");
++  if (gst_video_is_dma_drm_caps (in)) {
++    if (!drm_name)
++      goto done;
++    if (!g_str_has_prefix (drm_name, "NV12") &&
++        !g_str_has_prefix (drm_name, "P010")) {
++      job.result = PLANE_SKIP;
++      goto done;
++    }
++  } else if (g_strcmp0 (fmt, "NV12") && g_strcmp0 (fmt, "P010_10LE")) {
++    job.result = PLANE_SKIP;
++    goto done;
++  }
++  if (!gst_video_is_dma_drm_caps (in) &&
++      gst_structure_has_field (structure, "drm-format"))
++    goto done;
++  if (gst_video_is_dma_drm_caps (in)) {
++    GstVideoInfoDmaDrm drm;
++    gst_video_info_dma_drm_init (&drm);
++    if (!gst_video_info_dma_drm_from_caps (&drm, in) ||
++        drm.drm_modifier != 0 ||
++        !gst_video_info_dma_drm_to_video_info (&drm, &info))
++      goto done;
++  } else if (!gst_video_info_from_caps (&info, in))
++    goto done;
++
++  PlaneResult route = mvx_plane_layout (buffer, &info, &job.layout);
++  if (route <= 0) {
++    job.result = route;
++    goto done;
++  }
++  if (!gst_caps_features_contains (gst_caps_get_features (out, 0),
++            GST_CAPS_FEATURE_MEMORY_GL_MEMORY) ||
++      !gst_video_info_from_caps (&job.dst, out) ||
++      GST_VIDEO_INFO_FORMAT (&info) != GST_VIDEO_INFO_FORMAT (&job.dst) ||
++      info.width != job.dst.width || info.height != job.dst.height ||
++      g_strcmp0 (gst_structure_get_string (gst_caps_get_structure (out, 0),
++              "texture-target"), "2D") != 0)
++    goto done;
++  GstGLContext *ctx = gst_gl_base_filter_get_gl_context (GST_GL_BASE_FILTER (bt));
++  if (!ctx) goto done;
++  job.layout.owner = G_OBJECT (bt);
++  job.output = gst_buffer_new ();
++  if (job.output) gst_gl_context_thread_add (ctx, upload_planes, &job);
++  gst_object_unref (ctx);
++  if (job.result > 0) {
++    *outbuf = job.output;
++    GST_DEBUG_OBJECT (bt, "plane transfer %s pts=%" GST_TIME_FORMAT,
++        job.result == PLANE_IMPORT ? "import" : "copy",
++        GST_TIME_ARGS (GST_BUFFER_PTS (buffer)));
++  } else {
++    gst_clear_buffer (&job.output);
++  }
++done:
++  gst_clear_caps (&in);
++  gst_clear_caps (&out);
++  return job.result;
++}
+diff --git b/ext/gl/planes.c b/ext/gl/planes.c
+new file mode 100644
+index 0000000..5ebc9bb
+--- /dev/null
++++ b/ext/gl/planes.c
+@@ -0,0 +1,271 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later
++ * Linear NV12/P010 only. Plane-to-memory lookup follows gstglupload.c.
++ * One GL reader. The destination is renderer-owned, including for redraw.
++ */
++#include "mvx-planes.h"
++#include <epoxy/egl.h>
++#include <epoxy/gl.h>
++#include <gst/allocators/gstdmabuf.h>
++#include <gst/gl/gstglcontext.h>
++#include <gst/gl/egl/gsteglimage.h>
++#include <gst/video/video-info-dma.h>
++#include <errno.h>
++#include <stdint.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <sys/ioctl.h>
++#include <linux/dma-buf.h>
++#include <drm_fourcc.h>
++
++/* Keep the owning pool alive through a quarantined buffer. */
++static GQuark failed_key(void)
++{
++    return g_quark_from_static_string("gst-plane-transfer-uncertain");
++}
++static gboolean unsafe(GstBuffer *buf,const PlaneLayout *p)
++{
++    return (p->owner && g_object_get_qdata(p->owner,failed_key())) ||
++           gst_mini_object_get_qdata(GST_MINI_OBJECT(buf),failed_key()) ||
++           (buf->pool && g_object_get_qdata(G_OBJECT(buf->pool),failed_key()));
++}
++
++static int bytes(const GstVideoInfo *v)
++{
++    return GST_VIDEO_INFO_FORMAT(v) == GST_VIDEO_FORMAT_P010_10LE ? 2 : 1;
++}
++
++/* Negotiate linear storage before entering here. Never derive a plane
++ * offset from a visible rectangle. GstVideoMeta offsets are buffer-global. */
++PlaneResult mvx_plane_layout(GstBuffer *buf, const GstVideoInfo *info, PlaneLayout *p)
++{
++    p->owner=NULL;
++    const GstVideoFormat format = GST_VIDEO_INFO_FORMAT(info);
++    const guint n = gst_buffer_n_memory(buf);
++    if ((format != GST_VIDEO_FORMAT_NV12 && format != GST_VIDEO_FORMAT_P010_10LE)
++        || !n || !gst_is_dmabuf_memory(gst_buffer_peek_memory(buf, 0)))
++        return PLANE_SKIP;
++    if (unsafe(buf,p) || n != 1 || info->width <= 0 || info->height <= 0
++        || info->width > 16384 || info->height > 16384
++        || ((info->width | info->height) & 1)
++        || GST_VIDEO_INFO_IS_INTERLACED(info)
++        || GST_BUFFER_FLAG_IS_SET(buf,GST_BUFFER_FLAG_CORRUPTED))
++        return PLANE_ERROR;
++    GstVideoMeta *m = gst_buffer_get_video_meta(buf);
++    if (m && (m->format != format || m->n_planes != 2 ||
++              m->width < (guint)info->width || m->height < (guint)info->height ||
++              (m->flags & GST_VIDEO_FRAME_FLAG_INTERLACED)))
++        return PLANE_ERROR;
++    GstVideoCropMeta *crop = gst_buffer_get_video_crop_meta(buf);
++    if (crop && (!crop->width || !crop->height ||
++        crop->width > (guint)info->width || crop->height > (guint)info->height ||
++        crop->x > info->width - crop->width || crop->y > info->height - crop->height))
++        return PLANE_ERROR;
++    p->info = *info;
++    p->aligned = m && n == 1 && m->stride[0] == m->stride[1];
++    struct stat st[2];
++    gsize prev_end = 0;
++    for (int i=0;i<2;i++) {
++        guint idx, count;
++        gsize skip, start=m ? m->offset[i] : info->offset[i];
++        int pitch=m ? m->stride[i] : info->stride[i];
++        int row=info->width*bytes(info);
++        if (pitch < row || pitch > (1<<20) || pitch % (bytes(info)<<i))
++            return PLANE_ERROR;
++        guint64 span=(guint64)pitch*(info->height>>i);
++        if (span>G_MAXINT || start > G_MAXINT-span ||
++            !gst_buffer_find_memory(buf,start,span,&idx,&count,&skip) ||
++            count!=1 || idx!=0)
++            return PLANE_ERROR;
++        GstMemory *mem=gst_buffer_peek_memory(buf,idx);
++        if (!gst_is_dmabuf_memory(mem) || mem->offset>G_MAXINT ||
++            skip>G_MAXINT-mem->offset)
++            return PLANE_ERROR;
++        int fd=p->fd[i]=gst_dmabuf_memory_get_fd(mem);
++        gsize off=p->offset[i]=mem->offset+skip;
++        if (fd<0 || fstat(fd,&st[i]) || st[i].st_size<=0 ||
++            (guint64)st[i].st_size < off+span || off%(bytes(info)<<i))
++            return PLANE_ERROR;
++        if (i && off < prev_end)
++            return PLANE_ERROR;
++        p->length[i]=prev_end=off+span;
++        p->info.offset[i]=start;
++        p->info.stride[i]=pitch;
++        if ((pitch|off)&63 || (st[i].st_size&4095) || off+span>G_MAXINT)
++            p->aligned=FALSE;
++    }
++    return p->aligned ? PLANE_IMPORT : PLANE_COPY;
++}
++
++static int sync_read(int fd, unsigned phase)
++{
++    struct dma_buf_sync sync={.flags=DMA_BUF_SYNC_READ|phase};
++    for (int n=0;n<8;n++) {
++        if (!ioctl(fd,DMA_BUF_IOCTL_SYNC,&sync))
++            return 0;
++        if (errno!=EINTR && errno!=EAGAIN)
++            break;
++    }
++    return -1;
++}
++
++/* No decoder return after an inconclusive END or GPU wait. Retain a
++ * reference and poison the owning stream. No retry on that pool. */
++static PlaneResult quarantine(GstBuffer *buf,const PlaneLayout *p)
++{
++    gst_buffer_ref(buf);
++    if (p->owner) g_object_set_qdata(p->owner,failed_key(),buf);
++    gst_mini_object_set_qdata(GST_MINI_OBJECT(buf),failed_key(),buf,NULL);
++    if (buf->pool)
++        g_object_set_qdata(G_OBJECT(buf->pool),failed_key(),buf);
++    GST_ERROR("Holding DMA-BUF after uncertain consumer completion");
++    return PLANE_ERROR;
++}
++
++static PlaneResult plane_read(GstBuffer *buf, const PlaneLayout *p, guint8 *dst[2], const int stride[2])
++{
++    if (unsafe(buf,p)) return PLANE_ERROR;
++    int row=p->info.width*bytes(&p->info);
++    {
++        int fd=p->fd[0];
++        gsize size=p->length[1];
++        for (int i=0;i<2;i++)
++            if (!dst[i] || stride[i]<row) return PLANE_ERROR;
++        guint8 *base=mmap(NULL,size,PROT_READ,MAP_SHARED,fd,0);
++        if (base==MAP_FAILED) return PLANE_ERROR;
++        if (sync_read(fd,DMA_BUF_SYNC_START)) {
++            munmap(base,size);
++            return PLANE_ERROR;
++        }
++        for (int i=0;i<2;i++)
++            for (int y=0;y<(p->info.height>>i);y++)
++                memcpy(dst[i]+(gsize)y*stride[i],
++                       base+p->offset[i]+(gsize)y*p->info.stride[i],row);
++        if (sync_read(fd,DMA_BUF_SYNC_END) || munmap(base,size))
++            return quarantine(buf,p);
++    }
++    return PLANE_COPY;
++}
++
++static gboolean linear(EGLDisplay d, EGLint format)
++{
++    EGLuint64KHR mods[64];
++    EGLBoolean external[64];
++    EGLint n;
++    if (!eglQueryDmaBufModifiersEXT(d,format,64,mods,external,&n))
++        return FALSE;
++    for (int i=0;i<n && i<64;i++)
++        if (!mods[i] && !external[i]) return TRUE;
++    return FALSE;
++}
++
++static EGLImageKHR import_plane(GstGLContext *ctx,EGLDisplay d,const PlaneLayout *p,
++                                int i,GstEGLImage **owner)
++{
++    EGLint f=bytes(&p->info)==1 ? (i?DRM_FORMAT_GR88:DRM_FORMAT_R8) :
++                                  (i?DRM_FORMAT_GR1616:DRM_FORMAT_R16);
++    if (!linear(d,f)) return EGL_NO_IMAGE_KHR;
++    if (!gst_gl_context_check_feature(ctx,"EGL_EXT_image_dma_buf_import_modifiers"))
++        return EGL_NO_IMAGE_KHR;
++    *owner=gst_egl_image_from_dmabuf(ctx,p->fd[i],&p->info,i,p->offset[i]);
++    return *owner ? gst_egl_image_get_image(*owner) : EGL_NO_IMAGE_KHR;
++}
++
++/* Failure before a copy command is recoverable. After submission even an
++ * error must pass the completion barrier before a CPU retry is possible. */
++static PlaneResult transfer(GstGLContext *ctx,GstBuffer *buf,const PlaneLayout *p,
++                            const guint dst[2])
++{
++    EGLDisplay d=eglGetCurrentDisplay();
++    const char *renderer=(const char *)glGetString(GL_RENDERER);
++    if (!d || !renderer || !strstr(renderer,"Panfrost") ||
++        !epoxy_has_egl_extension(d,"EGL_EXT_image_dma_buf_import_modifiers") ||
++        !epoxy_has_egl_extension(d,"EGL_EXT_image_dma_buf_import") ||
++        !epoxy_has_egl_extension(d,"EGL_KHR_fence_sync") ||
++        !epoxy_has_gl_extension("GL_OES_EGL_image") ||
++        !(epoxy_has_gl_extension("GL_ARB_copy_image") ||
++          epoxy_has_gl_extension("GL_EXT_copy_image") ||
++          epoxy_gl_version()>=(epoxy_is_desktop_gl()?43:32)))
++        return PLANE_COPY;
++    EGLImageKHR image[2]={0};
++    GstEGLImage *owner[2]={0};
++    GLuint source[2]={0};
++    gboolean complete=FALSE;
++    glGenTextures(2,source);
++    for (int i=0;i<2;i++) {
++        image[i]=import_plane(ctx,d,p,i,&owner[i]);
++        if (!image[i]) { eglGetError(); goto out; }
++        glBindTexture(GL_TEXTURE_2D,source[i]);
++        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
++        glEGLImageTargetTexture2DOES(GL_TEXTURE_2D,image[i]);
++        GLenum err=glGetError();
++        if (err==GL_CONTEXT_LOST) return quarantine(buf,p);
++        if (err!=GL_NO_ERROR) goto out;
++    }
++    for (int i=0;i<2;i++)
++        glCopyImageSubData(source[i],GL_TEXTURE_2D,0,0,0,0,
++                           dst[i],GL_TEXTURE_2D,0,0,0,0,
++                           p->info.width>>i,p->info.height>>i,1);
++    EGLSyncKHR fence=eglCreateSyncKHR(d,EGL_SYNC_FENCE_KHR,NULL);
++    glFlush();
++    if (!fence || eglClientWaitSyncKHR(d,fence,0,2000000000ULL)!=EGL_CONDITION_SATISFIED_KHR)
++        return quarantine(buf,p);
++    eglDestroySyncKHR(d,fence);
++    GLenum copy_error=glGetError();
++    if (copy_error==GL_CONTEXT_LOST) return quarantine(buf,p);
++    complete=copy_error==GL_NO_ERROR;
++out:
++    glDeleteTextures(2,source);
++    for (int i=0;i<2;i++) {
++        if (owner[i]) gst_egl_image_unref(owner[i]);
++    }
++    if (glGetError()!=GL_NO_ERROR) return PLANE_ERROR;
++    return complete ? PLANE_IMPORT : PLANE_COPY;
++}
++
++PlaneResult mvx_plane_upload(GstGLContext *ctx, GstBuffer *buf, const PlaneLayout *p,
++                        const guint dst[2])
++{
++    if (unsafe(buf,p)) return PLANE_ERROR;
++    GLint binding,alignment,row_len,pbo,skip_rows,skip_pixels;
++    if (!dst[0] || !dst[1] || dst[0]==dst[1] || epoxy_gl_version()<30 ||
++        glGetError()!=GL_NO_ERROR) return PLANE_ERROR;
++    glGetIntegerv(GL_TEXTURE_BINDING_2D,&binding);
++    PlaneResult result=p->aligned ? transfer(ctx,buf,p,dst) : PLANE_COPY;
++    if (result==PLANE_COPY) {
++        int b=bytes(&p->info),row=p->info.width*b;
++        gsize size=(gsize)row*p->info.height;
++        guint8 *cpu=g_try_malloc(size+size/2);
++        if (!cpu) result=PLANE_ERROR;
++        else {
++            guint8 *dstp[2]={cpu,cpu+size};
++            result=plane_read(buf,p,dstp,(int[]){row,row});
++            if (result==PLANE_COPY) {
++                glGetIntegerv(GL_UNPACK_ALIGNMENT,&alignment);
++                glGetIntegerv(GL_UNPACK_ROW_LENGTH,&row_len);
++                glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&pbo);
++                glGetIntegerv(GL_UNPACK_SKIP_ROWS,&skip_rows);
++                glGetIntegerv(GL_UNPACK_SKIP_PIXELS,&skip_pixels);
++                glBindBuffer(GL_PIXEL_UNPACK_BUFFER,0);
++                glPixelStorei(GL_UNPACK_ALIGNMENT,1);
++                glPixelStorei(GL_UNPACK_ROW_LENGTH,0);
++                glPixelStorei(GL_UNPACK_SKIP_ROWS,0);
++                glPixelStorei(GL_UNPACK_SKIP_PIXELS,0);
++                for (int i=0;i<2;i++) {
++                    glBindTexture(GL_TEXTURE_2D,dst[i]);
++                    glTexSubImage2D(GL_TEXTURE_2D,0,0,0,p->info.width>>i,p->info.height>>i,
++                                    i?GL_RG:GL_RED,b==1?GL_UNSIGNED_BYTE:GL_UNSIGNED_SHORT,dstp[i]);
++                }
++                glPixelStorei(GL_UNPACK_ALIGNMENT,alignment);
++                glPixelStorei(GL_UNPACK_ROW_LENGTH,row_len);
++                glPixelStorei(GL_UNPACK_SKIP_ROWS,skip_rows);
++                glPixelStorei(GL_UNPACK_SKIP_PIXELS,skip_pixels);
++                glBindBuffer(GL_PIXEL_UNPACK_BUFFER,pbo);
++            }
++            g_free(cpu);
++        }
++    }
++    glBindTexture(GL_TEXTURE_2D,binding);
++    if (glGetError()!=GL_NO_ERROR) return PLANE_ERROR;
++    return result;
++}
