@@ -457,6 +457,7 @@ separate opt-in for Cadence stream contexts on affected controllers.
 | 7.3.11, 7.4.0 | `60066-usb-cdns3-sky1-stub-acpi-child-check-for-dt-only-builds.patch` | — |
 | 6.18 | `6.18.x/60067-usb-cdns3-borrow-sky1-dt-wrapper-data.patch` | — |
 | 7.3.11, 7.4.0 | `60067-usb-cdns3-borrow-sky1-dt-wrapper-data.patch` | — |
+| All | `60068-usb-typec-rts5453-recognise-sky1-fixed-host-c2.patch` | — |
 
 </details>
 

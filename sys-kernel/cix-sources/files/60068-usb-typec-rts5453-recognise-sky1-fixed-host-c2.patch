@@ -1,0 +1,80 @@
+diff --git a/drivers/usb/typec/rts5453.c b/drivers/usb/typec/rts5453.c
+index a4ff8ee8605af4e3fe1f178231615d5c8ffe3f9b..2dbb8994dc184b1629b2263b3ed1775a02d49870 100644
+--- a/drivers/usb/typec/rts5453.c
++++ b/drivers/usb/typec/rts5453.c
+@@ -130,11 +130,57 @@ static struct fwnode_handle *rts5453_find_connector(struct device *dev)
+ 	return connector ?: ERR_PTR(-ENODEV);
+ }
+ 
+-static bool rts5453_allow_missing_role_switch(struct rts5453 *rts)
++static bool rts5453_fixed_host(struct rts5453 *rts, int error)
+ {
+-	return is_acpi_node(rts->connector) &&
+-	       rts->capability.data == TYPEC_PORT_DFP &&
+-	       rts5453_acpi_id_present("PNP0D10");
++#if IS_ENABLED(CONFIG_ACPI)
++	struct fwnode_handle *ep, *remote;
++	struct acpi_device *adev, *wrapper;
++	const char *mode;
++	char uid[11];
++	bool fixed;
++
++	if (!is_acpi_node(rts->connector) ||
++	    rts->capability.data != TYPEC_PORT_DFP)
++		return false;
++
++	/* Only the matching generic xHCI replaces this port's switch.
++	 * The overlapping Cadence node may still advertise one.
++	 */
++	snprintf(uid, sizeof(uid), "%u", rts->id);
++	adev = acpi_dev_get_first_match_dev("PNP0D10", uid, -1);
++	if (adev) {
++		fixed = adev->status.present || adev->status.functional;
++		acpi_dev_put(adev);
++		if (fixed)
++			return true;
++	}
++
++	/* Sky1 Type-C Host1 (C2) has no data-role switch. Verify the
++	 * active controller on the USB graph, separate from the mux and
++	 * orientation endpoints. Never consume a provider's deferral.
++	 */
++	if (error != -ENODEV || rts->id != 2)
++		return false;
++
++	ep = fwnode_graph_get_endpoint_by_id(rts->connector, 0, 0, 0);
++	if (!ep)
++		return false;
++	remote = fwnode_graph_get_remote_port_parent(ep);
++	fwnode_handle_put(ep);
++	adev = to_acpi_device_node(remote);
++	wrapper = adev ? acpi_dev_parent(adev) : NULL;
++	fixed = wrapper && wrapper->status.present && wrapper->status.enabled &&
++		acpi_dev_hid_uid_match(wrapper, "CIXH2030", "2") &&
++		adev->status.present && adev->status.enabled &&
++		acpi_dev_hid_uid_match(adev, "CIXH2031", "2") &&
++		!fwnode_property_present(remote, "usb-role-switch") &&
++		!fwnode_property_read_string(remote, "dr_mode", &mode) &&
++		!strcmp(mode, "host");
++	fwnode_handle_put(remote);
++	return fixed;
++#else
++	return false;
++#endif
+ }
+ 
+ static int rts5453_get_role_switch(struct rts5453 *rts)
+@@ -148,10 +194,9 @@ static int rts5453_get_role_switch(struct rts5453 *rts)
+ 	ret = rts->role_switch ? PTR_ERR(rts->role_switch) : -ENODEV;
+ 	rts->role_switch = NULL;
+ 
+-	if (rts5453_allow_missing_role_switch(rts) &&
+-	    (ret == -ENODEV || ret == -EPROBE_DEFER)) {
+-		dev_info(rts->dev,
+-			 "using fixed-host PNP0D10 path\n");
++	if ((ret == -ENODEV || ret == -EPROBE_DEFER) &&
++	    rts5453_fixed_host(rts, ret)) {
++		dev_info(rts->dev, "using fixed-host USB path\n");
+ 		return 0;
+ 	}
+ 

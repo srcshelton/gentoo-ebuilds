@@ -473,6 +473,7 @@ src_prepare() {
 		"${FILESDIR}"/6.18.x/60064-usb-cdns3-avoid-recursive-runtime-resume.patch
 		"${FILESDIR}"/6.18.x/60065-usb-cdns3-sky1-keep-wrapper-powered-for-bound-child-at-shutdown.patch
 		"${FILESDIR}"/6.18.x/60067-usb-cdns3-borrow-sky1-dt-wrapper-data.patch
+		"${FILESDIR}"/60068-usb-typec-rts5453-recognise-sky1-fixed-host-c2.patch
 		"${FILESDIR}"/70020-drm-cix-gate-virtual-encoder-build.patch
 		# CIX-QUESTIONED-PATCH: optional extra DPTX stream-clock policy.
 		"${FILESDIR}"/6.18.x/70030-drm-cix-dptx-make-extra-stream-clocks-optional.patch

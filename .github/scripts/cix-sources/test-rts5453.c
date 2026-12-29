@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -27,7 +28,16 @@ static int dev_err_probe(void *dev, int err, const char *fmt, ...) { return err;
 
 typedef int acpi_status;
 typedef void *acpi_handle;
-struct acpi_device { int unused; };
+struct acpi_device {
+	struct { bool present, enabled, functional; } status;
+	const char *hid, *uid;
+};
+static struct acpi_device test_wrapper = {{true, true, false}, "CIXH2030", "2"};
+static struct acpi_device core = {{true, true, false}, "CIXH2031", "2"};
+static struct acpi_device xhc = {{true, true, false}, "PNP0D10", "0"};
+static bool advertised, linked;
+static const char *test_mode = "host";
+static int xhc_refs;
 struct acpi_device_id { const char *id; };
 static bool generic, companion;
 #define CONFIG_ACPI 1
@@ -75,7 +85,7 @@ struct resource { int refs; };
 struct device {
 	struct resource connector, role, sw, mux, port, alt, partner;
 	int data, role_error, mux_error, port_error, ack_error, read_error, irq_error;
-	int acks, reads, starts;
+	int acks, reads, starts, id;
 	u8 status[6];
 	enum usb_role selected;
 	irqreturn_t (*handler)(int, void *);
@@ -132,9 +142,20 @@ static int typec_mux_set(void *mux, struct typec_mux_state *state)
 #define node(p) ((struct device *)(p))
 #define is_acpi_node(p) true
 #define device_for_each_child_node(d, c) for ((c) = (void *)(d); (c); (c) = NULL)
-#define fwnode_property_present(c, key) true
+static struct resource test_ep, test_remote;
+#define fwnode_property_present(c, key) (strcmp(key, "usb-role-switch") || advertised)
+#define fwnode_property_read_string(c, key, out) (*(out) = test_mode, 0)
+#define acpi_dev_parent(a) (&test_wrapper)
+#define to_acpi_device_node(n) ((n) ? &core : NULL)
+#define acpi_dev_hid_uid_match(a, h, u) (!strcmp((a)->hid, h) && !strcmp((a)->uid, u))
+#define acpi_dev_get_first_match_dev(h, u, rev) \
+	(generic && acpi_dev_hid_uid_match(&xhc, h, u) ? (xhc_refs++, &xhc) : NULL)
+#define acpi_dev_put(a) assert(--xhc_refs == 0)
+#define fwnode_graph_get_endpoint_by_id(c, p, e, flags) \
+	(linked && !(p) && !(e) && !(flags) ? get(&test_ep) : NULL)
+#define fwnode_graph_get_remote_port_parent(e) (assert(test_ep.refs), get(&test_remote))
 #define fwnode_handle_get(c) (get(&node(c)->connector), (c))
-#define fwnode_handle_put(c) do { if (c) put(&node(c)->connector); } while (0)
+#define fwnode_handle_put(c) put((void *)(c)) /* connector is the first member */
 #define typec_get_fw_cap(cap, c) ((cap)->data = node(c)->data, 0)
 #define fwnode_usb_role_switch_get(c) (node(c)->role_error ? \
 	ERR_PTR(node(c)->role_error) : get(&node(c)->role))
@@ -148,7 +169,7 @@ static int typec_mux_set(void *mux, struct typec_mux_state *state)
 #define i2c_set_clientdata(c, p) ((c)->data = (p))
 #define i2c_get_clientdata(c) ((c)->data)
 #define devm_kzalloc(d, size, flags) calloc(1, size)
-#define device_property_read_u32(d, key, out) ((void)0)
+#define device_property_read_u32(d, key, out) (*(out) = (d)->id)
 #define devm_regmap_init_i2c(c, cfg) ((void)(cfg), (void *)&(c)->dev)
 static int regmap_bulk_write(void *map, int reg, const u8 *buf, int len)
 {
@@ -193,6 +214,7 @@ static void released(struct i2c_client *client)
 {
 	struct device *d = &client->dev;
 
+	assert(!xhc_refs && !test_ep.refs && !test_remote.refs);
 	assert(!d->handler && !d->cookie && !d->connector.refs && !d->role.refs);
 	assert(!d->sw.refs && !d->mux.refs && !d->port.refs && !d->alt.refs && !d->partner.refs);
 	assert(d->selected == USB_ROLE_NONE);
@@ -288,6 +310,67 @@ static void usb2_only(void)
 	companion = true;
 }
 
+static void fixed_c2(void)
+{
+	struct i2c_client c = { .irq = TEST_IRQ, .dev.role_error = -EPROBE_DEFER };
+	struct device *d = &c.dev;
+
+	/* An unrelated generic host must not consume C0's deferral. */
+	generic = true;
+	xhc.uid = "2";
+	assert(rts5453_probe(&c) == -EPROBE_DEFER);
+	released(&c);
+	generic = false;
+	xhc.uid = "0";
+	d->id = 2;
+	linked = true;
+	assert(rts5453_probe(&c) == -EPROBE_DEFER);
+	released(&c);
+	d->role_error = -ENODEV;
+	test_wrapper.status.enabled = false;
+	assert(rts5453_probe(&c) == -ENODEV);
+	released(&c);
+	test_wrapper.status.enabled = true;
+	core.uid = "8";
+	assert(rts5453_probe(&c) == -ENODEV);
+	released(&c);
+	core.uid = "2";
+	test_mode = "otg";
+	assert(rts5453_probe(&c) == -ENODEV);
+	released(&c);
+	test_mode = "host";
+	advertised = true;
+	assert(rts5453_probe(&c) == -ENODEV);
+	released(&c);
+	advertised = false;
+	d->data = TYPEC_PORT_DRD;
+	assert(rts5453_probe(&c) == -ENODEV);
+	released(&c);
+	d->data = TYPEC_PORT_DFP;
+	d->mux_error = -EPROBE_DEFER;
+	assert(rts5453_probe(&c) == -EPROBE_DEFER);
+	released(&c);
+	d->mux_error = 0;
+	d->read_error = -ENXIO;
+	assert(rts5453_probe(&c) == -ENXIO && !d->starts);
+	released(&c);
+	d->acks = d->reads = d->read_error = 0;
+	d->status[1] = RTS5453_STATUS_USB3 | RTS5453_STATUS_ORIENTATION;
+	assert(!rts5453_probe(&c));
+	struct rts5453 *rts = c.data;
+	assert(!d->role.refs && !d->starts && d->partner.refs);
+	assert(rts->role == USB_ROLE_HOST && rts->orientation == TYPEC_ORIENTATION_REVERSE);
+	d->status[2] = RTS5453_STATUS_DP;
+	assert(d->handler(TEST_IRQ, d->cookie) == IRQ_HANDLED);
+	assert(rts->mux_mode == TYPEC_DP_STATE_D);
+	d->status[1] |= RTS5453_STATUS_DEVICE;
+	assert(d->handler(TEST_IRQ, d->cookie) == IRQ_HANDLED);
+	assert(rts->role == USB_ROLE_NONE && rts->mux_mode == TYPEC_STATE_SAFE);
+	rts5453_remove(&c);
+	released(&c);
+	linked = false;
+}
+
 static void shared_irq(void)
 {
 	struct i2c_client a = { .irq = TEST_IRQ }, b = { .irq = TEST_IRQ, .dev.data = TYPEC_PORT_DRD };
@@ -321,6 +404,7 @@ int main(void)
 	probe_errors();
 	fixed_host();
 	usb2_only();
+	fixed_c2();
 	shared_irq();
 	return 0;
 }

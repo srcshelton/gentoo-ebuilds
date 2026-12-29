@@ -16278,7 +16278,7 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                         0x00000132,
                     }
                 })
-                Name (_DSD, Package (0x06)  // _DSD: Device-Specific Data
+                Name (_DSD, Package (0x04)  // _DSD: Device-Specific Data
                 {
                     ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */, 
                     Package (0x03)
@@ -16292,23 +16292,13 @@ DefinitionBlock ("", "DSDT", 2, "CIXTEK", "SKY1EDK2", 0x00010001)
                         Package (0x02)
                         {
                             "dr_mode", 
-                            "otg"
+                            "host"
                         }, 
 
                         Package (0x02)
                         {
                             "cdnsp,usb3-phy", 
                             ^^UCP2.USBP
-                        }
-                    }, 
-
-                    ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */, 
-                    Package (0x01)
-                    {
-                        Package (0x02)
-                        {
-                            "usb-role-switch", 
-                            Zero
                         }
                     }, 
 

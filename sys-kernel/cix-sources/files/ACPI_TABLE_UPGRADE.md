@@ -309,6 +309,11 @@ uses the kernel's own checks.
   MCFG identifies `CIXTEK` / `SKY1EDK2`. This applies with native and
   replacement ACPI tables. Panthor retains ACE-Lite bus signalling where
   supported independently of the DMA coherency setting.
+- The full O6 profiles describe SUB2.CUB2 (Type-C Host1, 0x090f0000)
+  as a fixed USB host. PD11 still handles attachment and power negotiation.
+  Its UCP2 orientation and DisplayPort mux connections remain required.
+  C0 retains its dual-role controller. Supplemental tables leave the native
+  controller description in place.
 - Stock O6 firmware 1.2.4, 1.3.0 and 1.3.1 mark both RTS5453H port
   interrupts `Exclusive`. `O6RTS.aml` makes them `Shared` on GPI4 pin 8.
   Stock 1.3.2 and the corrected O6 1.3 replacement already provide the

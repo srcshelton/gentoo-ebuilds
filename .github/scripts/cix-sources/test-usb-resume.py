@@ -385,6 +385,28 @@ def check_connectors() -> None:
         alert_pin(port, "Shared")
 
     for family in ("1.2", "1.3"):
+        profile = tables / "o6" / family
+        dsdt = (profile / "dsdt/DSDT.asl").read_text()
+        ssdt = (profile / "ssdt-replacement/ORIONO6.asl").read_text()
+        for port, pd_id in ((0, 0), (2, 1)):
+            sub = dsdt.split(f"Device (SUB{port})", 1)[1]
+            core = sub.split(f"Device (CUB{port})", 1)[1].split("Device (", 1)[0]
+            pd = ssdt.split(f"Device (PD1{pd_id})", 1)[1].split("Device (", 1)[0]
+            assert rf"\\_SB.SUB{port}.CUB{port}.EP00" in pd
+            assert rf"\\_SB.I2C1.PD1{pd_id}.EP00" in core
+            for ep in (0, 1):
+                assert rf"\\_SB.UCP{port}.EP0{ep}" in pd
+            for key, value in (("data-role", "host"), ("power-role", "source"),
+                               ("try-power-role", "source")):
+                assert re.search(rf'"{key}",\s*"{value}"', pd)
+            if port == 2:
+                assert '0x090F0000' in core and 'Name (_UID, 0x02)' in core
+                assert re.search(r'"dr_mode",\s*"host"', core)
+                assert '"usb-role-switch"' not in core
+            else:
+                assert re.search(r'"dr_mode",\s*"otg"', core)
+                assert '"usb-role-switch"' in core
+
         profile = tables / "o6n" / family
         ssdt = (profile / "ssdt-replacement/ORIONO6N.asl").read_text()
         assert ssdt.count('Name (_HID, "CIXH200D")') == 1
