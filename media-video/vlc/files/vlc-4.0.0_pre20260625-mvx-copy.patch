@@ -1,0 +1,64 @@
+gstdecode: copy packed MVX captures into native VLC pictures
+
+Synchronize CPU access before returning the source to GStreamer. Let
+the normal software texture uploader handle redraws. Other decoders
+and unmarked buffers keep their existing paths.
+
+diff --git a/modules/codec/gstreamer/gstdecode.c b/modules/codec/gstreamer/gstdecode.c
+index 61ad54e..62d72bc 100644
+--- a/modules/codec/gstreamer/gstdecode.c
++++ b/modules/codec/gstreamer/gstdecode.c
+@@ -932,6 +932,9 @@ static bool CheckNV12( GstBuffer *buf, const GstVideoInfo *info, bool *can_impor
+     return true;
+ }
+ 
++#define MVX_VLC4
++#include "mvx_copy.h"
++
+ static int OutputPicture( decoder_t *p_dec )
+ {
+     decoder_sys_t *p_sys = p_dec->p_sys;
+@@ -960,7 +963,19 @@ static int OutputPicture( decoder_t *p_dec )
+             return VLCDEC_ECRITICAL;
+         }
+ 
+-        if( p_mem &&
++        if( p_buf->pool &&
++            g_object_get_data( G_OBJECT(p_buf->pool), "gst-mvx-packed-v1" ) )
++        {
++            b_copy_picture = false;
++            p_pic = MvxCopy( p_dec, p_buf, &p_sys->vinfo );
++            if( !p_pic )
++            {
++                msg_Err( p_dec, "cannot safely copy MVX capture buffer" );
++                gst_buffer_unref( p_buf );
++                return VLCDEC_ECRITICAL;
++            }
++        }
++        else if( p_mem &&
+             GST_IS_VLC_PICTURE_PLANE_ALLOCATOR( p_mem->allocator ))
+         {
+             b_copy_picture = false;
+diff --git a/modules/codec/gstreamer/gstvlcvideosink.c b/modules/codec/gstreamer/gstvlcvideosink.c
+index 503a51c..2797153 100644
+--- a/modules/codec/gstreamer/gstvlcvideosink.c
++++ b/modules/codec/gstreamer/gstvlcvideosink.c
+@@ -209,6 +209,8 @@ config_failed:
+     }
+ }
+ 
++#include "mvx_pool.h"
++
+ static gboolean gst_vlc_video_sink_propose_allocation( GstBaseSink* p_bsink,
+         GstQuery* p_query )
+ {
+@@ -222,6 +224,9 @@ static gboolean gst_vlc_video_sink_propose_allocation( GstBaseSink* p_bsink,
+     if( p_caps == NULL )
+         goto no_caps;
+ 
++    if( b_need_pool && MvxProposePool( p_bsink, p_caps, p_query ) )
++        b_need_pool = FALSE;
++
+     if( p_vsink->b_use_pool && b_need_pool )
+     {
+         GstVideoInfo info;

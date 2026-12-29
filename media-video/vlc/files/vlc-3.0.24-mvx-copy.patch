@@ -1,0 +1,75 @@
+gstdecode: copy packed MVX captures into native VLC pictures
+
+Synchronize CPU access before returning the source to GStreamer. Let
+the normal software texture uploader handle redraws. Other decoders
+and unmarked buffers keep their existing paths.
+
+diff --git a/configure.ac b/configure.ac
+index 2fb385d..5a56583 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -2457,7 +2457,7 @@ AC_ARG_ENABLE(gst-decode,
+ have_gst_decode="no"
+ AS_IF([test "${enable_gst_decode}" != "no"], [
+   PKG_CHECK_MODULES([GST_APP], [gstreamer-app-1.0], [
+-    PKG_CHECK_MODULES([GST_VIDEO], [gstreamer-video-1.0], [
++    PKG_CHECK_MODULES([GST_VIDEO], [gstreamer-video-1.0 gstreamer-allocators-1.0], [
+       have_gst_decode="yes"
+     ], [
+       AC_MSG_WARN([${GST_VIDEO_PKG_ERRORS}. GStreamer decoder module will not be built.])
+diff --git a/modules/codec/gstreamer/gstdecode.c b/modules/codec/gstreamer/gstdecode.c
+index b28b272..54f4714 100644
+--- a/modules/codec/gstreamer/gstdecode.c
++++ b/modules/codec/gstreamer/gstdecode.c
+@@ -855,6 +855,8 @@ static int DecodeBlock( decoder_t *p_dec, block_t *p_block )
+     return OutputPicture( p_dec );
+ }
+ 
++#include "mvx_copy.h"
++
+ static int OutputPicture( decoder_t *p_dec )
+ {
+     picture_t *p_pic = NULL;
+@@ -866,7 +868,18 @@ static int OutputPicture( decoder_t *p_dec )
+                 gst_atomic_queue_pop( p_sys->p_que ));
+         GstMemory *p_mem;
+ 
+-        if(( p_mem = gst_buffer_peek_memory( p_buf, 0 )) &&
++        if( p_buf->pool &&
++            g_object_get_data( G_OBJECT(p_buf->pool), "gst-mvx-packed-v1" ) )
++        {
++            p_pic = MvxCopy( p_dec, p_buf, &p_sys->vinfo );
++            if( !p_pic )
++            {
++                msg_Err( p_dec, "cannot safely copy MVX capture buffer" );
++                gst_buffer_unref( p_buf );
++                return VLCDEC_ECRITICAL;
++            }
++        }
++        else if(( p_mem = gst_buffer_peek_memory( p_buf, 0 )) &&
+             GST_IS_VLC_PICTURE_PLANE_ALLOCATOR( p_mem->allocator ))
+         {
+             p_pic = picture_Hold(( (GstVlcPicturePlane*) p_mem )->p_pic );
+diff --git a/modules/codec/gstreamer/gstvlcvideosink.c b/modules/codec/gstreamer/gstvlcvideosink.c
+index 6988e0d..f41eccf 100644
+--- a/modules/codec/gstreamer/gstvlcvideosink.c
++++ b/modules/codec/gstreamer/gstvlcvideosink.c
+@@ -198,6 +198,8 @@ config_failed:
+     }
+ }
+ 
++#include "mvx_pool.h"
++
+ static gboolean gst_vlc_video_sink_propose_allocation( GstBaseSink* p_bsink,
+         GstQuery* p_query )
+ {
+@@ -211,6 +213,9 @@ static gboolean gst_vlc_video_sink_propose_allocation( GstBaseSink* p_bsink,
+     if( p_caps == NULL )
+         goto no_caps;
+ 
++    if( b_need_pool && MvxProposePool( p_bsink, p_caps, p_query ) )
++        b_need_pool = FALSE;
++
+     if( b_need_pool )
+     {
+         GstVideoInfo info;

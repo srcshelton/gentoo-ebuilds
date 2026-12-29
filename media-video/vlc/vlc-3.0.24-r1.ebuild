@@ -229,6 +229,7 @@ RDEPEND="
 	zvbi? ( media-libs/zvbi )
 "
 DEPEND="${RDEPEND}
+	gstreamer? ( virtual/os-headers )
 	X? ( x11-base/xorg-proto )
 "
 RDEPEND+=" selinux? ( sec-policy/selinux-mplayer )"
@@ -257,6 +258,7 @@ src_prepare() {
 		"${FILESDIR}"/${P}-gstdecode.patch
 		"${FILESDIR}"/${P}-gst-drain.patch
 		"${FILESDIR}"/${P}-gst-plane-copy.patch
+		"${FILESDIR}"/${P}-mvx-copy.patch
 	)
 	PATCHES+=(
 		"${FILESDIR}"/${P}-vout-drain.patch
@@ -264,6 +266,9 @@ src_prepare() {
 	)
 
 	default
+	if use gstreamer; then
+		cp "${FILESDIR}"/mvx_{copy,pool}.h modules/codec/gstreamer/ || die
+	fi
 
 	# bug 608256
 	xdg_environment_reset
