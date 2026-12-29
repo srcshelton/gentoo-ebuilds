@@ -500,11 +500,21 @@ restores the saved receive DMA addresses before handing descriptors back
 to the controller. An unprocessed RSS completion can overwrite the address
 in the descriptor.
 
-On an O6 with 7.3.9 and 4 KiB pages, bringing up the RTL8126 reproduced
-SMMU translation faults at IOVA zero even with firmware networking omitted.
-This occurred without an IP address. No reset was established in that run.
-Keep translation enabled. The reset fix alone does not establish fault-free
-wired operation on newer kernels.
+Patch 80039 fixes a tally DMA lifecycle defect reproduced in the
+driver regression test. Statistics readers could issue a counter dump
+before the link worker enabled RX or during a NIC reset. The driver
+now closes the gate under the statistics lock before reset and on
+shutdown. It releases the lock before polling for reset completion
+and permits dumps again after issuing the RX start command.
+
+O6 reproduced strict SMMU translation faults on port 31 at IOVA zero
+without an IP address, including on 7.3.9 with firmware networking
+omitted. Both 6.18.71 and 7.4.0 reproduced them with the receive reset
+fix on 4 KiB pages. The first event preceded link work on both boots.
+The DMA producer remains unidentified. No physical evidence links
+these faults to tally DMA or establishes that 80039 prevents them.
+Keep strict translation enabled. Unrestricted wired operation remains
+unqualified.
 
 On the current releases, rtw89 and r8126 use BAR 2 and r8169 uses the
 first memory BAR. They can run without a PCI I/O aperture and clear
@@ -543,6 +553,7 @@ The Linux bridge reports its missing netfilter hook on first use.
 | 7.3 | `7.3.x/80037-r8169-use-only-mmio.patch` | — |
 | 7.4 | `7.4.x/80037-r8169-use-only-mmio.patch` | — |
 | All | `80038-r8126-restore-rx-dma-addresses-on-reset.patch` | — |
+| All | `80039-r8126-gate-tally-dma-across-nic-reset.patch` | — |
 
 </details>
 

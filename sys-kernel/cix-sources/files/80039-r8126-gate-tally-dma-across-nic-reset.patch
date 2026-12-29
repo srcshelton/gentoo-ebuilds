@@ -1,0 +1,72 @@
+diff --git a/drivers/net/ethernet/realtek/r8126/r8126.h b/drivers/net/ethernet/realtek/r8126/r8126.h
+index 85d0cc2f952b7cc72cbe0600423e6d05aeb927a9..e70e6a461afd3781836df275b7bc8cb927686863 100644
+--- a/drivers/net/ethernet/realtek/r8126/r8126.h
++++ b/drivers/net/ethernet/realtek/r8126/r8126.h
+@@ -2155,6 +2155,7 @@ enum r8126_flag {
+         R8126_FLAG_TASK_LINK_CHECK_PENDING,
+         R8126_FLAG_SHUTDOWN,
+         R8126_FLAG_SUSPEND,
++        R8126_FLAG_TALLY_READY,
+         R8126_FLAG_MAX
+ };
+ 
+diff --git a/drivers/net/ethernet/realtek/r8126/r8126_n.c b/drivers/net/ethernet/realtek/r8126/r8126_n.c
+index f4b7e3e47eb928b42fba2d2d303e3150c9ee10fb..e59f94cd3942d5e6b81ea116e3a2fc5cb3716d6a 100644
+--- a/drivers/net/ethernet/realtek/r8126/r8126_n.c
++++ b/drivers/net/ethernet/realtek/r8126/r8126_n.c
+@@ -628,6 +628,7 @@ static void rtl8126_mark_down(struct rtl8126_private *tp)
+ 
+         spin_lock_irqsave(&tp->tally_lock, flags);
+         set_bit(R8126_FLAG_DOWN, tp->task_flags);
++        clear_bit(R8126_FLAG_TALLY_READY, tp->task_flags);
+         spin_unlock_irqrestore(&tp->tally_lock, flags);
+ }
+ 
+@@ -639,7 +640,8 @@ int rtl8126_dump_tally_counter(struct rtl8126_private *tp, dma_addr_t paddr)
+         int retval = -1;
+ 
+         spin_lock_irqsave(&tp->tally_lock, flags);
+-        if (test_bit(R8126_FLAG_DOWN, tp->task_flags))
++        if (test_bit(R8126_FLAG_DOWN, tp->task_flags) ||
++            !test_bit(R8126_FLAG_TALLY_READY, tp->task_flags))
+                 goto out;
+ 
+         RTL_W32(tp, CounterAddrHigh, (u64)paddr >> 32);
+@@ -1622,8 +1624,17 @@ static void
+ rtl8126_nic_reset(struct net_device *dev)
+ {
+         struct rtl8126_private *tp = netdev_priv(dev);
++        unsigned long flags;
+         int i;
+ 
++        /* Link changes reset and reprogram the counter address while
++         * the interface is up. Exclude a concurrent stats transaction
++         * before stopping RX, without holding the lock across reset.
++         */
++        spin_lock_irqsave(&tp->tally_lock, flags);
++        clear_bit(R8126_FLAG_TALLY_READY, tp->task_flags);
++        spin_unlock_irqrestore(&tp->tally_lock, flags);
++
+         rtl8126_disable_rx_packet_filter(tp);
+ 
+         rtl8126_enable_rxdvgate(dev);
+@@ -11687,6 +11698,7 @@ void
+ rtl8126_hw_start(struct net_device *dev)
+ {
+         struct rtl8126_private *tp = netdev_priv(dev);
++        unsigned long flags;
+ 
+ #ifdef ENABLE_LIB_SUPPORT
+         rtl8126_init_lib_ring(tp);
+@@ -11694,6 +11706,11 @@ rtl8126_hw_start(struct net_device *dev)
+ 
+         RTL_W8(tp, ChipCmd, CmdTxEnb | CmdRxEnb);
+ 
++        /* ndo_get_stats64 can run between open and link establishment. */
++        spin_lock_irqsave(&tp->tally_lock, flags);
++        set_bit(R8126_FLAG_TALLY_READY, tp->task_flags);
++        spin_unlock_irqrestore(&tp->tally_lock, flags);
++
+         rtl8126_enable_hw_interrupt(tp);
+ 
+         rtl8126_lib_reset_complete(tp);

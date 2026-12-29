@@ -299,6 +299,85 @@ int main(void)
 """])
 
 
+def tally_test(header, source):
+    """Exercise real stats calls between open, link start and direct NIC reset."""
+    return "\n".join([r"""
+#include <assert.h>
+#include <stdint.h>
+typedef uint32_t u32;
+typedef uint64_t u64, dma_addr_t;
+#define DMA_BIT_MASK(n) ((1ULL << (n)) - 1)
+enum { CounterAddrHigh, CounterAddrLow, CounterDump = 8, CmdReset = 16,
+       CmdRxEnb = 8, CmdTxEnb = 4, ChipCmd = 32, RxConfig, RX_DMA_BURST_512 = 1,
+       RxCfgDMAShift = 0 };
+""", function(header, "enum r8126_flag {") + ";", r"""
+struct rtl8126_private { unsigned long task_flags[1]; int tally_lock; };
+struct net_device { struct rtl8126_private tp; };
+#define netdev_priv(dev) (&(dev)->tp)
+#define spin_lock_irqsave(l,f) do { assert(!*(l)); *(l) = 1; (f) = 0; } while (0)
+#define spin_unlock_irqrestore(l,f) do { assert(*(l) && !(f)); *(l) = 0; } while (0)
+#define set_bit(i,b) do { assert(tp->tally_lock); *(b) |= 1UL << (i); } while (0)
+#define clear_bit(i,b) do { assert(tp->tally_lock); *(b) &= ~(1UL << (i)); } while (0)
+#define test_bit(i,b) (*(b) & (1UL << (i)))
+#define udelay(us) ((void)0)
+static u32 writes[3], count, polls, busy;
+static void write32(struct rtl8126_private *tp, int reg, u32 value)
+{
+    if (reg == RxConfig) { assert(!tp->tally_lock); return; }
+    assert(tp->tally_lock && count < 3);
+    assert(reg == (count ? CounterAddrLow : CounterAddrHigh));
+    writes[count++] = value;
+}
+#define RTL_W32 write32
+#define RTL_R32(tp,reg) (polls++, busy)
+""", function(source, "static void rtl8126_mark_down("),
+        function(source, "int rtl8126_dump_tally_counter("), r"""
+static void check(struct rtl8126_private *tp, int allowed)
+{
+    count = polls = 0;
+    assert(!tp->tally_lock);
+    int ret = rtl8126_dump_tally_counter(tp, 0x123456000ULL);
+    assert(!tp->tally_lock);
+    assert(count == (allowed ? 3 : 0));
+    assert(polls == (allowed ? (busy ? 21 : 1) : 0));
+    assert((ret == 0) == (allowed && !busy));
+    if (allowed)
+        assert(writes[0] == 1 && writes[1] == 0x23456000 && writes[2] == 0x23456008);
+}
+#define rtl8126_disable_rx_packet_filter(tp) check(tp, 0)
+#define rtl8126_enable_rxdvgate(dev) check(netdev_priv(dev), 0)
+#define rtl8126_stop_all_request(dev) check(netdev_priv(dev), 0)
+#define rtl8126_wait_txrx_fifo_empty(dev) check(netdev_priv(dev), 0)
+#define rtl8126_clear_stop_all_request(dev) check(netdev_priv(dev), 0)
+#define RTL_W8(tp,reg,cmd) check(tp, 0)
+#define RTL_R8(tp,reg) (check(tp, 0), 0)
+#define rtl8126_enable_hw_interrupt(tp) check(tp, 1)
+#define rtl8126_lib_reset_complete(tp) check(tp, 1)
+""", function(source, "static void\nrtl8126_nic_reset("),
+        function(source, "void\nrtl8126_hw_start("), r"""
+int main(void)
+{
+    struct net_device dev = {0};
+    struct rtl8126_private *tp = netdev_priv(&dev);
+    for (int i = 0; i < 2; i++) {
+        /* DOWN clears in open before link work starts RX. */
+        tp->task_flags[0] &= ~(1UL << R8126_FLAG_DOWN);
+        check(tp, 0);
+        rtl8126_hw_start(&dev);
+        busy = CounterDump;
+        check(tp, 1);
+        busy = 0;
+        rtl8126_nic_reset(&dev);
+        check(tp, 0);
+        rtl8126_hw_start(&dev);
+        check(tp, 1);
+        rtl8126_mark_down(tp);
+        check(tp, 0);
+    }
+}
+"""])
+
+
 def main(root):
     wifi = root / "drivers/net/wireless/realtek/rtw89"
     eth = root / "drivers/net/ethernet/realtek/r8126"
@@ -352,7 +431,8 @@ def main(root):
                       region_calls(w, "wifi"), region_calls(e, "eth"), TESTS])
     compile_and_run(code)
     compile_and_run(rx_reset_test((eth / "r8126.h").read_text(), e))
-    print("Realtek PCI memory-only resource, lifecycle and RX reset checks passed")
+    compile_and_run(tally_test((eth / "r8126.h").read_text(), e))
+    print("Realtek PCI memory-only resource, lifecycle, RX reset and tally checks passed")
 
 
 def compile_and_run(code):
