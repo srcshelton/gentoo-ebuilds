@@ -407,6 +407,19 @@ The full DSDTs assign separate mailbox resources to the HiFi5 XAF FIFO
 (channel 9) and SOF doorbell (channel 8). They leave the firmware 1.3
 50 MiB reservation intact. DMA0 uses SCMI clock 239 and DMA1 uses local
 AUDSS clock 9. DMA1 and HDA allocate buffers through the Linux DMA API.
+The P1 TRM Part 2 §14.1.4.1 names both DMAC and HDA as internal
+masters. S1DMAR and S1AUD describe only DDR, bus 0x30000000–0x6fffffff
+to CPU 0xc0000000–0xffffffff. The offset alone does not establish an
+aperture. The driver bounds older producers and legacy base pairs to
+that window. A narrower firmware range still limits allocation. The
+[November DMA1 DT proposal](https://lore.kernel.org/lkml/20261106013520.1134450-6-Jelly.Jia@cixtech.com/)
+describes the first 512 MiB and a separate 1 MiB peripheral window.
+O6 playback has used command links at 0x66000000. This supports keeping
+the documented upper half available without implying every address
+has been exercised. HDA uses DMA API addresses directly, including
+for DT pools. Allocation can fail when no reachable pages are available.
+The DDR translation does not grant ownership of reserved DSP memory.
+
 
 The O6 and O6N firmware-1.2 full DSDTs describe one Linlon display cluster
 (`LNCL`, ACPI ID `CIXH50C0`). It is present when firmware enables any of

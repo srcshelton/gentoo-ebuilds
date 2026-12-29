@@ -796,6 +796,10 @@ avoid disabling an active peer.
 | All | `73066-sound-soc-cix-serialize-single-channel-stream-control.patch` | — |
 | 6.18 | `6.18.x/73070-alsa-hda-cix-configure-jack-polling.patch` | — |
 | 7.3.11, 7.4.0 | `73070-alsa-hda-cix-configure-jack-polling.patch` | — |
+| All | `90061-soc-cix-describe-sky1-audss-ddr-window.patch` | — |
+| 6.18 | `6.18.x/90062-sound-dma-bound-sky1-audss-transfers.patch` | — |
+| 7.3 | `7.3.x/90062-sound-dma-bound-sky1-audss-transfers.patch` | — |
+| 7.4 | `7.4.x/90062-sound-dma-bound-sky1-audss-transfers.patch` | — |
 
 </details>
 

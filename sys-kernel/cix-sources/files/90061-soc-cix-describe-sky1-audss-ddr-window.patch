@@ -1,0 +1,143 @@
+diff --git a/include/linux/soc/cix/sky1-audss.h b/include/linux/soc/cix/sky1-audss.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..96cf9225d96e313ba38b1817a9e65cfca353f623
+--- /dev/null
++++ b/include/linux/soc/cix/sky1-audss.h
+@@ -0,0 +1,137 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _LINUX_SOC_CIX_SKY1_AUDSS_H
++#define _LINUX_SOC_CIX_SKY1_AUDSS_H
++
++#include <linux/device.h>
++#include <linux/dma-direct.h>
++#include <linux/of_reserved_mem.h>
++#include <linux/overflow.h>
++#include <linux/slab.h>
++
++/*
++ * P1 TRM part 2, 14.1.4.1 and 14.2.1. The internal master map includes
++ * DMAC and HDA. The remap offset does not turn SMN, SRAM or the rest
++ * of the 32-bit address space into DDR.
++ */
++#define SKY1_AUDSS_DDR		0x30000000ULL
++#define SKY1_AUDSS_OFFSET	0x90000000ULL
++#define SKY1_AUDSS_REG_CPU	0x07010000ULL
++#define SKY1_AUDSS_REG_DMA	0x20000000ULL
++
++static inline bool sky1_audss_contains(const struct bus_dma_region *ram,
++				       u64 addr, u64 len)
++{
++	return len && len <= ram->size && addr >= ram->dma_start &&
++	       addr - ram->dma_start <= ram->size - len;
++}
++
++/* Intersect one linear DDR mapping with the decoder and the bus limit.
++ * Older ACPI producers cover the whole mask (DMA1) or start at zero
++ * (HDA). A smaller firmware window, e.g. the 512 MiB DT range, wins.
++ */
++static inline int sky1_audss_window(const struct bus_dma_region *map,
++				    u64 limit, bool dma1,
++				    struct bus_dma_region *ram)
++{
++	u64 start = SKY1_AUDSS_DDR, end = start + SZ_1G - 1;
++	bool found = false, regs = false;
++
++	if (limit)
++		end = min(end, limit);
++	for (; map && map->size; map++) {
++		u64 last;
++
++		/* The DMA1 DT bus can also describe the peripheral window. */
++		if (dma1 && !regs && map->cpu_start == SKY1_AUDSS_REG_CPU &&
++		    map->dma_start == SKY1_AUDSS_REG_DMA && map->size == SZ_1M) {
++			regs = true;
++			continue;
++		}
++		if (found || map->cpu_start < SKY1_AUDSS_OFFSET ||
++		    map->cpu_start - SKY1_AUDSS_OFFSET != map->dma_start ||
++		    check_add_overflow((u64)map->cpu_start, map->size - 1, &last))
++			return -EINVAL;
++		start = max_t(u64, start, map->dma_start);
++		end = min_t(u64, end, last - SKY1_AUDSS_OFFSET);
++		found = true;
++	}
++	if ((map && !found) || start > end ||
++	    !IS_ALIGNED(start, PAGE_SIZE) || !IS_ALIGNED(end + 1, PAGE_SIZE))
++		return -ERANGE;
++
++	*ram = (struct bus_dma_region) {
++		.cpu_start = start + SKY1_AUDSS_OFFSET,
++		.dma_start = start,
++		.size = end - start + 1,
++	};
++	return 0;
++}
++
++struct sky1_audss_map {
++	struct device *dev;
++	const struct bus_dma_region *original;
++	u64 limit;
++	struct bus_dma_region regions[2];
++};
++
++static inline void sky1_audss_restore(void *data)
++{
++	struct sky1_audss_map *m = data;
++
++	m->dev->dma_range_map = m->original;
++	m->dev->bus_dma_limit = m->limit;
++}
++
++static inline int sky1_audss_setup(struct device *dev, bool dma1,
++				   struct bus_dma_region *ram)
++{
++	struct sky1_audss_map *m;
++	int ret;
++
++	/* A direct translation cannot constrain an IOVA allocator. */
++	if (device_iommu_mapped(dev))
++		return -EOPNOTSUPP;
++#ifdef CONFIG_DMA_DECLARE_COHERENT
++	/* An opaque pre-attached pool can bypass both map and limit. */
++	if (dev->dma_mem)
++		return -EOPNOTSUPP;
++#endif
++
++	ret = sky1_audss_window(dev->dma_range_map, dev->bus_dma_limit, dma1, ram);
++	if (ret)
++		return ret;
++
++	/* A shared-dma-pool translates its base once and adds page offsets.
++	 * Check the whole pool before it can satisfy a coherent allocation.
++	 */
++	if (dev->of_node && of_property_present(dev->of_node, "memory-region")) {
++		struct device_node *np = of_parse_phandle(dev->of_node, "memory-region", 0);
++		struct reserved_mem *pool = np ? of_reserved_mem_lookup(np) : NULL;
++
++		of_node_put(np);
++		if (!pool || !IS_ALIGNED(pool->base | pool->size, PAGE_SIZE) ||
++		    pool->base < SKY1_AUDSS_OFFSET ||
++		    !sky1_audss_contains(ram, pool->base - SKY1_AUDSS_OFFSET,
++					 pool->size))
++			return -ERANGE;
++	}
++
++	if (dev->dma_range_map && !dev->dma_range_map[1].size &&
++	    dev->dma_range_map->dma_start == ram->dma_start &&
++	    dev->dma_range_map->size == ram->size &&
++	    dev->bus_dma_limit == ram->dma_start + ram->size - 1)
++		return 0;
++
++	/* The core owns the original map. Restore it before unbind cleanup. */
++	m = devm_kzalloc(dev, sizeof(*m), GFP_KERNEL);
++	if (!m)
++		return -ENOMEM;
++	m->dev = dev;
++	m->original = dev->dma_range_map;
++	m->limit = dev->bus_dma_limit;
++	m->regions[0] = *ram;
++	dev->dma_range_map = m->regions;
++	dev->bus_dma_limit = ram->dma_start + ram->size - 1;
++	return devm_add_action_or_reset(dev, sky1_audss_restore, m);
++}
++#endif

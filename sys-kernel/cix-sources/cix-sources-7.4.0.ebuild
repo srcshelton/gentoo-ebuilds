@@ -611,6 +611,9 @@ src_prepare() {
 		eapply "${FILESDIR}"/7.4.x/90050-arm64-cix-add-radxa-orion-board-profiles.patch || die
 		eapply "${FILESDIR}"/7.4.x/90060-arm64-cix-model-orion-acpi-infrastructure.patch || die
 	fi
+	# Apply after 90060, which also changes the HDA controller.
+	eapply "${FILESDIR}"/90061-soc-cix-describe-sky1-audss-ddr-window.patch || die
+	eapply "${FILESDIR}"/7.4.x/90062-sound-dma-bound-sky1-audss-transfers.patch || die
 	eapply \
 		"${FILESDIR}"/7.4.x/90096-soc-cix-add-firmware-scratch-diagnostics.patch \
 		"${FILESDIR}"/90098-pstore-ramoops-parse-firmware-node-properties.patch || die

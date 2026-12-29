@@ -1,0 +1,302 @@
+diff --git a/drivers/dma/arm-dma350.c b/drivers/dma/arm-dma350.c
+index a2d61227a611d0c164b523fcf413ea5c4878d96e..1057b98c3720ae335ce7d317e39c4189c7f30f20 100644
+--- a/drivers/dma/arm-dma350.c
++++ b/drivers/dma/arm-dma350.c
+@@ -30,6 +30,7 @@
+ #include <linux/regmap.h>
+ #include <linux/reset.h>
+ #include <linux/scatterlist.h>
++#include <linux/soc/cix/sky1-audss.h>
+ 
+ #include "dmaengine.h"
+ #include "virt-dma.h"
+@@ -304,6 +305,7 @@ struct d350 {
+ 	/* Remote control regmap (e.g., AUDSS CRU for interrupt routing) */
+ 	struct regmap *remote_ctrl;
+ 	u64 addr_mask;
++	struct bus_dma_region audss_ram;
+ 	bool reserved_mem;
+ 	bool dma_registered;
+ 	bool of_registered;
+@@ -384,6 +386,9 @@ static int d350_validate_dma_range(struct d350 *dmac, dma_addr_t addr,
+ 	if (check_add_overflow((u64)addr, (u64)len - 1, &end) ||
+ 	    end > dmac->addr_mask)
+ 		return -ERANGE;
++	if (dmac->audss_ram.size &&
++	    !sky1_audss_contains(&dmac->audss_ram, addr, len))
++		return -ERANGE;
+ 
+ 	return 0;
+ }
+@@ -411,6 +416,9 @@ static int d350_translate_reg_range(struct d350 *dmac, phys_addr_t addr,
+ 	    end > dmac->addr_mask)
+ 		return -ERANGE;
+ 
++	if (dmac->audss_ram.size && end >= SKY1_AUDSS_REG_DMA + SZ_1M)
++		return -ERANGE;
++
+ 	*translated = result;
+ 	return 0;
+ }
+@@ -460,7 +468,8 @@ static bool d350_requires_dma_range(struct device *dev)
+  * this device, and every dma_addr_t passed back to this driver is already a
+  * device-visible address.  Never translate those handles a second time.
+  */
+-static int d350_configure_dma_range(struct device *dev, u64 addr_mask)
++static int d350_configure_dma_range(struct device *dev, u64 addr_mask,
++				    struct bus_dma_region *audss)
+ {
+ 	struct d350_dma_range *owned;
+ 	u32 ram_map[2];
+@@ -469,11 +478,13 @@ static int d350_configure_dma_range(struct device *dev, u64 addr_mask)
+ 
+ 	if (!device_property_present(dev, "arm,ram-map")) {
+ 		if (dev->dma_range_map) {
++			if (audss)
++				return sky1_audss_setup(dev, true, audss);
+ 			dev_dbg(dev, "Using standard firmware DMA range\n");
+ 			return 0;
+ 		}
+ 
+-		if (d350_requires_dma_range(dev))
++		if (audss)
+ 			return dev_err_probe(dev, -EINVAL,
+ 					     "Missing DMA memory address translation\n");
+ 
+@@ -494,6 +505,13 @@ static int d350_configure_dma_range(struct device *dev, u64 addr_mask)
+ 		return dev_err_probe(dev, -ERANGE,
+ 				     "arm,ram-map is outside the DMA address space\n");
+ 
++	if (audss) {
++		if (ram_map[0] != SKY1_AUDSS_DDR + SKY1_AUDSS_OFFSET ||
++		    ram_map[1] != SKY1_AUDSS_DDR)
++			return -EINVAL;
++		return sky1_audss_setup(dev, true, audss);
++	}
++
+ 	if (dev->dma_range_map) {
+ 		if (!d350_dma_range_matches(dev, ram_map[0], ram_map[1]))
+ 			return dev_err_probe(dev, -EINVAL,
+@@ -1857,6 +1875,7 @@ static int d350_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+ 	struct d350 *dmac = NULL;
++	struct bus_dma_region ram = {};
+ 	struct resource *res;
+ 	struct clk *clk;
+ 	struct reset_control *rst;
+@@ -1865,7 +1884,7 @@ static int d350_probe(struct platform_device *pdev)
+ 	u32 reg;
+ 	u32 available[2] = { U32_MAX, U32_MAX };
+ 	int ret, nchan, dw, aw, r, p, first_irq = 0, irq_count;
+-	bool coherent, has_memset, remote_acpi;
++	bool coherent, has_memset, remote_acpi, audss;
+ 	bool channel_initialized = false;
+ 	bool reset_deasserted = false;
+ 
+@@ -1967,9 +1986,17 @@ static int d350_probe(struct platform_device *pdev)
+ 		goto err_power;
+ 	}
+ 	addr_mask = DMA_BIT_MASK(aw);
+-	ret = d350_configure_dma_range(dev, addr_mask);
+-	if (ret)
++	audss = d350_requires_dma_range(dev) ||
++		(of_machine_is_compatible("cix,sky1") && res->start == SKY1_AUDSS_REG_CPU);
++	ret = d350_configure_dma_range(dev, addr_mask, audss ? &ram : NULL);
++	if (ret) {
++		dev_err_probe(dev, ret, "Invalid DMA translation window\n");
+ 		goto err_power;
++	}
++	if (audss && dev->bus_dma_limit > addr_mask) {
++		ret = -ERANGE;
++		goto err_power;
++	}
+ 	ret = dma_set_mask_and_coherent(dev, addr_mask);
+ 	if (ret) {
+ 		ret = dev_err_probe(dev, ret, "Failed to set DMA mask\n");
+@@ -1997,6 +2024,7 @@ static int d350_probe(struct platform_device *pdev)
+ 	dmac->rst = rst;
+ 	dmac->base = base;
+ 	dmac->addr_mask = addr_mask;
++	dmac->audss_ram = ram;
+ 	platform_set_drvdata(pdev, dmac);
+ 
+ 	if (dev->of_node) {
+@@ -2045,6 +2073,17 @@ static int d350_probe(struct platform_device *pdev)
+ 		}
+ 	}
+ 
++	if (audss) {
++		if (device_property_present(dev, "arm,reg-map") &&
++		    (dmac->addr_xlat.reg_cpu != SKY1_AUDSS_REG_CPU ||
++		     dmac->addr_xlat.reg_dma != SKY1_AUDSS_REG_DMA)) {
++			ret = dev_err_probe(dev, -EINVAL, "Unexpected AUDSS register map\n");
++			goto err_unregister;
++		}
++		dmac->addr_xlat.reg_cpu = SKY1_AUDSS_REG_CPU;
++		dmac->addr_xlat.reg_dma = SKY1_AUDSS_REG_DMA;
++	}
++
+ 	dmac->remote_ctrl = d350_get_remote_ctrl(dev);
+ 	if (IS_ERR(dmac->remote_ctrl)) {
+ 		ret = dev_err_probe(dev, PTR_ERR(dmac->remote_ctrl),
+diff --git a/sound/hda/controllers/cix-ipbloq.c b/sound/hda/controllers/cix-ipbloq.c
+index 73c12ce2227798a50c43b9910ddc81be3bdff913..cd5b09f1dee75095435e48d0b91bc1f75fbcaf15 100644
+--- a/sound/hda/controllers/cix-ipbloq.c
++++ b/sound/hda/controllers/cix-ipbloq.c
+@@ -18,6 +18,7 @@
+ #include <linux/pm_runtime.h>
+ #include <linux/reset.h>
+ #include <linux/sizes.h>
++#include <linux/soc/cix/sky1-audss.h>
+ #include <linux/string.h>
+ 
+ #include <sound/hda_codec.h>
+@@ -26,17 +27,6 @@
+ #define CIX_IPBLOQ_JACKPOLL_DEFAULT_TIME_MS		1000
+ #define CIX_IPBLOQ_POWER_SAVE_DEFAULT_TIME_MS		100
+ 
+-#define CIX_IPBLOQ_SKY1_ADDR_HOST_TO_HDAC_OFFSET	(-0x90000000ULL)
+-/*
+- * CIX Sky1 HDA DMA address translation.
+- * The HDA controller sits behind the audio subsystem bus which has a
+- * fixed offset: CPU phys 0x90000000 maps to DMA addr 0x0 on the controller.
+- * Under DT this is handled via dma-ranges on the hda_bus simple-bus node.
+- * Under ACPI we must configure the offset explicitly.
+- */
+-#define CIX_HDA_DMA_CPU_START	0x90000000ULL
+-#define CIX_HDA_DMA_DEV_START	0x0ULL
+-#define CIX_HDA_DMA_SIZE	0x80000000ULL
+ /* Minimum needed by 30 streams with 4 KiB pages; larger pages grow the pool. */
+ #define CIX_HDA_STREAM_DMA_MIN_ALLOC	SZ_128K
+ 
+@@ -72,6 +62,7 @@ struct cix_ipbloq_hda {
+ 	struct device *dev;
+ 	void __iomem *regs;
+ 	struct snd_dma_buffer stream_dma;
++	struct bus_dma_region ram;
+ 	const char *model;
+ 
+ 	struct reset_control *reset;
+@@ -270,8 +261,6 @@ static int cix_ipbloq_hda_create(struct cix_ipbloq_hda *hda,
+ 
+ 	chip->bus.core.aligned_mmio = 1;
+ 	chip->bus.core.dma_stop_delay = 100;
+-	if (hda->dev->of_node)
+-		chip->bus.core.addr_offset = (dma_addr_t)CIX_IPBLOQ_SKY1_ADDR_HOST_TO_HDAC_OFFSET;
+ 
+ 	chip->bus.jackpoll_in_suspend = 1;
+ 
+@@ -323,6 +312,13 @@ static int cix_ipbloq_hda_alloc_stream_pages(struct cix_ipbloq_hda *hda)
+ 	if (err < 0)
+ 		return err;
+ 
++	if (hda->stream_dma.bytes < alloc_size ||
++	    !sky1_audss_contains(&hda->ram, hda->stream_dma.addr,
++				 hda->stream_dma.bytes)) {
++		cix_ipbloq_hda_free_stream_pages(hda);
++		return -ERANGE;
++	}
++
+ 	area = hda->stream_dma.area;
+ 	addr = hda->stream_dma.addr;
+ 	offset = 0;
+@@ -385,8 +381,6 @@ static int cix_ipbloq_hda_probe(struct platform_device *pdev)
+ 	struct cix_ipbloq_hda *hda;
+ 	struct snd_card *card = NULL;
+ 	struct azx *chip = NULL;
+-	bool local_dma_range_map = false;
+-	u64 old_bus_dma_limit = pdev->dev.bus_dma_limit;
+ 	int err;
+ 
+ 	hda = devm_kzalloc_obj(&pdev->dev, *hda);
+@@ -415,63 +409,38 @@ static int cix_ipbloq_hda_probe(struct platform_device *pdev)
+ 	if (err < 0)
+ 		return dev_err_probe(hda->dev, err, "failed to get clk\n");
+ 
++	/* Translate once in the DMA API, including DT coherent pools.
++	 * All HDA rings, BDLs and PCM pages use the resulting bus addresses.
++	 */
++	err = sky1_audss_setup(hda->dev, false, &hda->ram);
++	if (err)
++		return dev_err_probe(hda->dev, err, "Invalid AUDSS DMA range\n");
++
+ 	err = dma_set_mask_and_coherent(hda->dev, DMA_BIT_MASK(32));
+ 	if (err)
+ 		return dev_err_probe(hda->dev, err,
+ 				     "failed to set 32-bit DMA mask\n");
+ 
+-	/*
+-	 * Under ACPI, configure DMA address translation for the HDA
+-	 * controller. The audio subsystem bus applies a fixed offset
+-	 * between CPU physical addresses and the controller's bus
+-	 * addresses. Under DT this is handled by dma-ranges.
+-	 */
+-	if (has_acpi_companion(&pdev->dev) && !pdev->dev.dma_range_map) {
+-		struct bus_dma_region *map;
+-
+-		/*
+-		 * Use kcalloc, not devm_kcalloc: the core driver model
+-		 * frees dma_range_map with plain kfree() in
+-		 * device_unbind_cleanup(), so this must be a standalone
+-		 * allocation.
+-		 */
+-		map = kcalloc(2, sizeof(*map), GFP_KERNEL);
+-		if (!map) {
+-			err = -ENOMEM;
+-			goto out_dma_map;
+-		}
+-		map[0].cpu_start = CIX_HDA_DMA_CPU_START;
+-		map[0].dma_start = CIX_HDA_DMA_DEV_START;
+-		map[0].size = CIX_HDA_DMA_SIZE;
+-		/* map[1] is the zero-initialized sentinel. */
+-		pdev->dev.dma_range_map = map;
+-		pdev->dev.bus_dma_limit = CIX_HDA_DMA_DEV_START +
+-					   CIX_HDA_DMA_SIZE - 1;
+-		local_dma_range_map = true;
+-	}
+-
+-	if (!pdev->dev.dma_mem && pdev->dev.of_node) {
++	if (pdev->dev.of_node) {
+ 		err = of_reserved_mem_device_init(hda->dev);
+ 		if (err < 0 && err != -ENODEV) {
+ 			dev_err_probe(hda->dev, err,
+ 				      "failed to initialize reserved DMA memory\n");
+-			goto out_dma_map;
++			return err;
+ 		}
+ 		if (!err) {
+ 			err = devm_add_action_or_reset(hda->dev,
+ 						       cix_ipbloq_hda_release_rmem,
+ 						       hda->dev);
+ 			if (err)
+-				goto out_dma_map;
++				return err;
+ 		}
+ 	}
+ 
+ 	err = snd_card_new(hda->dev, SNDRV_DEFAULT_IDX1, SNDRV_DEFAULT_STR1,
+ 			   THIS_MODULE, 0, &card);
+-	if (err < 0) {
+-		err = dev_err_probe(hda->dev, err, "failed to create card\n");
+-		goto out_dma_map;
+-	}
++	if (err < 0)
++		return dev_err_probe(hda->dev, err, "failed to create card\n");
+ 
+ 	err = cix_ipbloq_hda_create(hda, card, driver_flags);
+ 	if (err < 0)
+@@ -534,13 +503,6 @@ out_free_device:
+ out_free_card:
+ 	if (card)
+ 		snd_card_free(card);
+-out_dma_map:
+-	if (local_dma_range_map) {
+-		kfree(pdev->dev.dma_range_map);
+-		pdev->dev.dma_range_map = NULL;
+-		pdev->dev.bus_dma_limit = old_bus_dma_limit;
+-	}
+-
+ 	return err;
+ }
+ 

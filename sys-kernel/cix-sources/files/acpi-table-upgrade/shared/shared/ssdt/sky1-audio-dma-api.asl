@@ -32,10 +32,10 @@ DefinitionBlock ("", "SSDT", 2, "CIXTEK", "S1AUDAPI", 0x00000001)
         {
             QWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, NonCacheable, ReadWrite,
                 0x0000000000000000, // Granularity
-                0x0000000000000000, // Range Minimum
-                0x000000007FFFFFFF, // Range Maximum
+                0x0000000030000000, // Range Minimum
+                0x000000006FFFFFFF, // Range Maximum
                 0x0000000090000000, // Translation Offset
-                0x0000000080000000, // Length
+                0x0000000040000000, // Length
                 ,, , AddressRangeMemory, TypeStatic)
         })
     }
