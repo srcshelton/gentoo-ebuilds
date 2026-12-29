@@ -1,0 +1,137 @@
+gstdecode: report failed MVX transfers to the active input
+
+Preserve the existing decoder failure return, but let the owning input
+thread emit the terminal error. Do not turn a user stop or a completed
+input into an error. No changes to playlist or command exit policy.
+
+diff --git a/modules/codec/gstreamer/gstdecode.c b/modules/codec/gstreamer/gstdecode.c
+index 62d72bc..bacc5d3 100644
+--- a/modules/codec/gstreamer/gstdecode.c
++++ b/modules/codec/gstreamer/gstdecode.c
+@@ -933,6 +933,7 @@ static bool CheckNV12( GstBuffer *buf, const GstVideoInfo *info, bool *can_impor
+ }
+ 
+ #define MVX_VLC4
++#include <vlc_plane_failure.h>
+ #include "mvx_copy.h"
+ 
+ static int OutputPicture( decoder_t *p_dec )
+@@ -971,6 +972,12 @@ static int OutputPicture( decoder_t *p_dec )
+             if( !p_pic )
+             {
+                 msg_Err( p_dec, "cannot safely copy MVX capture buffer" );
++                /* ECRITICAL alone only disables this decoder. Notify the
++                 * owning input before it can publish an ordinary EOS. */
++                const struct plane_failure *failure =
++                    var_InheritAddress( p_dec, PLANE_FAILURE_VAR );
++                if( failure )
++                    failure->report( failure->input );
+                 gst_buffer_unref( p_buf );
+                 return VLCDEC_ECRITICAL;
+             }
+diff --git a/src/input/input.c b/src/input/input.c
+index 4046420..6bfd09a 100644
+--- a/src/input/input.c
++++ b/src/input/input.c
+@@ -145,11 +145,33 @@ int input_Start( input_thread_t *p_input )
+  *
+  * \param p_input the input thread to stop
+  */
++static void RequestStop( input_thread_t *p_input, bool failed );
++
+ void input_Stop( input_thread_t *p_input )
++{
++    RequestStop( p_input, false );
++}
++
++static void ReportPlaneFailure( void *opaque )
++{
++    RequestStop( opaque, true );
++}
++
++static void RequestStop( input_thread_t *p_input, bool failed )
+ {
+     input_thread_private_t *sys = input_priv(p_input);
+ 
+     vlc_mutex_lock( &sys->lock_control );
++    if( failed )
++    {
++        /* Explicit cancellation and a previously completed item win. */
++        if( sys->is_stopped || sys->ending )
++        {
++            vlc_mutex_unlock( &sys->lock_control );
++            return;
++        }
++        sys->presentation_failed = true;
++    }
+     /* Discard all pending controls */
+     for( size_t i = 0; i < sys->i_control; i++ )
+     {
+@@ -274,6 +296,11 @@ input_thread_t * input_Create( vlc_object_t *p_parent, input_item_t *p_item,
+     priv->i_state = INIT_S;
+     priv->is_running = false;
+     priv->is_stopped = false;
++    priv->presentation_failed = false;
++    priv->ending = false;
++    priv->plane_failure = (struct plane_failure){ ReportPlaneFailure, p_input };
++    var_Create( p_input, PLANE_FAILURE_VAR, VLC_VAR_ADDRESS );
++    var_SetAddress( p_input, PLANE_FAILURE_VAR, &priv->plane_failure );
+     priv->b_recording = false;
+     priv->b_pause_after_buffering = false;
+     priv->rate = 1.f;
+@@ -1424,8 +1451,12 @@ static void End( input_thread_t * p_input )
+ {
+     input_thread_private_t *priv = input_priv(p_input);
+ 
+-    /* We are at the end */
+-    input_ChangeState( p_input, END_S, VLC_TICK_INVALID );
++    /* Publish from the input thread, never from the decoder thread. */
++    vlc_mutex_lock( &priv->lock_control );
++    priv->ending = true;
++    bool failed = priv->presentation_failed;
++    vlc_mutex_unlock( &priv->lock_control );
++    input_ChangeState( p_input, failed ? ERROR_S : END_S, VLC_TICK_INVALID );
+ 
+     /* Stop es out activity */
+     es_out_SetMode( priv->p_es_out, ES_OUT_MODE_NONE );
+diff --git a/src/input/input_internal.h b/src/input/input_internal.h
+index 88b3f3e..e1f22df 100644
+--- a/src/input/input_internal.h
++++ b/src/input/input_internal.h
+@@ -490,6 +490,8 @@ typedef struct
+ } input_control_t;
+ 
+ /** Private input fields */
++#include <vlc_plane_failure.h>
++
+ typedef struct input_thread_private_t
+ {
+     struct input_thread_t input;
+@@ -505,6 +507,9 @@ typedef struct input_thread_private_t
+     int         i_state;
+     bool        is_running;
+     bool        is_stopped;
++    struct plane_failure plane_failure;
++    bool        presentation_failed; /* protected by lock_control until End */
++    bool        ending;
+     bool        b_recording;
+     bool        b_pause_after_buffering; /* Defer pause until after buffering */
+     float       rate;
+diff --git a/src/player/input.c b/src/player/input.c
+index 10b51fa..70e7729 100644
+--- a/src/player/input.c
++++ b/src/player/input.c
+@@ -368,8 +368,12 @@ vlc_player_input_HandleStateEvent(struct vlc_player_input *input,
+             /* input->playing monitor the OPENING_S -> PLAYING_S transition.
+              * If input->playing is false, we have an error at the opening of
+              * the input thread and we won't reach END_S. */
+-            if (!input->playing)
++            /* A failed decoder transfer is terminal even after
++             * PLAYING. No subsequent END_S will arrive for this input. */
++            input_thread_private_t *priv = input_priv(input->thread);
++            if (!input->playing || (priv->ending && priv->presentation_failed))
+             {
++                input->playing = false;
+                 input->stopping_reason = VLC_PLAYER_MEDIA_STOPPING_ERROR;
+                 vlc_player_input_HandleState(input, VLC_PLAYER_STATE_STOPPING,
+                                              VLC_TICK_INVALID);

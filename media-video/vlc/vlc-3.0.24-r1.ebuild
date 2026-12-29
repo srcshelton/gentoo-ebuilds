@@ -259,6 +259,7 @@ src_prepare() {
 		"${FILESDIR}"/${P}-gst-drain.patch
 		"${FILESDIR}"/${P}-gst-plane-copy.patch
 		"${FILESDIR}"/${P}-mvx-copy.patch
+		"${FILESDIR}"/${P}-mvx-error.patch
 	)
 	PATCHES+=(
 		"${FILESDIR}"/${P}-vout-drain.patch
@@ -268,6 +269,7 @@ src_prepare() {
 
 	default
 	if use gstreamer; then
+		cp "${FILESDIR}"/vlc_plane_failure.h include/ || die
 		cp "${FILESDIR}"/mvx_{copy,pool}.h modules/codec/gstreamer/ || die
 	fi
 
