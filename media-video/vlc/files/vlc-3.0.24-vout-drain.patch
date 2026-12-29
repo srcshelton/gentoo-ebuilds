@@ -1,0 +1,96 @@
+vout: keep a prefetched or in-flight picture pending through display
+
+The decoder FIFO may already be empty while the output thread holds
+the last picture for its presentation deadline. Reporting EOF then
+lets input teardown discard it. Announce the handoff before popping
+the FIFO and check that state after peeking the FIFO on the input side.
+The picture pointers stay local to the output thread. Do not wait for
+a refresh of an old picture, or override the normal late-drop policy.
+
+diff --git a/src/video_output/video_output.c b/src/video_output/video_output.c
+index cd06e80..cf4bff4 100644
+--- a/src/video_output/video_output.c
++++ b/src/video_output/video_output.c
+@@ -139,6 +139,7 @@ static vout_thread_t *VoutCreate(vlc_object_t *object,
+     vout_control_PushVoid(&vout->p->control, VOUT_CONTROL_INIT);
+ 
+     vout_statistic_Init(&vout->p->statistic);
++    atomic_init(&vout->p->picture_pending, false);
+ 
+     vout_snapshot_Init(&vout->p->snapshot);
+ 
+@@ -340,7 +341,9 @@ bool vout_IsEmpty(vout_thread_t *vout)
+     if (picture)
+         picture_Release(picture);
+ 
+-    return !picture;
++    /* Check the FIFO first. The output thread publishes its claim
++     * before removing a picture under the FIFO lock. */
++    return !picture && !atomic_load(&vout->p->picture_pending);
+ }
+ 
+ void vout_NextPicture(vout_thread_t *vout, vlc_tick_t *duration)
+@@ -859,6 +862,7 @@ static int ThreadDisplayPreparePicture(vout_thread_t *vout, bool reuse, bool fra
+         if (reuse && vout->p->displayed.decoded) {
+             decoded = picture_Hold(vout->p->displayed.decoded);
+         } else {
++            atomic_store(&vout->p->picture_pending, true);
+             decoded = picture_fifo_Pop(vout->p->decoder_fifo);
+             if (decoded) {
+                 if (is_late_dropped && !decoded->b_force) {
+@@ -1182,7 +1186,7 @@ static int ThreadDisplayRenderPicture(vout_thread_t *vout, bool is_forced)
+     return VLC_SUCCESS;
+ }
+ 
+-static int ThreadDisplayPicture(vout_thread_t *vout, vlc_tick_t *deadline)
++static int ThreadDisplayPictureImpl(vout_thread_t *vout, vlc_tick_t *deadline)
+ {
+     bool frame_by_frame = !deadline;
+     bool paused = vout->p->pause.is_on;
+@@ -1245,12 +1249,26 @@ static int ThreadDisplayPicture(vout_thread_t *vout, vlc_tick_t *deadline)
+     if (!vout->p->displayed.current)
+         return VLC_EGENERIC;
+ 
++    /* A refresh of an already displayed picture need not delay EOF. */
++    if (force_refresh && !first && !vout->p->displayed.next)
++        atomic_store(&vout->p->picture_pending, false);
++
+     /* display the picture immediately */
+     bool is_forced = frame_by_frame || force_refresh || vout->p->displayed.current->b_force;
+     int ret = ThreadDisplayRenderPicture(vout, is_forced);
+     return force_refresh ? VLC_EGENERIC : ret;
+ }
+ 
++static int ThreadDisplayPicture(vout_thread_t *vout, vlc_tick_t *deadline)
++{
++    int ret = ThreadDisplayPictureImpl(vout, deadline);
++
++    /* The current presentation attempt has returned, or no picture was
++     * ready. Keep draining while a prefetched picture awaits its turn. */
++    atomic_store(&vout->p->picture_pending, vout->p->displayed.next != NULL);
++    return ret;
++}
++
+ static void ThreadDisplaySubpicture(vout_thread_t *vout,
+                                     subpicture_t *subpicture)
+ {
+@@ -1336,6 +1354,7 @@ static void ThreadFlush(vout_thread_t *vout, bool below, vlc_tick_t date)
+     }
+ 
+     picture_fifo_Flush(vout->p->decoder_fifo, date, below);
++    atomic_store(&vout->p->picture_pending, false);
+     vout_FilterFlush(vout->p->display.vd);
+ }
+ 
+diff --git a/src/video_output/vout_internal.h b/src/video_output/vout_internal.h
+index 6232df1..5fd792f 100644
+--- a/src/video_output/vout_internal.h
++++ b/src/video_output/vout_internal.h
+@@ -135,6 +135,7 @@ struct vout_thread_sys_t
+     picture_pool_t  *display_pool;
+     picture_pool_t  *decoder_pool;
+     picture_fifo_t  *decoder_fifo;
++    atomic_bool      picture_pending;
+     vout_chrono_t   render;           /**< picture render time estimator */
+ };
+ 

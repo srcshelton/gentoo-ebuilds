@@ -1,0 +1,317 @@
+avcodec/v4l2: distinguish MVX source changes from terminal drain
+
+Handle the initial prequeued source event even without a readable frame.
+Drain old pictures before changing their format. Only restart in place
+with a compatible allocation and no explicit STOP outstanding. After a
+CAPTURE stream cycle, reissue any interrupted EOF request. Wait for LAST
+and all submitted OUTPUT buffers, and report stalls as errors.
+
+Based on the Raspberry Pi SoC decoder in Gentoo's FFmpeg patchset.
+The initial acknowledgement case follows Lab O6's 9dbf5c1c2 MMAP and
+split DMA-BUF observations. See the stateful decoder specification:
+https://docs.kernel.org/userspace-api/media/v4l/dev-decoder.html
+
+diff --git a/libavcodec/v4l2_context.c b/libavcodec/v4l2_context.c
+index dd7a2e2..79f2c19 100644
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -28,6 +28,7 @@
+ #include <fcntl.h>
+ #include <poll.h>
+ #include "libavutil/mem.h"
++#include "libavutil/time.h"
+ #include "libavutil/avassert.h"
+ #include "libavutil/pixdesc.h"
+ #include "libavutil/imgutils.h"
+@@ -258,8 +259,10 @@ static unsigned int capture_minimum(const V4L2Context *ctx)
+ static int ctx_resolution_changed(const V4L2Context *ctx, const struct v4l2_format *fmt2)
+ {
+     const struct v4l2_format *fmt1 = &ctx->format;
++    const unsigned int minimum = capture_minimum(ctx);
+     int ret = !ctx_buffers_alloced(ctx) || layout_changed(fmt1, fmt2) ||
+-              capture_minimum(ctx) > ctx->num_buffers;
++              minimum > ctx->num_buffers ||
++              (!minimum && (ctx_to_m2mctx(ctx)->quirks & FF_V4L2_QUIRK_CIX_MVX));
+ 
+     if (ret)
+         av_log(logger(ctx), AV_LOG_DEBUG, "V4L2 %s changed: alloc=%d (%dx%d) -> (%dx%d)\n",
+@@ -403,6 +406,7 @@ static int do_source_change(V4L2m2mContext * const s)
+     int ret;
+     int reinit;
+     struct v4l2_format cap_fmt = s->capture.format;
++    const struct v4l2_rect old_crop = s->capture.selection;
+ 
+     s->capture.done = 0;
+ 
+@@ -414,7 +418,10 @@ static int do_source_change(V4L2m2mContext * const s)
+     get_default_selection(&s->capture, &s->capture.selection);
+ 
+     reinit = ctx_resolution_changed(&s->capture, &cap_fmt);
+-    if (s->quirks & (FF_V4L2_QUIRK_REINIT_ALWAYS | FF_V4L2_QUIRK_CIX_MVX))
++    if ((s->quirks & FF_V4L2_QUIRK_REINIT_ALWAYS) ||
++        ((s->quirks & FF_V4L2_QUIRK_CIX_MVX) &&
++         (old_crop.width != s->capture.selection.width ||
++          old_crop.height != s->capture.selection.height)))
+         reinit = 1;
+ 
+     s->capture.format = cap_fmt;
+@@ -438,10 +445,26 @@ static int do_source_change(V4L2m2mContext * const s)
+            s->capture.selection.width, s->capture.selection.height,
+            s->capture.selection.left, s->capture.selection.top, reinit);
+ 
++    /* G_FMT alone leaves MVX waiting even for identical geometry. START
++     * acknowledges reusable buffers, but is illegal during explicit drain. */
++    if ((s->quirks & FF_V4L2_QUIRK_CIX_MVX) && !reinit &&
++        s->capture.streamon && !s->mvx_stop_sent) {
++        struct v4l2_decoder_cmd cmd = { .cmd = V4L2_DEC_CMD_START };
++        if (ioctl(s->fd, VIDIOC_DECODER_CMD, &cmd) < 0)
++            return AVERROR(errno);
++        s->capture.flag_last = 0;
++        return 1;
++    }
++
+     ret = ff_v4l2_context_set_status(&s->capture, VIDIOC_STREAMOFF);
+     if (ret < 0)
+         return ret;
+-    s->draining = 0;
++    /* STREAMOFF aborts a STOP in flight. Retain input EOF and issue a
++     * fresh STOP only after successful CAPTURE setup. */
++    if (s->quirks & FF_V4L2_QUIRK_CIX_MVX)
++        s->mvx_stop_sent = 0;
++    else
++        s->draining = 0;
+ 
+     if (!reinit) {
+         /* Buffers are OK so just stream off to ack */
+@@ -495,7 +518,7 @@ static int v4l2_stop_decode(V4L2Context *ctx)
+     ret = ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_DECODER_CMD, &cmd);
+     if (ret) {
+         /* DECODER_CMD is optional */
+-        if (errno == ENOTTY)
++        if (errno == ENOTTY && !(ctx_to_m2mctx(ctx)->quirks & FF_V4L2_QUIRK_CIX_MVX))
+             return ff_v4l2_context_set_status(ctx, VIDIOC_STREAMOFF);
+         else
+             return AVERROR(errno);
+@@ -591,6 +614,18 @@ dq_buf(V4L2Context * const ctx, V4L2Buffer ** const ppavbuf)
+     av_buffer_unref(&avbuf->ref_buf);
+ 
+     if (V4L2_TYPE_IS_CAPTURE(ctx->type)) {
++        /* MVX stateful decode: only LAST ends a sequence. An empty
++         * buffer has no picture, even if the driver also set ERROR. */
++        if ((m->quirks & FF_V4L2_QUIRK_CIX_MVX) &&
++            ctx->av_codec_id == AV_CODEC_ID_RAWVIDEO &&
++            !(is_mp ? buf.m.planes[0].bytesused : buf.bytesused)) {
++            int ret;
++            ctx->flag_last = !!(buf.flags & V4L2_BUF_FLAG_LAST);
++            avbuf->buf.flags = 0;
++            avbuf->buf.timestamp = (struct timeval){0};
++            ret = ff_v4l2_buffer_enqueue(avbuf);
++            return ret < 0 ? ret : AVERROR(EAGAIN);
++        }
+         // Zero length cap buffer return == EOS unless marked as error
+         if ((buf.flags & V4L2_BUF_FLAG_ERROR) == 0 &&
+             (is_mp ? buf.m.planes[0].bytesused : buf.bytesused) == 0) {
+@@ -1133,6 +1168,11 @@ int ff_v4l2_context_enqueue_packet(V4L2Context* ctx, const AVPacket* pkt,
+     int64_t track_ts;
+ 
+     if (!pkt->size) {
++        if (s->quirks & FF_V4L2_QUIRK_CIX_MVX) {
++            /* STOP can silently do nothing before both STREAMONs. */
++            s->draining = 1;
++            return 0;
++        }
+         ret = v4l2_stop_decode(ctx);
+         // Log but otherwise ignore stop failure
+         if (ret)
+@@ -1157,6 +1197,107 @@ int ff_v4l2_context_enqueue_packet(V4L2Context* ctx, const AVPacket* pkt,
+     return ff_v4l2_buffer_enqueue(avbuf);
+ }
+ 
++/* OUTPUT starts first. A source change on a running stream drains the
++ * old pictures through LAST before G_FMT can replace their description.
++ * The initial event (including prequeued CAPTURE after seek) has no old
++ * pictures. EOS events are advisory only. */
++static int mvx_dequeue(V4L2m2mContext *s, V4L2Buffer **buf, int timeout)
++{
++    V4L2Context *cap = &s->capture;
++    const int64_t deadline = av_gettime_relative() + 3000000;
++    int event_ready = 0;
++
++    for (int i = 0; i < 256; i++) {
++        struct pollfd pfd = { .fd = s->fd, .events = POLLPRI };
++        int wait, ret;
++
++        if (cap->done)
++            return AVERROR_EOF;
++
++        /* Check for a racing source event before classifying LAST or
++         * issuing STOP. The device is opened O_NONBLOCK. */
++        if (!s->mvx_source_pending &&
++            (event_ready || cap->flag_last || (s->draining && !s->mvx_stop_sent))) {
++            struct v4l2_event ev = { 0 };
++            event_ready = 0;
++            if (ioctl(s->fd, VIDIOC_DQEVENT, &ev) == 0) {
++                if (ev.type != V4L2_EVENT_SOURCE_CHANGE)
++                    continue;
++                s->mvx_source_pending = 1;
++            } else if (errno == EINTR) {
++                event_ready = 1;
++                continue;
++            } else if (errno != EAGAIN && errno != ENOENT) {
++                return AVERROR(errno);
++            }
++        }
++
++        if (s->mvx_source_pending &&
++            (!cap->streamon || cap->flag_last ||
++             (!s->mvx_configured && !s->running && !s->mvx_stop_sent))) {
++            ret = do_source_change(s);
++            if (ret < 0)
++                return ret;
++            s->mvx_configured = 1;
++            s->mvx_source_pending = 0;
++            continue;
++        }
++
++        if (cap->flag_last && !dq_ok(&s->output))
++            return AVERROR_EOF;
++        if (s->draining && !s->mvx_stop_sent && !s->mvx_source_pending &&
++            !cap->flag_last && cap->streamon && s->output.streamon) {
++            ret = v4l2_stop_decode(&s->output);
++            if (ret < 0)
++                return ret;
++            s->mvx_stop_sent = 1;
++        }
++
++        if (s->mvx_source_pending)
++            pfd.events = 0;
++        if (!cap->flag_last && dq_ok(cap))
++            pfd.events |= POLLIN | POLLRDNORM;
++        if ((s->draining || cap->flag_last || timeout < 0) && dq_ok(&s->output))
++            pfd.events |= POLLOUT | POLLWRNORM;
++
++        wait = (deadline - av_gettime_relative()) / 1000;
++        if (wait <= 0)
++            return AVERROR(ETIMEDOUT);
++        if (!s->draining && !cap->flag_last && !s->mvx_source_pending && timeout >= 0)
++            wait = FFMIN(wait, timeout);
++        ret = poll(&pfd, 1, wait);
++        if (ret < 0) {
++            if (errno == EINTR)
++                continue;
++            return AVERROR(errno);
++        }
++        if (!ret)
++            return s->draining || cap->flag_last || s->mvx_source_pending || timeout < 0 ?
++                   AVERROR(ETIMEDOUT) : AVERROR(EAGAIN);
++
++        if (pfd.revents & POLLPRI) {
++            event_ready = 1;
++            continue;
++        }
++        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))
++            return AVERROR(EIO);
++        if (pfd.revents & (POLLIN | POLLRDNORM)) {
++            ret = dq_buf(cap, buf);
++            if (ret != AVERROR(EAGAIN))
++                return ret;
++        }
++        if (pfd.revents & (POLLOUT | POLLWRNORM)) {
++            V4L2Buffer *out;
++            if (!s->draining && !cap->flag_last && !s->mvx_source_pending)
++                return AVERROR(EAGAIN);
++            ret = dq_buf(&s->output, &out);
++            if (ret < 0 && ret != AVERROR(EAGAIN))
++                return ret;
++        }
++    }
++    return AVERROR(ETIMEDOUT);
++}
++
+ int ff_v4l2_context_dequeue_frame(V4L2Context* ctx, AVFrame* frame, int timeout)
+ {
+     V4L2m2mContext *s = ctx_to_m2mctx(ctx);
+@@ -1165,7 +1306,16 @@ int ff_v4l2_context_dequeue_frame(V4L2Context* ctx, AVFrame* frame, int timeout)
+     int rv;
+ 
+     do {
+-        if ((rv = get_qbuf(ctx, &avbuf, timeout)) != 0)
++        if (s->quirks & FF_V4L2_QUIRK_CIX_MVX) {
++            rv = mvx_dequeue(s, &avbuf, timeout);
++            if (rv == AVERROR(EAGAIN) && s->draining)
++                rv = AVERROR(ETIMEDOUT);
++            if (rv && rv != AVERROR(EAGAIN))
++                ctx->done = 1;
++        } else {
++            rv = get_qbuf(ctx, &avbuf, timeout);
++        }
++        if (rv)
+             return rv;
+         if ((rv = ff_v4l2_buffer_buf_to_avframe(frame, avbuf)) != 0)
+             return rv;
+diff --git a/libavcodec/v4l2_m2m.h b/libavcodec/v4l2_m2m.h
+index 842168e..df4e552 100644
+--- a/libavcodec/v4l2_m2m.h
++++ b/libavcodec/v4l2_m2m.h
+@@ -84,6 +84,10 @@ typedef struct V4L2m2mContext {
+ 
+     /* null frame/packet received */
+     int draining;
++    /* MVX: input EOF, STOP accepted and a source boundary are independent. */
++    int mvx_stop_sent;
++    int mvx_source_pending;
++    int mvx_configured;
+     int running;
+     AVPacket buf_pkt;
+ 
+diff --git a/libavcodec/v4l2_m2m_dec.c b/libavcodec/v4l2_m2m_dec.c
+index 204c1b3..8106cb8 100644
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -480,6 +480,15 @@ static int try_enqueue_src(AVCodecContext * const avctx, V4L2m2mContext * const
+ {
+     int ret;
+ 
++    if (s->quirks & FF_V4L2_QUIRK_CIX_MVX) {
++        if (s->capture.done)
++            return AVERROR_EOF;
++        if (s->draining)
++            return NQ_DRAINING;
++        if (s->capture.flag_last || s->mvx_source_pending)
++            return NQ_NONE;
++    }
++
+     // If we don't already have a coded packet - get a new one
+     // We will already have a coded pkt if the output Q was full last time we
+     // tried to Q it
+@@ -681,7 +690,7 @@ static int v4l2_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+             dst_rv = ff_v4l2_context_dequeue_frame(&s->capture, frame, t);
+ 
+             // Failure due to no buffer in Q?
+-            if (dst_rv == AVERROR(ENOSPC)) {
++            if (dst_rv == AVERROR(ENOSPC) && !(s->quirks & FF_V4L2_QUIRK_CIX_MVX)) {
+                 // Wait & retry
+                 if ((dst_rv = qbuf_wait(avctx, &s->capture)) == 0) {
+                     dst_rv = ff_v4l2_context_dequeue_frame(&s->capture, frame, t);
+@@ -696,6 +705,11 @@ static int v4l2_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+                 }
+             }
+ 
++            /* Return the frame (including a nonempty LAST) or error
++             * before another enqueue can obscure it. */
++            if ((s->quirks & FF_V4L2_QUIRK_CIX_MVX) && dst_rv != AVERROR(EAGAIN))
++                break;
++
+             if (dst_rv == AVERROR(EAGAIN) && src_rv == NQ_DRAINING) {
+                 av_log(avctx, AV_LOG_WARNING, "Timeout in drain - assume EOF");
+                 dst_rv = AVERROR_EOF;
+@@ -1440,6 +1454,9 @@ static void v4l2_decode_flush(AVCodecContext *avctx)
+     // clear status vars
+     s->running = 0;
+     s->draining = 0;
++    s->mvx_source_pending = 0;
++    s->mvx_configured = 0;
++    s->mvx_stop_sent = 0;
+     output->done = 0;
+     capture->done = 0;
+ 

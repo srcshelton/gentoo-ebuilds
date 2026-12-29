@@ -1,0 +1,80 @@
+From 41348389b8517a28a3478ad8e6efeb93ae6ff20e Mon Sep 17 00:00:00 2001
+From: Robert Gonciarz <gonciarz@gmail.com>
+Date: Mon, 21 Dec 2026 15:39:06 +0100
+Subject: [PATCH] util/u_queue: let each thread lower its own priority
+
+util_queue_create_thread() sets SCHED_BATCH on a new queue thread from
+the creating thread, with pthread_setschedparam() on the new thread's
+ID. Seccomp sandboxes that allow scheduler calls only on the calling
+thread refuse this. Chromium's GPU process is one: its policy allows
+sched_setscheduler() only with pid 0 or the caller's own tid, so the
+process is killed with SIGSYS whenever a queue starts after its sandbox,
+for example the disk cache queue that disk_cache_set_callbacks() starts
+when ANGLE sets EGL_ANDROID_blob_cache.
+
+Set the policy in util_queue_thread_func() instead, next to the nice
+value the thread already sets there: sched_setscheduler(0, ...) and
+setpriority(PRIO_PROCESS, 0, ...), where 0 means the calling thread on
+Linux. A normal process ends up with the same threads, SCHED_BATCH and
+nice 19. setpriority() also moves from the thread's tid to 0, because
+the same sandbox allows only 0 or the process id there.
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47687
+
+diff --git a/src/util/u_queue.c b/src/util/u_queue.c
+index 90a62a9..97a0b73 100644
+--- a/src/util/u_queue.c
++++ b/src/util/u_queue.c
+@@ -39,6 +39,7 @@
+ #include <sys/time.h>
+ #include <sys/resource.h>
+ #include <sys/syscall.h>
++#include <sched.h>
+ #endif
+ 
+ 
+@@ -257,8 +258,23 @@ util_queue_thread_func(void *input)
+ 
+ #if defined(__linux__)
+    if (queue->flags & UTIL_QUEUE_INIT_USE_MINIMUM_PRIORITY) {
++      /* The thread lowers its own priority: who = 0 and pid = 0 mean the
++       * calling thread on Linux. Setting another thread's policy from the
++       * creating thread is refused by seccomp sandboxes that allow scheduler
++       * calls only on the caller itself (Chromium's GPU process).
++       */
+       /* The nice() function can only set a maximum of 19. */
+-      setpriority(PRIO_PROCESS, syscall(SYS_gettid), 19);
++      setpriority(PRIO_PROCESS, 0, 19);
++#if defined(SCHED_BATCH)
++      /* SCHED_BATCH gives the scheduler a hint that this is a latency
++       * insensitive thread.
++       *
++       * Note that Linux only allows decreasing the priority. The original
++       * priority can't be restored.
++       */
++      struct sched_param sched_param = {0};
++      sched_setscheduler(0, SCHED_BATCH, &sched_param);
++#endif
+    }
+ #endif
+ 
+@@ -343,20 +359,6 @@ util_queue_create_thread(struct util_queue *queue, unsigned index)
+       return false;
+    }
+ 
+-   if (queue->flags & UTIL_QUEUE_INIT_USE_MINIMUM_PRIORITY) {
+-#if defined(__linux__) && defined(SCHED_BATCH)
+-      struct sched_param sched_param = {0};
+-
+-      /* The nice() function can only set a maximum of 19.
+-       * SCHED_BATCH gives the scheduler a hint that this is a latency
+-       * insensitive thread.
+-       *
+-       * Note that Linux only allows decreasing the priority. The original
+-       * priority can't be restored.
+-       */
+-      pthread_setschedparam(queue->threads[index], SCHED_BATCH, &sched_param);
+-#endif
+-   }
+    return true;
+ }
+ 

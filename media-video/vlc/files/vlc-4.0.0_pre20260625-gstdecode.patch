@@ -1,0 +1,105 @@
+gstdecode: bound decoder queries by sink caps and handle P010 and mixed video
+
+Keep VLC 4's existing allocation and caps callbacks. Intersect filters
+with the sink template, including its memory features, and let the
+sink answer ACCEPT_CAPS before decodebin links its output.
+
+Based on Robert Gonciarz’s VLC patches (under the VLC source licence):
+https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb293e839ca621c967/patches/media-video/vlc
+
+diff --git a/modules/codec/gstreamer/fourcc.c b/modules/codec/gstreamer/fourcc.c
+index b3ef27d..ad2f108 100644
+--- a/modules/codec/gstreamer/fourcc.c
++++ b/modules/codec/gstreamer/fourcc.c
+@@ -67,6 +67,7 @@ static const gst_vlc_rawvideo_fourcc raw_video_fmts[] =
+     { "I444_16LE", VLC_CODEC_I444_16L },
+     { "I444_9BE", VLC_CODEC_I444_9B },
+     { "I444_9LE", VLC_CODEC_I444_9L },
++    { "P010_10LE", VLC_CODEC_P010 },
+ };
+ 
+ static int compare_func( const void* key, const void* ent )
+diff --git a/modules/codec/gstreamer/gstdecode.c b/modules/codec/gstreamer/gstdecode.c
+index 49cdb2d..421d05c 100644
+--- a/modules/codec/gstreamer/gstdecode.c
++++ b/modules/codec/gstreamer/gstdecode.c
+@@ -200,6 +200,7 @@ static gboolean autoplug_query_cb( GstElement *p_bin, GstPad *p_pad,
+     {
+         switch( GST_QUERY_TYPE ( p_query ) ){
+         case GST_QUERY_CAPS:
++        case GST_QUERY_ACCEPT_CAPS:
+             return gst_vlc_video_sink_query_caps( p_query );
+         case GST_QUERY_ALLOCATION: {
+             GstBaseSink *p_bsink = GST_BASE_SINK_CAST( p_sys->p_decode_out );
+@@ -920,8 +921,10 @@ static int DecodeBlock( decoder_t *p_dec, block_t *p_block )
+         }
+ 
+         if( p_pic != NULL )
+-            p_pic->b_progressive = ( p_sys->vinfo.interlace_mode ==
+-                                     GST_VIDEO_INTERLACE_MODE_PROGRESSIVE );
++            p_pic->b_progressive =
++                p_sys->vinfo.interlace_mode == GST_VIDEO_INTERLACE_MODE_PROGRESSIVE ||
++                ( p_sys->vinfo.interlace_mode == GST_VIDEO_INTERLACE_MODE_MIXED &&
++                  !GST_BUFFER_FLAG_IS_SET( p_buf, GST_VIDEO_BUFFER_FLAG_INTERLACED ) );
+ 
+         if( likely( GST_BUFFER_PTS_IS_VALID( p_buf ) ) )
+             p_pic->date = gst_util_uint64_scale(
+diff --git a/modules/codec/gstreamer/gstvlcvideosink.c b/modules/codec/gstreamer/gstvlcvideosink.c
+index ec847ba..503a51c 100644
+--- a/modules/codec/gstreamer/gstvlcvideosink.c
++++ b/modules/codec/gstreamer/gstvlcvideosink.c
+@@ -270,14 +270,24 @@ invalid_caps:
+ gboolean gst_vlc_video_sink_query_caps( GstQuery *p_query )
+ {
+     GstCaps *p_query_caps;
+-    gst_query_parse_caps( p_query, &p_query_caps );
+-
+-    if( p_query_caps == NULL )
+-        return FALSE;
++    const gboolean accept = GST_QUERY_TYPE( p_query ) == GST_QUERY_ACCEPT_CAPS;
++    if( accept )
++        gst_query_parse_accept_caps( p_query, &p_query_caps );
++    else
++        gst_query_parse_caps( p_query, &p_query_caps );
++
++    /* A decoder can query before linking, with no filter or with a
++     * choice of memory types. Only offer what our sink pad accepts. */
++    GstCaps *p_caps = gst_static_pad_template_get_caps( &sink_template );
++    if( p_query_caps != NULL )
++    {
++        GstCaps *p_common = gst_caps_intersect_full( p_query_caps, p_caps,
++                                                    GST_CAPS_INTERSECT_FIRST );
++        gst_caps_unref( p_caps );
++        p_caps = p_common;
++    }
+ 
+-    /* gst_caps_normalize takes ownership of the cap  */
+-    gst_caps_ref( p_query_caps );
+-    GstCaps *p_normalized = gst_caps_normalize( p_query_caps );
++    GstCaps *p_normalized = gst_caps_normalize( p_caps );
+     p_normalized = gst_caps_make_writable( p_normalized );
+ 
+     guint i = 0;
+@@ -297,7 +307,11 @@ gboolean gst_vlc_video_sink_query_caps( GstQuery *p_query )
+         }
+     }
+ 
+-    gst_query_set_caps_result( p_query, p_normalized );
++    if( accept )
++        gst_query_set_accept_caps_result( p_query, !gst_caps_is_empty( p_normalized ) );
++    else
++        gst_query_set_caps_result( p_query, p_normalized );
++    gst_caps_unref( p_normalized );
+ 
+     return TRUE;
+ }
+@@ -305,7 +319,8 @@ gboolean gst_vlc_video_sink_query_caps( GstQuery *p_query )
+ static gboolean gst_vlc_video_sink_query( GstBaseSink *p_bsink,
+         GstQuery *p_query )
+ {
+-    if( GST_QUERY_TYPE( p_query ) == GST_QUERY_CAPS )
++    if( GST_QUERY_TYPE( p_query ) == GST_QUERY_CAPS ||
++        GST_QUERY_TYPE( p_query ) == GST_QUERY_ACCEPT_CAPS )
+     {
+         return gst_vlc_video_sink_query_caps( p_query );
+     }

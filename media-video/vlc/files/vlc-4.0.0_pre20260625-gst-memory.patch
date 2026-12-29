@@ -1,0 +1,244 @@
+gstdecode: respect the NV12 EGL importer's single-object layout
+
+The GL interop uses the same fd for both planes, requires GstVideoMeta
+and supplies offsets directly to EGL. Use the existing raw video mapping
+for ordinary mappable buffers that do not meet this contract. Keep the
+format in each opaque picture context so that later conversions never
+borrow mutable decoder state. Release pictures on mapping failures.
+
+diff --git a/modules/codec/gstreamer/gst_mem.h b/modules/codec/gstreamer/gst_mem.h
+index af075fc..b145ca7 100644
+--- a/modules/codec/gstreamer/gst_mem.h
++++ b/modules/codec/gstreamer/gst_mem.h
+@@ -32,7 +32,7 @@ struct gst_mem_pic_context
+ {
+     picture_context_t s;
+     GstBuffer *p_buf;
+-    GstVideoInfo *p_vinfo;
++    GstVideoInfo vinfo; /* A picture may outlive the decoder or its caps. */
+ };
+ 
+ #endif
+diff --git a/modules/codec/gstreamer/gstdecode.c b/modules/codec/gstreamer/gstdecode.c
+index b9b6533..61ad54e 100644
+--- a/modules/codec/gstreamer/gstdecode.c
++++ b/modules/codec/gstreamer/gstdecode.c
+@@ -27,6 +27,7 @@
+ # include "config.h"
+ #endif
+ 
++#include <stdlib.h>
+ #include <vlc_common.h>
+ #include <vlc_threads.h>
+ #include <vlc_plugin.h>
+@@ -881,6 +882,56 @@ static int DecodeBlock( decoder_t *p_dec, block_t *p_block )
+     return OutputPicture( p_dec );
+ }
+ 
++/* interop_gst_mem imports both NV12 planes from the first fd and
++ * addresses them using GstVideoMeta offsets relative to that fd.
++ * Other negotiated raw layouts need GstVideoFrame mapping instead. */
++static bool CheckNV12( GstBuffer *buf, const GstVideoInfo *info, bool *can_import )
++{
++    const GstVideoMeta *meta = gst_buffer_get_video_meta( buf );
++    *can_import = false;
++    if( !meta )
++        return gst_buffer_get_size( buf ) >= info->size;
++    if( meta->format != GST_VIDEO_FORMAT_NV12 || meta->n_planes != 2 ||
++        meta->width < (guint)info->width || meta->height < (guint)info->height )
++        return false;
++
++    gsize start = 0, end = 0;
++    bool single = gst_buffer_n_memory( buf ) == 1 &&
++                  gst_buffer_peek_memory( buf, 0 )->offset == 0;
++    for( unsigned i = 0; i < 2; i++ )
++    {
++        const gsize rows = GST_VIDEO_INFO_COMP_HEIGHT( info, i );
++        const gsize bytes = (gsize)GST_VIDEO_INFO_COMP_WIDTH( info, i ) *
++                            GST_VIDEO_INFO_COMP_PSTRIDE( info, i );
++        const gsize stride = llabs( (long long)meta->stride[i] );
++        gsize offset = meta->offset[i];
++        if( !rows || !bytes || stride < bytes || (rows - 1) > (G_MAXSIZE - bytes) / stride )
++            return false;
++        const gsize span = (rows - 1) * stride;
++        if( meta->stride[i] < 0 )
++        {
++            if( offset < span )
++                return false;
++            offset -= span;
++            single = false;
++        }
++        guint index, length;
++        gsize skip;
++        if( offset > G_MAXSIZE - span - bytes ||
++            !gst_buffer_find_memory( buf, offset, span + bytes, &index, &length, &skip ) ||
++            length != 1 )
++            return false;
++        if( i && offset < end && start < offset + span + bytes )
++            return false;
++        start = offset;
++        end = offset + span + bytes;
++        if( offset > G_MAXINT )
++            single = false;
++    }
++    *can_import = single;
++    return true;
++}
++
+ static int OutputPicture( decoder_t *p_dec )
+ {
+     decoder_sys_t *p_sys = p_dec->p_sys;
+@@ -894,6 +945,20 @@ static int OutputPicture( decoder_t *p_dec )
+         p_mem = gst_buffer_peek_memory( p_buf, 0 );
+ 
+         bool b_copy_picture = true;
++        bool can_import = false;
++
++        /* Allocation may change without a caps change. Restore the raw
++         * chroma before falling back from a previous opaque picture. */
++        if( p_dec->fmt_out.video.i_chroma == VLC_CODEC_GST_MEM_OPAQUE )
++            p_dec->fmt_out.video.i_chroma = p_dec->fmt_out.i_codec = VLC_CODEC_NV12;
++
++        if( p_mem && gst_is_dmabuf_memory( p_mem ) &&
++            p_dec->fmt_out.video.i_chroma == VLC_CODEC_NV12 &&
++            !CheckNV12( p_buf, &p_sys->vinfo, &can_import ) )
++        {
++            gst_buffer_unref( p_buf );
++            return VLCDEC_ECRITICAL;
++        }
+ 
+         if( p_mem &&
+             GST_IS_VLC_PICTURE_PLANE_ALLOCATOR( p_mem->allocator ))
+@@ -901,56 +966,44 @@ static int OutputPicture( decoder_t *p_dec )
+             b_copy_picture = false;
+             p_pic = picture_Hold(( (GstVlcPicturePlane*) p_mem )->p_pic );
+         }
+-        else if( p_mem && gst_is_dmabuf_memory(p_mem) )
++        else if( can_import )
+         {
+             b_copy_picture = false;
++            p_dec->fmt_out.video.i_chroma = p_dec->fmt_out.i_codec =
++                VLC_CODEC_GST_MEM_OPAQUE;
+ 
+-            switch( p_dec->fmt_out.video.i_chroma ) {
+-            case VLC_CODEC_NV12:
+-                p_dec->fmt_out.video.i_chroma = p_dec->fmt_out.i_codec =
+-                    VLC_CODEC_GST_MEM_OPAQUE;
+-                break;
+-            case VLC_CODEC_GST_MEM_OPAQUE:
+-                break;
+-            /* fallback */
+-            default:
+-                b_copy_picture = true;
++            /* Get a new picture */
++            if( decoder_UpdateVideoOutput( p_dec, p_sys->vctx ) )
++            {
++                gst_buffer_unref( p_buf );
++                goto done;
++            }
++            p_pic = decoder_NewPicture( p_dec );
++            if( !p_pic )
++            {
++                gst_buffer_unref( p_buf );
++                goto done;
+             }
+ 
+-            if( !b_copy_picture )
++            struct gst_mem_pic_context *pctx = calloc( 1, sizeof( *pctx ) );
++            if( unlikely( pctx == NULL ) )
+             {
+-                /* Get a new picture */
+-                if( decoder_UpdateVideoOutput( p_dec, p_sys->vctx ) )
+-                {
+-                    gst_buffer_unref( p_buf );
+-                    goto done;
+-                }
+-                p_pic = decoder_NewPicture( p_dec );
+-                if( !p_pic )
+-                {
+-                    gst_buffer_unref( p_buf );
+-                    goto done;
+-                }
+-
+-                struct gst_mem_pic_context *pctx = calloc( 1, sizeof( *pctx ) );
+-                if( unlikely( pctx == NULL ) )
+-                {
+-                    gst_buffer_unref( p_buf );
+-                    return VLCDEC_ECRITICAL;
+-                }
+-
+-                pctx->s = ( picture_context_t ) {
+-                    gst_mem_pic_context_Destroy, gst_mem_pic_context_Copy,
+-                    p_sys->vctx,
+-                };
+-                vlc_video_context_Hold( pctx->s.vctx );
+-
+-                pctx->p_buf = p_buf;
+-                gst_buffer_ref( p_buf );
+-
+-                pctx->p_vinfo = &p_sys->vinfo;
+-                p_pic->context = &pctx->s;
++                picture_Release( p_pic );
++                gst_buffer_unref( p_buf );
++                return VLCDEC_ECRITICAL;
+             }
++
++            pctx->s = ( picture_context_t ) {
++                gst_mem_pic_context_Destroy, gst_mem_pic_context_Copy,
++                p_sys->vctx,
++            };
++            vlc_video_context_Hold( pctx->s.vctx );
++
++            pctx->p_buf = p_buf;
++            gst_buffer_ref( p_buf );
++
++            pctx->vinfo = p_sys->vinfo;
++            p_pic->context = &pctx->s;
+         }
+ 
+         if( b_copy_picture )
+@@ -974,10 +1027,15 @@ static int OutputPicture( decoder_t *p_dec )
+                             &p_sys->vinfo, p_buf, GST_MAP_READ ) ) )
+             {
+                 msg_Err( p_dec, "failed to map gst video frame" );
++                picture_Release( p_pic );
+                 gst_buffer_unref( p_buf );
+                 return VLCDEC_ECRITICAL;
+             }
+ 
++            /* GstVideoMeta can describe a larger storage surface. Copy
++             * the negotiated region, not padding outside the picture. */
++            frame.info.width = p_sys->vinfo.width;
++            frame.info.height = p_sys->vinfo.height;
+             gst_CopyPicture( p_pic, &frame );
+             gst_video_frame_unmap( &frame );
+         }
+diff --git a/modules/video_chroma/gst_mem.c b/modules/video_chroma/gst_mem.c
+index a7ae243..e0cdfb4 100644
+--- a/modules/video_chroma/gst_mem.c
++++ b/modules/video_chroma/gst_mem.c
+@@ -45,16 +45,23 @@ static picture_t * Filter(filter_t *p_filter, picture_t *src)
+ 
+     picture_t *dst = filter_NewPicture(p_filter);
+     if (!dst)
++    {
++        picture_Release(src);
+         return NULL;
++    }
+     picture_CopyProperties(dst, src);
+ 
+     GstVideoFrame frame;
+-    if (unlikely(!gst_video_frame_map(&frame, pctx->p_vinfo, p_buf, GST_MAP_READ)))
++    if (unlikely(!gst_video_frame_map(&frame, &pctx->vinfo, p_buf, GST_MAP_READ)))
+     {
+         msg_Err(p_filter, "failed to map gst video frame");
++        picture_Release(dst);
++        picture_Release(src);
+         return NULL;
+     }
+ 
++    frame.info.width = pctx->vinfo.width;
++    frame.info.height = pctx->vinfo.height;
+     gst_CopyPicture(dst, &frame);
+     gst_video_frame_unmap(&frame);
+ 

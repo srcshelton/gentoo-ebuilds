@@ -1,0 +1,284 @@
+avcodec/v4l2: add VP9 encoding and MJPEG decoding and encoding
+
+Register after the existing codecs. Match JPEG-only queues as well as
+MJPEG and check the accepted coded format. Advertise full-range JPEG
+input and respect explicit quality requests. Do not drop the first frame.
+
+Based on Robert Gonciarz’s Orion work (under the FFmpeg source licence):
+https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb293e839ca621c967/patches/media-video/ffmpeg
+
+diff --git a/configure b/configure
+index 962f325..b32974a 100755
+--- a/configure
++++ b/configure
+@@ -3722,6 +3722,9 @@ vp9_vaapi_encoder_select="vaapi_encode"
+ vp9_qsv_encoder_deps="libmfx MFX_CODEC_VP9"
+ vp9_qsv_encoder_select="qsvenc"
+ vp9_v4l2m2m_decoder_deps="v4l2_m2m vp9_v4l2_m2m"
++vp9_v4l2m2m_encoder_deps="v4l2_m2m vp9_v4l2_m2m"
++mjpeg_v4l2m2m_decoder_deps="v4l2_m2m mjpeg_v4l2_m2m"
++mjpeg_v4l2m2m_encoder_deps="v4l2_m2m mjpeg_v4l2_m2m"
+ amf_capture_filter_deps="amf"
+ vvc_qsv_decoder_select="vvc_mp4toannexb_bsf qsvdec"
+ 
+@@ -7584,6 +7587,7 @@ if enabled v4l2_m2m; then
+     check_cc h264_v4l2_m2m linux/videodev2.h "int i = V4L2_PIX_FMT_H264;"
+     check_cc vp8_v4l2_m2m linux/videodev2.h "int i = V4L2_PIX_FMT_VP8;"
+     check_cc vp9_v4l2_m2m linux/videodev2.h "int i = V4L2_PIX_FMT_VP9;"
++    check_cc mjpeg_v4l2_m2m linux/videodev2.h "int i = V4L2_PIX_FMT_MJPEG | V4L2_PIX_FMT_JPEG;"
+     check_cc av1_v4l2_m2m linux/videodev2.h "int i = V4L2_PIX_FMT_AV1;"
+ fi
+ 
+diff --git a/libavcodec/Makefile b/libavcodec/Makefile
+index c2cac2f..1e3a99c 100644
+--- a/libavcodec/Makefile
++++ b/libavcodec/Makefile
+@@ -824,6 +824,9 @@ OBJS-$(CONFIG_VP8_RKMPP_DECODER)       += rkmppdec.o
+ OBJS-$(CONFIG_VP8_VAAPI_ENCODER)       += vaapi_encode_vp8.o
+ OBJS-$(CONFIG_VP8_V4L2M2M_DECODER)     += v4l2_m2m_dec.o
+ OBJS-$(CONFIG_VP8_V4L2M2M_ENCODER)     += v4l2_m2m_enc.o
++OBJS-$(CONFIG_VP9_V4L2M2M_ENCODER)     += v4l2_m2m_enc.o
++OBJS-$(CONFIG_MJPEG_V4L2M2M_ENCODER)   += v4l2_m2m_enc.o
++OBJS-$(CONFIG_MJPEG_V4L2M2M_DECODER)   += v4l2_m2m_dec.o
+ OBJS-$(CONFIG_VP9_DECODER)             += vp9.o vp9data.o vp9dsp.o vp9lpf.o vp9recon.o \
+                                           vp9block.o vp9prob.o vp9mvs.o vpx_rac.o \
+                                           vp9dsp_8bpp.o vp9dsp_10bpp.o vp9dsp_12bpp.o
+diff --git a/libavcodec/allcodecs.c b/libavcodec/allcodecs.c
+index 1542550..d54b5b8 100644
+--- a/libavcodec/allcodecs.c
++++ b/libavcodec/allcodecs.c
+@@ -932,6 +932,11 @@ extern const FFCodec ff_vp9_vaapi_encoder;
+ extern const FFCodec ff_vp9_qsv_encoder;
+ extern const FFCodec ff_vvc_qsv_decoder;
+ 
++// Keep existing software and hardware implementations first.
++extern const FFCodec ff_vp9_v4l2m2m_encoder;
++extern const FFCodec ff_mjpeg_v4l2m2m_encoder;
++extern const FFCodec ff_mjpeg_v4l2m2m_decoder;
++
+ // null codecs
+ extern const FFCodec ff_vnull_decoder;
+ extern const FFCodec ff_vnull_encoder;
+diff --git a/libavcodec/v4l2_context.c b/libavcodec/v4l2_context.c
+index ec595b1..dd7a2e2 100644
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -937,6 +937,7 @@ static int v4l2_get_coded_format(V4L2Context* ctx, uint32_t *p)
+ {
+     struct v4l2_fmtdesc fdesc;
+     uint32_t v4l2_fmt;
++    int jpeg = 0;
+     int ret;
+ 
+     /* translate to a valid v4l2 format */
+@@ -950,9 +951,14 @@ static int v4l2_get_coded_format(V4L2Context* ctx, uint32_t *p)
+ 
+     for (;;) {
+         ret = ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_ENUM_FMT, &fdesc);
+-        if (ret)
+-            return AVERROR(EINVAL);
+-
++        if (ret) {
++            if (errno != EINVAL || !jpeg)
++                return AVERROR(errno);
++            v4l2_fmt = V4L2_PIX_FMT_JPEG;
++            break;
++        }
++        if (ctx->av_codec_id == AV_CODEC_ID_MJPEG && fdesc.pixelformat == V4L2_PIX_FMT_JPEG)
++            jpeg = 1;
+         if (fdesc.pixelformat == v4l2_fmt)
+             break;
+ 
+diff --git a/libavcodec/v4l2_m2m.c b/libavcodec/v4l2_m2m.c
+index 5e08929..0bd5e79 100644
+--- a/libavcodec/v4l2_m2m.c
++++ b/libavcodec/v4l2_m2m.c
+@@ -232,6 +232,18 @@ static av_cold int v4l2_configure_contexts(V4L2m2mContext *s)
+         goto error;
+     }
+ 
++    // Drivers may substitute a different format even after enumeration.
++    if (s->avctx->codec_id == AV_CODEC_ID_MJPEG || s->avctx->codec_id == AV_CODEC_ID_VP9) {
++        const V4L2Context *coded = s->output.av_codec_id == AV_CODEC_ID_RAWVIDEO ?
++                                  &s->capture : &s->output;
++        const uint32_t fmt = ff_v4l2_get_format_pixelformat(&coded->format);
++        if (fmt != ff_v4l2_format_avcodec_to_v4l2(s->avctx->codec_id) &&
++            !(s->avctx->codec_id == AV_CODEC_ID_MJPEG && fmt == V4L2_PIX_FMT_JPEG)) {
++            ret = AVERROR(EINVAL);
++            goto error;
++        }
++    }
++
+     ret = ff_v4l2_context_init(&s->output);
+     if (ret) {
+         av_log(log_ctx, AV_LOG_ERROR, "no v4l2 output context's buffers\n");
+diff --git a/libavcodec/v4l2_m2m.h b/libavcodec/v4l2_m2m.h
+index debce16..842168e 100644
+--- a/libavcodec/v4l2_m2m.h
++++ b/libavcodec/v4l2_m2m.h
+@@ -137,6 +137,7 @@ typedef struct V4L2m2mPriv {
+     int num_output_buffers;
+     int num_capture_buffers;
+     int stride_align;
++    int jpeg_quality;
+     const char * dmabuf_alloc;
+     enum AVPixelFormat pix_fmt;
+ } V4L2m2mPriv;
+diff --git a/libavcodec/v4l2_m2m_dec.c b/libavcodec/v4l2_m2m_dec.c
+index 7c37239..204c1b3 100644
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -1505,3 +1505,4 @@ M2MDEC(vc1 ,  "VC1",   AV_CODEC_ID_VC1,        NULL);
+ M2MDEC(vp8,   "VP8",   AV_CODEC_ID_VP8,        NULL);
+ M2MDEC(vp9,   "VP9",   AV_CODEC_ID_VP9,        NULL);
+ M2MDEC(av1,   "AV1",   AV_CODEC_ID_AV1,        NULL);
++M2MDEC(mjpeg, "MJPEG", AV_CODEC_ID_MJPEG,      NULL);
+diff --git a/libavcodec/v4l2_m2m_enc.c b/libavcodec/v4l2_m2m_enc.c
+index cfad6ed..a1d4732 100644
+--- a/libavcodec/v4l2_m2m_enc.c
++++ b/libavcodec/v4l2_m2m_enc.c
+@@ -207,6 +207,33 @@ static inline void v4l2_subscribe_eos_event(V4L2m2mContext *s)
+                "the v4l2 driver does not support end of stream VIDIOC_SUBSCRIBE_EVENT\n");
+ }
+ 
++static int set_quality_ctrl(V4L2m2mContext *s, uint32_t id, int value)
++{
++    struct v4l2_control ctrl = { .id = id, .value = value };
++
++    if (ioctl(s->fd, VIDIOC_S_CTRL, &ctrl) < 0) {
++        const int err = AVERROR(errno);
++        av_log(s->avctx, AV_LOG_ERROR, "Setting quality control %#x to %d: %s\n",
++               id, value, av_err2str(err));
++        return err;
++    }
++    return ctrl.value == value ? 0 : AVERROR(ERANGE);
++}
++
++static int jpeg_prepare(V4L2m2mContext *s)
++{
++    const AVCodecContext *avctx = s->avctx;
++    const V4L2m2mPriv *priv = avctx->priv_data;
++    int quality = priv->jpeg_quality;
++
++    // Map the native MJPEG quantizer endpoints (2..31) to 100..1.
++    if (!quality && (avctx->flags & AV_CODEC_FLAG_QSCALE)) {
++        const int q = av_clip(avctx->global_quality / FF_QP2LAMBDA, 2, 31);
++        quality = 100 - (q - 2) * 99 / 29;
++    }
++    return quality ? set_quality_ctrl(s, V4L2_CID_JPEG_COMPRESSION_QUALITY, quality) : 0;
++}
++
+ static int v4l2_prepare_encoder(V4L2m2mContext *s)
+ {
+     AVCodecContext *avctx = s->avctx;
+@@ -218,6 +245,9 @@ static int v4l2_prepare_encoder(V4L2m2mContext *s)
+      */
+     v4l2_subscribe_eos_event(s);
+ 
++    if (avctx->codec_id == AV_CODEC_ID_MJPEG)
++        return jpeg_prepare(s);
++
+     ret = v4l2_check_b_frame_support(s);
+     if (ret)
+         return ret;
+@@ -282,11 +312,20 @@ static int v4l2_prepare_encoder(V4L2m2mContext *s)
+         qmax = 127;
+         break;
+     case AV_CODEC_ID_VP9:
+-        qmin_cid = MPEG_CID(VPX_MIN_QP);
+-        qmax_cid = MPEG_CID(VPX_MAX_QP);
+-        qmin = 0;
+-        qmax = 255;
+-        break;
++        // The MVX VPX controls accept 0..63, not the bitstream's 0..255.
++        // Leave unspecified limits at the driver defaults.
++        if (avctx->flags & AV_CODEC_FLAG_QSCALE) {
++            av_log(avctx, AV_LOG_ERROR, "Use qmin/qmax instead of qscale for VP9\n");
++            return AVERROR(EINVAL);
++        }
++        if (avctx->qmax >= 0 && avctx->qmin > avctx->qmax)
++            return AVERROR(EINVAL);
++        if (avctx->qmin >= 0) {
++            ret = set_quality_ctrl(s, MPEG_CID(VPX_MIN_QP), avctx->qmin);
++            if (ret < 0)
++                return ret;
++        }
++        return avctx->qmax < 0 ? 0 : set_quality_ctrl(s, MPEG_CID(VPX_MAX_QP), avctx->qmax);
+     default:
+         return 0;
+     }
+@@ -552,7 +591,8 @@ static int v4l2_receive_packet(AVCodecContext *avctx, AVPacket *avpkt)
+     V4L2Context *const capture = &s->capture;
+     V4L2Context *const output = &s->output;
+     AVFrame *frame = s->frame;
+-    const int strict_drain = s->quirks & FF_V4L2_QUIRK_CIX_MVX;
++    const int strict_drain = (s->quirks & FF_V4L2_QUIRK_CIX_MVX) ||
++                             avctx->codec_id == AV_CODEC_ID_MJPEG || avctx->codec_id == AV_CODEC_ID_VP9;
+     int ret;
+ 
+     av_log(avctx, AV_LOG_TRACE, "<<< %s: qlen out %d cap %d\n", __func__,
+@@ -629,8 +669,11 @@ dequeue:
+         return AVERROR_INVALIDDATA;
+     }
+ 
+-    if (capture->first_buf == 1 && (s->quirks & FF_V4L2_QUIRK_CIX_MVX) &&
+-        !ff_v4l2_mvx_parameter_sets(avctx->codec_id, avpkt->data, avpkt->size))
++    // JPEG and VP9 have no separate stream header on any device.
++    if (capture->first_buf == 1 &&
++        (avctx->codec_id == AV_CODEC_ID_MJPEG || avctx->codec_id == AV_CODEC_ID_VP9 ||
++         ((s->quirks & FF_V4L2_QUIRK_CIX_MVX) &&
++          !ff_v4l2_mvx_parameter_sets(avctx->codec_id, avpkt->data, avpkt->size))))
+         capture->first_buf = 2;
+ 
+     if (capture->first_buf == 1) {
+@@ -709,6 +752,9 @@ dequeue:
+         avpkt->size = newlen;
+     }
+ 
++    if (avctx->codec_id == AV_CODEC_ID_MJPEG)
++        avpkt->flags |= AV_PKT_FLAG_KEY;
++
+     capture->first_buf = 0;
+     return 0;
+ 
+@@ -801,6 +847,13 @@ static const AVOption options[] = {
+     { NULL },
+ };
+ 
++static const AVOption mjpeg_options[] = {
++    V4L_M2M_CAPTURE_OPTS,
++    { "quality", "JPEG quality 1-100 (0 uses qscale or the device default)",
++      OFFSET(jpeg_quality), AV_OPT_TYPE_INT, { .i64 = 0 }, 0, 100, FLAGS },
++    { NULL },
++};
++
+ static const FFCodecDefault v4l2_m2m_defaults[] = {
+     { "qmin", "-1" },
+     { "qmax", "-1" },
+@@ -816,6 +869,9 @@ static const FFCodecDefault v4l2_m2m_defaults[] = {
+     };
+ 
+ #define M2MENC(NAME, LONGNAME, OPTIONS_NAME, CODEC) \
++    M2MENC_FORMAT(NAME, LONGNAME, OPTIONS_NAME, CODEC, AVCOL_RANGE_MPEG, )
++
++#define M2MENC_FORMAT(NAME, LONGNAME, OPTIONS_NAME, CODEC, RANGE, FORMATS) \
+     M2MENC_CLASS(NAME, OPTIONS_NAME) \
+     const FFCodec ff_ ## NAME ## _v4l2m2m_encoder = { \
+         .p.name         = #NAME "_v4l2m2m" , \
+@@ -829,7 +885,8 @@ static const FFCodecDefault v4l2_m2m_defaults[] = {
+         .close          = v4l2_encode_close, \
+         .defaults       = v4l2_m2m_defaults, \
+         .p.capabilities = AV_CODEC_CAP_HARDWARE | AV_CODEC_CAP_DELAY, \
+-        .color_ranges   = AVCOL_RANGE_MPEG, \
++        .color_ranges   = RANGE, \
++        FORMATS \
+         .caps_internal  = FF_CODEC_CAP_NOT_INIT_THREADSAFE | \
+                           FF_CODEC_CAP_INIT_CLEANUP, \
+         .p.wrapper_name = "v4l2m2m", \
+@@ -840,3 +897,6 @@ M2MENC(h263, "H.263", options,       AV_CODEC_ID_H263);
+ M2MENC(h264, "H.264", options,       AV_CODEC_ID_H264);
+ M2MENC(hevc, "HEVC",  options,       AV_CODEC_ID_HEVC);
+ M2MENC(vp8,  "VP8",   options,       AV_CODEC_ID_VP8);
++#define YUV420_INPUT CODEC_PIXFMTS(AV_PIX_FMT_NV12, AV_PIX_FMT_YUV420P),
++M2MENC_FORMAT(vp9, "VP9", options, AV_CODEC_ID_VP9, AVCOL_RANGE_MPEG, YUV420_INPUT);
++M2MENC_FORMAT(mjpeg, "MJPEG", mjpeg_options, AV_CODEC_ID_MJPEG, AVCOL_RANGE_JPEG, YUV420_INPUT);

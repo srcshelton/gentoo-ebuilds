@@ -1,0 +1,67 @@
+gstdecode: negotiate the video sink's caps and honour progressive frames
+
+Forward only video decoder caps queries to the real downstream sink.
+The progressive flag follows Yann Lochet's VLC change 5d15332234a7,
+also checking the buffer flag on mixed streams.
+
+Based on Robert Gonciarz’s VLC patches (under the VLC source licence):
+https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb293e839ca621c967/patches/media-video/vlc
+
+diff --git a/modules/codec/gstreamer/gstdecode.c b/modules/codec/gstreamer/gstdecode.c
+index 33a5b9c..f7fb762 100644
+--- a/modules/codec/gstreamer/gstdecode.c
++++ b/modules/codec/gstreamer/gstdecode.c
+@@ -173,6 +173,30 @@ static void pad_added_cb( GstElement *p_ele, GstPad *p_pad, gpointer p_data )
+     }
+ }
+ 
++/* decodebin negotiates before pad_added_cb links the sink. Let the
++ * decoder see its actual memory types instead of choosing DMA_DRM. */
++static gboolean autoplug_query_cb( GstElement *bin, GstPad *pad,
++        GstElement *element, GstQuery *query, GstElement *sink )
++{
++    VLC_UNUSED( bin );
++    VLC_UNUSED( pad );
++    if( GST_QUERY_TYPE( query ) != GST_QUERY_CAPS &&
++        GST_QUERY_TYPE( query ) != GST_QUERY_ACCEPT_CAPS )
++        return FALSE;
++
++    GstElementFactory *factory = gst_element_get_factory( element );
++    if( !factory || !gst_element_factory_list_is_type( factory,
++            GST_ELEMENT_FACTORY_TYPE_DECODER | GST_ELEMENT_FACTORY_TYPE_MEDIA_VIDEO ) )
++        return FALSE;
++
++    GstPad *input = gst_element_get_static_pad( sink, "sink" );
++    if( !input )
++        return FALSE;
++    gboolean handled = gst_pad_query( input, query );
++    gst_object_unref( input );
++    return handled;
++}
++
+ static gboolean caps_handoff_cb( GstElement* p_ele, GstCaps *p_caps,
+         gpointer p_data )
+ {
+@@ -571,6 +595,10 @@ static int OpenDecoder( vlc_object_t *p_this )
+     p_sys->p_decode_out = gst_element_factory_make( "vlcvideosink", NULL );
+     VLC_GST_CHECK( p_sys->p_decode_out, NULL, "vlcvideosink not found",
+             VLC_ENOMOD );
++    if( dbin )
++        g_signal_connect_object( p_sys->p_decode_in, "autoplug-query",
++                G_CALLBACK( autoplug_query_cb ), p_sys->p_decode_out, 0 );
++
+     p_sys->p_allocator = gst_vlc_picture_plane_allocator_new(
+             (gpointer) p_dec );
+     g_object_set( G_OBJECT( p_sys->p_decode_out ), "sync", FALSE, "allocator",
+@@ -801,6 +829,11 @@ static int DecodeBlock( decoder_t *p_dec, block_t *p_block )
+             gst_video_frame_unmap( &frame );
+         }
+ 
++        p_pic->b_progressive =
++            p_sys->vinfo.interlace_mode == GST_VIDEO_INTERLACE_MODE_PROGRESSIVE ||
++            ( p_sys->vinfo.interlace_mode == GST_VIDEO_INTERLACE_MODE_MIXED &&
++              !GST_BUFFER_FLAG_IS_SET( p_buf, GST_VIDEO_BUFFER_FLAG_INTERLACED ) );
++
+         if( likely( GST_BUFFER_PTS_IS_VALID( p_buf ) ) )
+             p_pic->date = gst_util_uint64_scale(
+                 GST_BUFFER_PTS( p_buf ), GST_MSECOND, GST_SECOND );

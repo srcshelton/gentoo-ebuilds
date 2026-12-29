@@ -1,0 +1,40 @@
+opengl: use direct software uploads on Panfrost
+
+Avoid the intermediate BufferSubData copy in the VLC 4 GL interop.
+Keep other renderers and hardware picture interops unchanged.
+
+Based on Robert Gonciarz’s VLC patches (under the VLC source licence):
+https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb293e839ca621c967/patches/media-video/vlc
+
+diff --git a/modules/video_output/opengl/interop_sw.c b/modules/video_output/opengl/interop_sw.c
+index b6867b9..4f48cca 100644
+--- a/modules/video_output/opengl/interop_sw.c
++++ b/modules/video_output/opengl/interop_sw.c
+@@ -25,6 +25,7 @@
+ #include <assert.h>
+ #include <limits.h>
+ #include <stdlib.h>
++#include <string.h>
+ 
+ #include <vlc_common.h>
+ #include <vlc_arrays.h>
+@@ -886,7 +887,18 @@ interop_init:
+ 
+         const bool supports_pbo = has_pbo && priv->gl.BufferData
+             && priv->gl.BufferSubData;
+-        if (supports_pbo && pbo_pics_alloc(interop) == VLC_SUCCESS)
++        if (!supports_pbo)
++            return VLC_SUCCESS;
++
++        /* Avoid staging software pictures through a PBO on Panfrost. */
++        const char *renderer = (const char *)priv->gl.GetString(GL_RENDERER);
++        if (renderer && strstr(renderer, "(Panfrost)"))
++        {
++            msg_Dbg(interop->gl, "Using direct texture uploads on Panfrost");
++            return VLC_SUCCESS;
++        }
++
++        if (pbo_pics_alloc(interop) == VLC_SUCCESS)
+         {
+             static const struct vlc_gl_interop_ops pbo_ops = {
+                 .allocate_textures = tc_common_allocate_textures,

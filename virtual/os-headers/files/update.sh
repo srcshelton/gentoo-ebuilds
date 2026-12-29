@@ -1,56 +1,30 @@
-#! /usr/bin/env bash
+#!/usr/bin/env bash
+set -euo pipefail
 
-set -eu  # x
-set -o pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-TEMPLATE='os-headers-0-r2.ebuild'
+# Use the versioned template's keywords and provider restrictions. SLOT 0
+# has different keywords and unversioned providers. Leave other slots alone.
+template=os-headers-0_p51500.ebuild
+tmp=$(mktemp .os-headers.XXXXXX)
+trap 'rm -f "${tmp}"' EXIT
 
-die() {
-	echo >&2 "FATAL: ${*:-"Unknown error"}"
-	exit 1
-}
-
-cd "$( dirname "$( readlink -e "${0}" )" )/.." ||
-	die "Cannot locate script directory"
-
-[[ -s "${TEMPLATE}" ]] ||
-	die "Cannot locate base/template file '${TEMPLATE}'"
-
-# os-headers-0_p20639.ebuild
-for f in *_p*.ebuild; do
-	: $(( major = 0 ))
-	: $(( minor = 0 ))
-	: $(( revision = 0 ))
-	: $(( version = 0 ))
-
-	f="${f%".ebuild"}"
-	f="${f#*"-0_p"}"
-
-	: $(( number = f ))
-
-	major="${number:0:1}"
-	minor="${number:1:2}"
-	revision="${number:3:2}"
-
-	f="os-headers-0_p${major}${minor}${revision}.ebuild"
-
-	if ! [[ -s "${f}" ]]; then
-		echo >&2 "ERROR: Generated filename '${f}' does not exist"
-		exit 1
+for slot in 20631 60000 70000; do
+	version="$(( slot / 10000 )).$(( slot / 100 % 100 ))"
+	match="sys-kernel/linux-headers-${version}*"
+	if (( slot % 100 )); then
+		version+=".$(( slot % 100 ))"
+		match="~sys-kernel/linux-headers-${version}"
 	fi
-	if [[ "${f}" == "${TEMPLATE}" ]]; then
-		die "Attempting to overwrite base/template file '${f}'"
+	target=os-headers-0_p${slot}.ebuild
+	sed -e "s/^SLOT=\"51500\"$/SLOT=\"${slot}\"/" \
+		-e "s|^# KEYWORDS should match .*|# KEYWORDS should match ${match}|" \
+		-e "s/-headers-5\\.15/-headers-${version}/g" \
+		"${template}" > "${tmp}"
+
+	grep -qx "SLOT=\"${slot}\"" "${tmp}"
+	[[ $(grep -Fc -- "-headers-${version}:0" "${tmp}") == 7 ]]
+	if ! cmp -s "${tmp}" "${target}"; then
+		install -m 0644 "${tmp}" "${target}"
 	fi
-
-	minor="$( sed 's/^0\+//' <<<"${minor}" )"
-	revision="$( sed 's/^0\+//' <<<"${revision}" )"
-
-	version="${major:-0}.${minor:-0}$( (( revision <= 0 )) || echo ".${revision}" )"
-	echo "DEBUG: '${f}' -> ${version}"
-
-	sed \
-			-e "s#sys-kernel/\([^-]\+\)-headers:0#>=sys-kernel/\1-headers-${version}:0#" \
-			-e "/SLOT=/s#\"0\"#\"${number}\"#" \
-				< "${TEMPLATE}" > "${f}" ||
-		die "sed failed: ${?}"
 done

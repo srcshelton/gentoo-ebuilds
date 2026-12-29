@@ -1,0 +1,256 @@
+gstdecode: deliver delayed pictures and recognize P010_10LE
+
+Backport the bounded drain and format mapping from our VLC 4 series.
+Closing the pipeline before consuming delayed output loses short clips.
+Stop the streaming threads before dropping their queue on close.
+
+P010 mapping and negotiation:
+Based on Robert Gonciarz's Orion work (under the VLC source licence):
+https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb293e839ca621c967/patches/media-video/vlc
+
+diff --git a/modules/codec/gstreamer/fourcc.c b/modules/codec/gstreamer/fourcc.c
+index 69bd7f5..7153454 100644
+--- a/modules/codec/gstreamer/fourcc.c
++++ b/modules/codec/gstreamer/fourcc.c
+@@ -67,6 +67,7 @@ static const gst_vlc_rawvideo_fourcc raw_video_fmts[] =
+     { "I444_16LE", VLC_CODEC_I444_16L },
+     { "I444_9BE", VLC_CODEC_I444_9B },
+     { "I444_9LE", VLC_CODEC_I444_9L },
++    { "P010_10LE", VLC_CODEC_P010 },
+ };
+ 
+ static int compare_func( const void* key, const void* ent )
+diff --git a/modules/codec/gstreamer/gstdecode.c b/modules/codec/gstreamer/gstdecode.c
+index f7fb762..b28b272 100644
+--- a/modules/codec/gstreamer/gstdecode.c
++++ b/modules/codec/gstreamer/gstdecode.c
+@@ -57,6 +57,7 @@ struct decoder_sys_t
+     GstAtomicQueue *p_que;
+     bool b_prerolled;
+     bool b_running;
++    bool b_drained;
+ };
+ 
+ typedef struct
+@@ -682,34 +683,91 @@ static void Flush( decoder_t *p_dec )
+         gst_buffer_unref( p_buffer );
+ 
+     p_sys->b_prerolled = false;
++    if( b_ret )
++        p_sys->b_drained = false;
++}
++
++static int OutputPicture( decoder_t *p_dec );
++
++static int Drain( decoder_t *p_dec )
++{
++    decoder_sys_t *p_sys = p_dec->p_sys;
++    if( p_sys->b_drained )
++        return VLCDEC_SUCCESS;
++
++    p_sys->b_drained = true;
++    if( gst_app_src_end_of_stream( GST_APP_SRC( p_sys->p_decode_src ) )
++        != GST_FLOW_OK )
++        return VLCDEC_ECRITICAL;
++
++    /* Consume pictures while waiting for EOS: a decoder may need a
++     * downstream pool buffer back before it can finish draining. */
++    bool eos = false;
++    mtime_t deadline = mdate() + 2 * CLOCK_FREQ;
++    for( ;; )
++    {
++        if( gst_atomic_queue_peek( p_sys->p_que ) )
++        {
++            if( OutputPicture( p_dec ) != VLCDEC_SUCCESS )
++                return VLCDEC_ECRITICAL;
++            deadline = mdate() + 2 * CLOCK_FREQ;
++            continue;
++        }
++
++        /* Check the queue once more after EOS to catch buffers queued
++         * while waiting on the bus. */
++        if( eos )
++            return VLCDEC_SUCCESS;
++
++        GstMessage *msg = gst_bus_timed_pop_filtered( p_sys->p_bus,
++                10 * GST_MSECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR );
++        if( msg )
++        {
++            eos = GST_MESSAGE_TYPE( msg ) == GST_MESSAGE_EOS;
++            if( !eos )
++                default_msg_handler( p_dec, msg );
++            gst_message_unref( msg );
++            if( !eos )
++                return VLCDEC_ECRITICAL;
++            continue;
++        }
++        if( mdate() >= deadline )
++        {
++            msg_Err( p_dec, "Timeout draining GStreamer decoder" );
++            return VLCDEC_ECRITICAL;
++        }
++    }
+ }
+ 
+ /* Decode */
+ static int DecodeBlock( decoder_t *p_dec, block_t *p_block )
+ {
+-    picture_t *p_pic = NULL;
+     decoder_sys_t *p_sys = p_dec->p_sys;
+     GstMessage *p_msg;
+-    GstBuffer *p_buf;
+ 
+-    if( !p_block ) /* No Drain */
+-        return VLCDEC_SUCCESS;
++    if( !p_block )
++        return Drain( p_dec );
+ 
+-    if( unlikely( p_block->i_flags & (BLOCK_FLAG_DISCONTINUITY |
+-                    BLOCK_FLAG_CORRUPTED ) ) )
++    if( p_sys->b_drained || ( p_block->i_flags & BLOCK_FLAG_DISCONTINUITY ) )
+     {
+-        if( p_block->i_flags & BLOCK_FLAG_DISCONTINUITY )
+-            Flush( p_dec );
+-
+-        if( p_block->i_flags & BLOCK_FLAG_CORRUPTED )
++        Flush( p_dec );
++        if( p_sys->b_drained )
+         {
+             block_Release( p_block );
+-            goto done;
++            return VLCDEC_ECRITICAL;
+         }
+     }
+ 
++    if( p_block->i_flags & BLOCK_FLAG_CORRUPTED )
++    {
++        block_Release( p_block );
++        return VLCDEC_SUCCESS;
++    }
++
+     if( likely( p_block->i_buffer ) )
+     {
++        GstBuffer *p_buf;
++
+         p_buf = gst_buffer_new_wrapped_full( GST_MEMORY_FLAG_READONLY,
+                 p_block->p_start, p_block->i_size,
+                 p_block->p_buffer - p_block->p_start, p_block->i_buffer,
+@@ -794,7 +852,14 @@ static int DecodeBlock( decoder_t *p_dec, block_t *p_block )
+         gst_message_unref( p_msg );
+     }
+ 
+-    /* Look for any output buffers in the queue */
++    return OutputPicture( p_dec );
++}
++
++static int OutputPicture( decoder_t *p_dec )
++{
++    picture_t *p_pic = NULL;
++    decoder_sys_t *p_sys = p_dec->p_sys;
++
+     if( gst_atomic_queue_peek( p_sys->p_que ) )
+     {
+         GstBuffer *p_buf = GST_BUFFER_CAST(
+@@ -812,19 +877,28 @@ static int DecodeBlock( decoder_t *p_dec, block_t *p_block )
+ 
+             /* Get a new picture */
+             if( decoder_UpdateVideoFormat( p_dec ) )
+-                goto done;
++            {
++                gst_buffer_unref( p_buf );
++                return VLCDEC_SUCCESS;
++            }
+             p_pic = decoder_NewPicture( p_dec );
+             if( !p_pic )
+-                goto done;
++            {
++                gst_buffer_unref( p_buf );
++                return VLCDEC_SUCCESS;
++            }
+ 
+             if( unlikely( !gst_video_frame_map( &frame,
+                             &p_sys->vinfo, p_buf, GST_MAP_READ ) ) )
+             {
+                 msg_Err( p_dec, "failed to map gst video frame" );
++                picture_Release( p_pic );
+                 gst_buffer_unref( p_buf );
+                 return VLCDEC_ECRITICAL;
+             }
+ 
++            frame.info.width = p_sys->vinfo.width;
++            frame.info.height = p_sys->vinfo.height;
+             gst_CopyPicture( p_pic, &frame );
+             gst_video_frame_unmap( &frame );
+         }
+@@ -843,7 +917,6 @@ static int DecodeBlock( decoder_t *p_dec, block_t *p_block )
+         gst_buffer_unref( p_buf );
+     }
+ 
+-done:
+     if( p_pic != NULL )
+         decoder_QueueVideo( p_dec, p_pic );
+     return VLCDEC_SUCCESS;
+@@ -854,44 +927,15 @@ static void CloseDecoder( vlc_object_t *p_this )
+ {
+     decoder_t *p_dec = ( decoder_t* )p_this;
+     decoder_sys_t *p_sys = p_dec->p_sys;
+-    gboolean b_running = p_sys->b_running;
+ 
+-    if( b_running )
++    /* Drain is requested explicitly by the core. On close, stop the
++     * streaming threads before releasing their output queue. */
++    if( p_sys->b_running )
+     {
+-        GstMessage *p_msg;
+-        GstFlowReturn i_ret;
+-
+         p_sys->b_running = false;
+-
+-        /* Send EOS to the pipeline */
+-        i_ret = gst_app_src_end_of_stream(
+-                GST_APP_SRC_CAST( p_sys->p_decode_src ));
+-        msg_Dbg( p_dec, "app src eos: %s", gst_flow_get_name( i_ret ) );
+-
+-        /* and catch it on the bus with a timeout */
+-        p_msg = gst_bus_timed_pop_filtered( p_sys->p_bus,
+-                2000000000ULL, GST_MESSAGE_EOS | GST_MESSAGE_ERROR );
+-
+-        if( p_msg )
+-        {
+-            switch( GST_MESSAGE_TYPE( p_msg ) ){
+-            case GST_MESSAGE_EOS:
+-                msg_Dbg( p_dec, "got eos" );
+-                break;
+-            default:
+-                if( default_msg_handler( p_dec, p_msg ) )
+-                {
+-                    msg_Err( p_dec, "pipeline may not close gracefully" );
+-                    return;
+-                }
+-                break;
+-            }
+-
+-            gst_message_unref( p_msg );
+-        }
+-        else
+-            msg_Warn( p_dec,
+-                    "no message, pipeline may not close gracefully" );
++        if( gst_element_set_state( p_sys->p_decoder, GST_STATE_NULL )
++            != GST_STATE_CHANGE_SUCCESS )
++            msg_Err( p_dec, "failed to change the state to NULL" );
+     }
+ 
+     /* Remove any left-over buffers from the queue */
+@@ -903,12 +947,6 @@ static void CloseDecoder( vlc_object_t *p_this )
+         gst_atomic_queue_unref( p_sys->p_que );
+     }
+ 
+-    if( b_running && gst_element_set_state( p_sys->p_decoder, GST_STATE_NULL )
+-            != GST_STATE_CHANGE_SUCCESS )
+-        msg_Err( p_dec,
+-                "failed to change the state to NULL," \
+-                "pipeline may not close gracefully" );
+-
+     if( p_sys->p_allocator )
+         gst_object_unref( p_sys->p_allocator );
+     if( p_sys->p_bus )

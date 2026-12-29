@@ -1,0 +1,20 @@
+libclc: keep a local copy of the denormal helper when not inlined
+
+From Robert Gonciarz, under the LLVM source licence.
+https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb293e839ca621c967/patches/llvm-runtimes/libclc-22.1.8
+https://github.com/llvm/llvm-project/issues/183400
+LLVM 23 no longer has this helper.
+
+diff --git a/libclc/clc/include/clc/math/math.h b/libclc/clc/include/clc/math/math.h
+index c2647f6..05197b0 100644
+--- a/libclc/clc/include/clc/math/math.h
++++ b/libclc/clc/include/clc/math/math.h
+@@ -65,7 +65,7 @@ bool __attribute__((noinline)) __clc_runtime_has_hw_fma32(void);
+ 
+ #define LOG_MAGIC_NUM_SP32 (1 + NUMEXPBITS_SP32 - EXPBIAS_SP32)
+ 
+-_CLC_OVERLOAD _CLC_INLINE float __clc_flush_denormal_if_not_supported(float x) {
++static _CLC_OVERLOAD _CLC_INLINE float __clc_flush_denormal_if_not_supported(float x) {
+   int ix = __clc_as_int(x);
+   if (!__clc_fp32_subnormals_supported() && ((ix & EXPBITS_SP32) == 0) &&
+       ((ix & MANTBITS_SP32) != 0)) {

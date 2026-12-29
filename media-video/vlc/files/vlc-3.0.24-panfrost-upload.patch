@@ -1,0 +1,25 @@
+opengl: avoid staging software uploads through PBOs on Panfrost
+
+Use the existing direct texture upload fallback for this renderer only.
+Keep the renderer and decoder selected by the user.
+
+Based on Robert Gonciarz’s VLC patches (under the VLC source licence):
+https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/f2976e14c0d6bb9fee65fafb293e839ca621c967/patches/media-video/vlc
+
+diff --git a/modules/video_output/opengl/converter_sw.c b/modules/video_output/opengl/converter_sw.c
+index 9428a7a..d842c0b 100644
+--- a/modules/video_output/opengl/converter_sw.c
++++ b/modules/video_output/opengl/converter_sw.c
+@@ -376,6 +376,12 @@ opengl_tex_converter_generic_init(opengl_tex_converter_t *tc, bool allow_dr)
+             msg_Warn(tc->gl, "Disabling direct rendering because of buggy GPU/Driver");
+             allow_dr = false;
+         }
++        else if (strstr(glrenderer, "(Panfrost)") != NULL)
++        {
++            /* Copying into mapped pixel buffers is slow on Panfrost. */
++            msg_Dbg(tc->gl, "Using direct texture uploads on Panfrost");
++            allow_dr = false;
++        }
+     }
+ 
+     if (allow_dr && priv->has_unpack_subimage)

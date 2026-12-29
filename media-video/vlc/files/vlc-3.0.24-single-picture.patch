@@ -1,0 +1,49 @@
+mp4: keep a single picture whose edit cancels its composition offset
+
+A stream-copy trim to one HEVC picture can have a 1000-tick sample,
+a 2000-tick composition offset and a 2000-tick edit start. The only
+picture belongs at movie time zero, but the initial DTS-based seek
+goes beyond the end of the track. Cancel the offsets together in the
+local track index for this exact class of edits.
+
+diff --git a/modules/demux/mp4/mp4.c b/modules/demux/mp4/mp4.c
+index e5db797..327fbbd 100644
+--- a/modules/demux/mp4/mp4.c
++++ b/modules/demux/mp4/mp4.c
+@@ -3632,6 +3632,36 @@ static void MP4_TrackSetup( demux_t *p_demux, mp4_track_t *p_track,
+     if( !p_track->b_enable || p_track->b_chapters_source )
+         p_track->fmt.i_priority = ES_PRIORITY_NOT_DEFAULTABLE;
+ 
++    /* A one-picture track may have an edit cancelling its entire CTS
++     * offset. Seeking to the media time by DTS can then skip the only
++     * sample. Fold the cancelling offsets into the local index only
++     * for an untrimmed, unit-rate edit covering exactly that picture. */
++    if( p_track->fmt.i_cat == VIDEO_ES && p_track->i_sample_count == 1 &&
++        p_track->i_chunk_count == 1 && p_track->i_timescale &&
++        p_track->p_elst && p_track->BOXDATA(p_elst)->i_entry_count == 1 &&
++        !MP4_BoxGet( p_sys->p_moov, "mvex" ) &&
++        !MP4_BoxGet( p_track->p_stbl, "cslg" ) )
++    {
++        mp4_chunk_t *ck = &p_track->chunk[0];
++        const MP4_Box_data_elst_t *elst = p_track->BOXDATA(p_elst);
++        if( ck->i_first_dts == 0 && ck->i_sample_count == 1 &&
++            ck->i_entries_pts == 1 && ck->i_entries_dts == 1 &&
++            elst->i_media_rate_integer[0] == 1 &&
++            elst->i_media_rate_fraction[0] == 0 &&
++            elst->i_media_time[0] > 0 &&
++            elst->i_media_time[0] == ck->p_sample_offset_pts[0] )
++        {
++            /* Round up to movie ticks, as for the track duration. */
++            uint64_t duration = (uint64_t)ck->p_sample_delta_dts[0] * p_sys->i_timescale;
++            if( duration && elst->i_segment_duration[0] ==
++                (duration + p_track->i_timescale - 1) / p_track->i_timescale )
++            {
++                p_track->p_elst = NULL;
++                ck->p_sample_offset_pts[0] = 0;
++            }
++        }
++    }
++
+     if( TrackCreateES( p_demux,
+                        p_track, p_track->i_chunk,
+                       (p_track->b_chapters_source || !b_create_es) ? NULL : &p_track->p_es ) )

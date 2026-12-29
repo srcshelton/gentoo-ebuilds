@@ -1,0 +1,36 @@
+avcodec: accept frames without packet metadata and map little-endian P010
+
+A V4L2 M2M decoder may return a valid frame without an opaque_ref.
+FrameInfoGet's caller already handles missing packet information. Do
+not dereference a missing reference or guess a packet association.
+
+AV_PIX_FMT_P010LE is an enum constant. Test the P010 macro for
+availability as VLC 3 does, keeping the explicit little-endian mapping
+required by VLC 4. This also restores the reverse swscale mapping.
+
+diff --git a/modules/codec/avcodec/chroma.c b/modules/codec/avcodec/chroma.c
+index 1aa42f3..fc7331f 100644
+--- a/modules/codec/avcodec/chroma.c
++++ b/modules/codec/avcodec/chroma.c
+@@ -73,7 +73,7 @@ static const struct vlc_chroma_ffmpeg chroma_table[] =
+ #endif
+     {VLC_CODEC_I420_16L, AV_PIX_FMT_YUV420P16LE,  COLOR_RANGE_UNDEF },
+     {VLC_CODEC_I420_16B, AV_PIX_FMT_YUV420P16BE,  COLOR_RANGE_UNDEF },
+-#ifdef AV_PIX_FMT_P010LE
++#ifdef AV_PIX_FMT_P010
+     {VLC_CODEC_P010, AV_PIX_FMT_P010LE,  COLOR_RANGE_UNDEF },
+ #endif
+ #ifdef AV_PIX_FMT_P016LE
+diff --git a/modules/codec/avcodec/video.c b/modules/codec/avcodec/video.c
+index 7853b33..65b9f84 100644
+--- a/modules/codec/avcodec/video.c
++++ b/modules/codec/avcodec/video.c
+@@ -196,6 +196,8 @@ static struct frame_info_s * FrameInfoGet( decoder_sys_t *p_sys, AVFrame *frame
+ #if OPAQUE_REF_ONLY
+     (void)p_sys;
+     /* There's no pkt to frame opaque mapping guarantee */
++    if( !frame->opaque_ref )
++        return NULL;
+     return (struct frame_info_s *) frame->opaque_ref->data;
+ #else
+     return &p_sys->frame_info[frame->reordered_opaque % FRAME_INFO_DEPTH];
