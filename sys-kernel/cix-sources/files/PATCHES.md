@@ -394,7 +394,19 @@ and clock lifetime.
 The platform selects one USB controller model per device. The RTS5453H
 functions share an interrupt on O6 and convey cable orientation to the
 USB/DP PHY. An active PHY rejects orientation changes until disconnect.
-Fixed hosts can work without an OTG role switch.
+The generic ACPI xHCI path (PNP0D10) can run a fixed host independently
+of PD events. Where that path suppresses the Cadence controller, a
+host-only Type-C connector can register without its role switch.
+
+On O6N the full 1.2 and 1.3 tables describe PD10 as host/source, but
+its USB endpoint is CUB0, an OTG controller with a role switch. On the
+Cadence path a failed initial PD transaction can leave the role unset
+[as reported on O6N](https://github.com/cixtech/cix-linux-main/issues/120).
+The [pre-OS reads](https://github.com/gonciarz/gentoo-radxa-orion-o6n/tree/8757ad8cdae41d5529d29c704b2cdd54c3961668/tests/usb-c)
+failed on I2C5 at 0x51. A response on I2C7 at 0x72 or a cached PHY
+mode does not establish attachment, safe VBUS sourcing or orientation.
+Keep the initial error and release the port. Do not force host mode
+or infer working SuperSpeed, DisplayPort or PD negotiation.
 
 The Cadence wrapper publishes role switching after setup and drains the
 callbacks before removal. Recovery preserves the requested role error

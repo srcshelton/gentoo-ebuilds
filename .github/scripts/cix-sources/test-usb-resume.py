@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fault-test Cadence role and resume functions from a prepared CIX kernel tree.
+"""Fault-test RTS5453 and Cadence role and resume functions from a prepared CIX kernel tree.
 
 The role state machine, role transitions, suspend marker reader and resume paths
 are extracted from the selected stable stack. MMIO, PHY and PM calls are fixtures.
@@ -355,6 +355,66 @@ NO_DRD_CASES = r'''
     assert(!marker_reads && !marker_writes && !role_saw_loss);
 '''
 
+def compile_and_run(fixture: Path) -> None:
+    compiler = shlex.split(os.environ.get("CC", "cc"))
+    binary = fixture.with_suffix("")
+    subprocess.run(
+        [*compiler, "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+         "-Wno-unused-parameter", "-Wno-unused-function",
+         "-fsanitize=address,undefined", str(fixture), "-o", str(binary)],
+        check=True,
+    )
+    subprocess.run([binary], check=True)
+
+
+def check_connectors() -> None:
+    """Tie the two fixtures to the O6 supplemental and O6N full ACPI profiles."""
+    tables = Path(__file__).resolve().parents[3] / "sys-kernel/cix-sources/files/acpi-table-upgrade"
+
+    def alert_pin(block: str, sharing: str) -> None:
+        block = re.sub(r"//[^\n]*", "", block)
+        pattern = rf'GpioInt \(Level, ActiveLow, {sharing}, [^)]*GPI4"[^)]*\)\s*\{{\s*0x0008\s*\}}'
+        assert re.search(pattern, block), f"expected {sharing} GPI4.8"
+
+    shared = (tables / "o6/shared/ssdt/orion-o6-rts5453-shared-irq.asl").read_text()
+    ports = shared.split(r"Scope (\_SB.I2C1.PD1")
+    assert len(ports) == 3
+    for index, port in enumerate(ports[1:]):
+        assert port.startswith(f"{index})")
+        assert f"I2cSerialBusV2 (0x003{index}," in port
+        alert_pin(port, "Shared")
+
+    for family in ("1.2", "1.3"):
+        profile = tables / "o6n" / family
+        ssdt = (profile / "ssdt-replacement/ORIONO6N.asl").read_text()
+        assert ssdt.count('Name (_HID, "CIXH200D")') == 1
+        pd = ssdt.split("Device (PD10)", 1)[1].split("Device (", 1)[0]
+        assert 'I2cSerialBusV2 (0x0051,' in pd and r'"\\_SB.I2C5"' in pd
+        alert_pin(pd, "Exclusive")
+        assert re.search(r'"data-role",\s*"host"', pd) and re.search(r'"power-role",\s*"source"', pd)
+        assert r'"\\_SB.SUB0.CUB0.EP00"' in pd
+        dsdt = (profile / "dsdt/DSDT.asl").read_text()
+        cdns = dsdt.split("Device (CUB0)", 1)[1].split("Device (", 1)[0]
+        assert r'"\\_SB.I2C5.PD10.EP00"' in cdns and '"usb-role-switch"' in cdns
+        assert re.search(r'"dr_mode",\s*"otg"', cdns)
+
+
+def test_pd(tree: Path, directory: Path) -> None:
+    check_connectors()
+    # Keep the driver's actual probe, IRQ, role, routing and teardown paths.
+    for filename, driver, begin, end in (
+        ("scan.inc", "soc/cix/cix-acpi-usb-scan.c", "static acpi_status sky1_usb_match_handle",
+         "static const struct acpi_device_id sky1_usb_scan_ids"),
+        ("rts.inc", "usb/typec/rts5453.c", "#define RTS5453_REG_CONTROL",
+         "static const struct of_device_id rts5453_of_match"),
+    ):
+        source = (tree / "drivers" / driver).read_text()
+        (directory / filename).write_text(source[source.index(begin):source.index(end)])
+    fixture = directory / "test-rts5453.c"
+    fixture.write_text(Path(__file__).with_name(fixture.name).read_text())
+    compile_and_run(fixture)
+
+
 def main(tree: Path, line: str) -> None:
     driver = tree / "drivers/usb/cdns3"
 
@@ -382,17 +442,10 @@ def main(tree: Path, line: str) -> None:
 
     with tempfile.TemporaryDirectory() as temporary:
         fixture = Path(temporary) / "test-usb-resume.c"
-        binary = fixture.with_suffix("")
         fixture.write_text(source)
-        compiler = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run(
-            [*compiler, "-std=gnu11", "-Wall", "-Wextra", "-Werror",
-             "-Wno-unused-parameter", "-Wno-unused-function",
-             "-fsanitize=address,undefined", str(fixture), "-o", str(binary)],
-            check=True,
-        )
-        subprocess.run([binary], check=True)
-    print(f"Cadence role and resume tests passed for Linux {line}")
+        compile_and_run(fixture)
+        test_pd(tree, Path(temporary))
+    print(f"RTS5453 and Cadence role and resume tests passed for Linux {line}")
 
 
 if __name__ == "__main__":
