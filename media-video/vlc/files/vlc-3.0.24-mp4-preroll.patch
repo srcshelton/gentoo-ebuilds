@@ -1,0 +1,61 @@
+mp4: apply composition offsets before clipping edited video preroll
+
+An edit can move several decode timestamps before the movie origin.
+Adding CTTS to an already clipped timestamp delays those pictures
+and may collapse distinct presentation times. Keep the scheduling
+clock nonnegative and clip the actual composition time separately.
+
+diff --git a/modules/demux/mp4/mp4.c b/modules/demux/mp4/mp4.c
+index 327fbbd..d99487c 100644
+--- a/modules/demux/mp4/mp4.c
++++ b/modules/demux/mp4/mp4.c
+@@ -413,12 +413,11 @@ static void MP4_TrackTimeApplyELST( const mp4_track_t *p_track, uint64_t i_movie
+ 
+     /* add i_elst_time */
+     *pi_dts += MP4_rescale( p_track->i_elst_time, i_movie_timescale, p_track->i_timescale );
+-
+-    if( *pi_dts < 0 ) *pi_dts = 0;
+ }
+ 
+-/* Return time in microsecond of a track */
+-static inline vlc_tick_t MP4_TrackGetDTS( demux_t *p_demux, mp4_track_t *p_track )
++/* Return the edited decode time in track units, including preroll. */
++static inline stime_t MP4_TrackSampleDTS( demux_t *p_demux,
++                                          const mp4_track_t *p_track )
+ {
+     demux_sys_t *p_sys = p_demux->p_sys;
+     const mp4_chunk_t *p_chunk = &p_track->chunk[p_track->i_chunk];
+@@ -429,17 +428,31 @@ static inline vlc_tick_t MP4_TrackGetDTS( demux_t *p_demux, mp4_track_t *p_track
+     /* now handle elst */
+     MP4_TrackTimeApplyELST( p_track, p_sys->i_timescale, &sdts );
+ 
+-    return MP4_rescale_mtime( sdts, p_track->i_timescale );
++    return sdts;
++}
++
++static inline vlc_tick_t MP4_TrackGetDTS( demux_t *p_demux, mp4_track_t *p_track )
++{
++    stime_t sdts = MP4_TrackSampleDTS( p_demux, p_track );
++    return MP4_rescale_mtime( __MAX( sdts, 0 ), p_track->i_timescale );
+ }
+ 
+ static inline bool MP4_TrackGetPTSDelta( demux_t *p_demux, const mp4_track_t *p_track,
+                                          vlc_tick_t *pi_delta )
+ {
+-    VLC_UNUSED( p_demux );
+     const mp4_chunk_t *ck = &p_track->chunk[p_track->i_chunk];
+     stime_t delta;
+     if( !MP4_ChunkGetSampleCTSDelta( ck, p_track->i_sample - ck->i_sample_first, &delta ) )
+         return false;
++    /* DTS is clamped at the start of the movie for scheduling. A
++     * composition offset is relative to the original decode time, so
++     * account for any clipped preroll before rescaling it. */
++    if( p_track->fmt.i_cat == VIDEO_ES && p_track->p_elst )
++    {
++        const stime_t dts = MP4_TrackSampleDTS( p_demux, p_track );
++        if( dts < 0 )
++            delta = __MAX( dts + delta, 0 );
++    }
+     *pi_delta = MP4_rescale_mtime( delta, p_track->i_timescale );
+     return true;
+ }

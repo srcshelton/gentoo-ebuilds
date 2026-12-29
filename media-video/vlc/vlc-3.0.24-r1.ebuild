@@ -263,6 +263,7 @@ src_prepare() {
 	PATCHES+=(
 		"${FILESDIR}"/${P}-vout-drain.patch
 		"${FILESDIR}"/${P}-single-picture.patch
+		"${FILESDIR}"/${P}-mp4-preroll.patch
 	)
 
 	default
